@@ -936,7 +936,7 @@ export default function CMDB() {
             </div>
             <div>
               <SelectField
-                label={t('cmdb.provider')}
+                label={t('providers.field')}
                 value={form.cloud_provider}
                 onValueChange={value => setForm({ ...form, cloud_provider: value })}
                 className="w-full"

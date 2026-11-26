@@ -27,6 +27,22 @@
 - 禁用图表入场动画，让完整数据即时可见，也适配减少动态效果的偏好。
 - 地图和拓扑使用 CSS 变量；树图文字在浅色填充和深色主题下均保持可读。
 
+## 云厂商名称
+
+云账号、配置项、账单和成本图表统一使用以下显示名。字段标题为「云厂商」或 “Cloud provider”。
+
+| 接入标识 | 简体中文 | English |
+|---|---|---|
+| `alibaba` | 阿里云 | Alibaba Cloud |
+| `aws` | 亚马逊云科技（AWS） | AWS |
+| `azure` | 微软 Azure | Microsoft Azure |
+| `gcp` | 谷歌云 | Google Cloud |
+| `kubernetes` | Kubernetes | Kubernetes |
+| `mock` | 模拟数据源 | Mock provider |
+| `other` | 其他 | Other |
+
+厂商名随界面语言切换，图例、提示、下拉选项和读屏标签使用同一译名。历史值如 `ALIBABA`、`Aliyun` 和 `Alibaba Cloud` 归入同一品牌。自定义厂商名称保留原文，缺失值显示「—」。账号名称由用户维护，例如 `Aliyun production`。表单提交、费用下钻和资源查询继续传递各自的原始标识。
+
 ## 2026-11-17 逐页整理记录
 
 全部 52 个产品路由都经过基础视觉检查。公共/流程页另查登录、重置密码、邀请、SSO 状态及 404。具体路由验收记录见下方矩阵；截图保存在 `output/playwright/ui-redesign/`。

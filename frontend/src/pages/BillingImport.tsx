@@ -314,7 +314,7 @@ export default function BillingImport() {
             <Table.Header variant="compact" className="border-b border-edge">
               <Table.Row>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colAccount')}</Table.Head>
-                <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colProvider')}</Table.Head>
+                <Table.Head className="px-4 py-3 font-medium">{t('providers.field')}</Table.Head>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colRawRows')}</Table.Head>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colExpenseRows')}</Table.Head>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colLastImport')}</Table.Head>

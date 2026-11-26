@@ -3,6 +3,7 @@ import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { providerLabel } from '../lib/providers'
 import { Activity, ArrowUpRight, BookOpen, RefreshCw } from 'lucide-react'
 import api from '../lib/api'
 import { fmtMoney } from '../lib/format'
@@ -57,7 +58,7 @@ export default function DataFlow() {
         <Table className="min-w-[1080px] text-left">
           <Table.Header variant="compact"><Table.Row className="border-y border-edge bg-subtle text-xs text-muted">{['account', 'inventory', 'billing', 'costs', 'discovery', 'import'].map((key) => <th key={key} scope="col" className="px-5 py-3 font-medium">{t(`flow.column.${key}`)}</th>)}</Table.Row></Table.Header>
           <Table.Body>{accounts.map((account) => <Table.Row key={account.id} className="border-b border-edge last:border-0">
-            <Table.Cell className="px-5 py-4 align-top"><p className="font-semibold text-primary">{account.name}</p><p className="mt-1 text-xs text-muted">{account.provider}{!account.is_active && ` · ${t('flow.disabled')}`}</p></Table.Cell>
+            <Table.Cell className="px-5 py-4 align-top"><p className="font-semibold text-primary">{account.name}</p><p className="mt-1 text-xs text-muted">{providerLabel(account.provider, t)}{!account.is_active && ` · ${t('flow.disabled')}`}</p></Table.Cell>
             <Table.Cell className="px-5 py-4 align-top"><Link to="/cmdb" className="text-link">{t('flow.cisCount', { count: account.cis })}</Link><p className="mt-1 text-xs text-muted">{t('flow.linkedCount', { linked: account.linked_resources, total: account.resources })}</p></Table.Cell>
             <Table.Cell className="px-5 py-4 align-top"><p>{t('flow.rows', { raw: account.raw_rows, daily: account.expense_rows })}</p><p className="mt-1 text-xs text-muted">{t('flow.latestBill', { date: account.latest_expense_date ?? '—' })}</p></Table.Cell>
             <Table.Cell className="px-5 py-4 align-top"><p className="font-medium text-primary">{fmtMoney(account.total_cost, data?.currency)}</p><p className={`mt-1 text-xs ${account.unmatched_rows ? 'text-warning' : 'text-muted'}`}>{t('flow.unmatchedCost', { cost: fmtMoney(account.unmatched_cost, data?.currency) })}</p><p className="mt-1 text-xs text-muted">{t('flow.poolGap', { cost: fmtMoney(account.unallocated_cost, data?.currency) })}</p></Table.Cell>

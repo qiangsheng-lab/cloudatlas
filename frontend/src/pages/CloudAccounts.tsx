@@ -3,7 +3,7 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactElement } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api from '../lib/api'
@@ -11,7 +11,7 @@ import { useOrgStore } from '../store/orgStore'
 import { useActiveJobs } from '../lib/hooks/useJobs'
 import { Modal } from '../components/shared/Modal'
 import { ProviderBadge } from '../components/shared/ProviderBadge'
-import { CLOUD_PROVIDERS, providerLabel } from '../lib/providers'
+import { CLOUD_PROVIDERS, providerKey, providerLabel } from '../lib/providers'
 import type { CloudAccount } from '../types'
 
 interface NewAccountForm {
@@ -20,6 +20,28 @@ interface NewAccountForm {
   external_id: string
   credentials: Record<string, string>
   config: Record<string, string>
+}
+
+interface ConnectionResult {
+  success?: boolean
+  message?: string
+  region_count?: number | null
+}
+
+function ConnectionMessage({ provider, result }: { provider: string; result?: ConnectionResult }) {
+  const { t } = useTranslation()
+  if (result?.success) {
+    const key = providerKey(provider)
+    if (result.message === 'Connection successful (mock)') return t('cloudAccounts.testMock')
+    if ((key === 'aws' || key === 'alibaba') && result.region_count != null) {
+      return t('cloudAccounts.testRegions', { provider: providerLabel(provider, t), count: result.region_count })
+    }
+    if (key === 'gcp' && result.message === 'GCP project reachable') return t('cloudAccounts.testProject', { provider: providerLabel(provider, t) })
+    if (key === 'azure' && result.message === 'Azure subscription reachable') return t('cloudAccounts.testSubscription', { provider: providerLabel(provider, t) })
+  }
+  if (result?.message) return result.message
+  if (result?.success === false) return t('cloudAccounts.testFailed')
+  return t(result?.success ? 'cloudAccounts.testSucceeded' : 'cloudAccounts.testCompleted')
 }
 
 // Per-provider credential fields, keyed by the backend `credentials` JSON key.
@@ -99,7 +121,7 @@ function AccountPanel() {
   const [editConfig, setEditConfig] = useState<Record<string, string>>({})
   const [editClear, setEditClear] = useState(false)
   const [deleteAcct, setDeleteAcct] = useState<CloudAccount | null>(null)
-  const [alertMsg, setAlertMsg] = useState<string | null>(null)
+  const [alertMsg, setAlertMsg] = useState<string | ReactElement | null>(null)
 
   const { data = [], isLoading, isError } = useQuery<CloudAccount[]>({
     queryKey: ['cloud-accounts', orgId],
@@ -178,7 +200,7 @@ function AccountPanel() {
   })
 
   const testMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/orgs/${orgId}/cloud-accounts/${id}/test`),
+    mutationFn: (id: string) => api.post<{ data: ConnectionResult }>(`/orgs/${orgId}/cloud-accounts/${id}/test`),
   })
 
   const syncMutation = useMutation({
@@ -247,12 +269,12 @@ function AccountPanel() {
             </div>
             <div>
               <SelectField
-                label={t('cloudAccounts.provider')}
+                label={t('providers.field')}
                 id="provider"
                 value={form.provider}
                 onValueChange={value => setForm({ ...form, provider: value })}
                 className="w-full"
-                items={CLOUD_PROVIDERS.map((p) => ({ value: p, label: providerLabel(p) }))}
+                items={CLOUD_PROVIDERS.map((p) => ({ value: p, label: providerLabel(p, t) }))}
               />
             </div>
             {(CREDENTIAL_FIELDS[form.provider] ?? []).map((f) => (
@@ -324,7 +346,7 @@ function AccountPanel() {
           <Table.Header variant="compact">
             <Table.Row className="border-b border-edge text-secondary text-left">
               <Table.Head className="px-4 py-3 font-medium">{t('common.name')}</Table.Head>
-              <Table.Head className="px-4 py-3 font-medium">{t('cloudAccounts.provider')}</Table.Head>
+              <Table.Head className="px-4 py-3 font-medium">{t('providers.field')}</Table.Head>
               <Table.Head className="px-4 py-3 font-medium">{t('cloudAccounts.currency')}</Table.Head>
               <Table.Head className="px-4 py-3 font-medium">{t('cloudAccounts.resources')}</Table.Head>
               <Table.Head className="px-4 py-3 font-medium">{t('cloudAccounts.lastSync')}</Table.Head>
@@ -408,10 +430,7 @@ function AccountPanel() {
                       <Button
                         size="sm"
                         onClick={() => testMutation.mutate(acct.id, {
-                          onSuccess: (res) => {
-                            const payload = (res as { data?: { data?: { success?: boolean; message?: string } } })?.data?.data
-                            setAlertMsg(payload?.message ?? (payload?.success ? t('cloudAccounts.testSucceeded') : t('cloudAccounts.testCompleted')))
-                          },
+                          onSuccess: res => setAlertMsg(<ConnectionMessage provider={acct.provider} result={res.data?.data} />),
                           onError: () => setAlertMsg(t('cloudAccounts.testFailed')),
                         })}
                       >

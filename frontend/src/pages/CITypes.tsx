@@ -400,7 +400,7 @@ export default function CITypes() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-muted">{t('ciTypes.cloudProvider')}</dt>
+                    <dt className="text-xs text-muted">{t('providers.field')}</dt>
                     <dd className="text-secondary">{providerLabel(selected.cloud_provider)}</dd>
                   </div>
                   <div>
@@ -624,7 +624,7 @@ export default function CITypes() {
                 </div>
                 <div>
                   <SelectField
-                    label={t('ciTypes.cloudProvider')}
+                    label={t('providers.field')}
                     value={typeForm.cloud_provider}
                     onValueChange={value => setTypeForm({ ...typeForm, cloud_provider: value })}
                     className="w-full"

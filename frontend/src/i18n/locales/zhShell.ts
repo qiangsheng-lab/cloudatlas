@@ -1,5 +1,15 @@
 /** Messages for sign-in and shared UI, including bilingual route labels. */
 export default {
+  'providers.field': '云厂商',
+  'providers.aws': '亚马逊云科技（AWS）',
+  'providers.alibaba': '阿里云',
+  'providers.azure': '微软 Azure',
+  'providers.gcp': '谷歌云',
+  'providers.kubernetes': 'Kubernetes',
+  'providers.mock': '模拟数据源',
+  'providers.other': '其他',
+  'providers.unknown': '未知云厂商',
+
   "design.environment": "环境",
   'design.pageNotFound': '未找到页面',
   'design.openNavigation': '打开导航',

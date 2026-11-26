@@ -1,5 +1,6 @@
 import { Badge, type BadgeVariant } from '@cloudflare/kumo/components/badge'
-import { providerLabel } from '../../lib/providers'
+import { useTranslation } from 'react-i18next'
+import { providerKey, providerLabel } from '../../lib/providers'
 
 const variants: Record<string, BadgeVariant> = {
   aws: 'warning',
@@ -10,5 +11,10 @@ const variants: Record<string, BadgeVariant> = {
 }
 
 export function ProviderBadge({ provider }: { provider: string | null | undefined }) {
-  return <Badge variant={variants[provider ?? ''] ?? 'secondary'}>{providerLabel(provider)}</Badge>
+  const { t } = useTranslation()
+  return (
+    <Badge variant={variants[providerKey(provider) ?? ''] ?? 'secondary'} className="normal-case whitespace-nowrap">
+      {providerLabel(provider, t)}
+    </Badge>
+  )
 }

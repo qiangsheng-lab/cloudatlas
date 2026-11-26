@@ -1,5 +1,15 @@
 /** Messages for sign-in and shared UI, including bilingual route labels. */
 export default {
+  'providers.field': 'Cloud provider',
+  'providers.aws': 'AWS',
+  'providers.alibaba': 'Alibaba Cloud',
+  'providers.azure': 'Microsoft Azure',
+  'providers.gcp': 'Google Cloud',
+  'providers.kubernetes': 'Kubernetes',
+  'providers.mock': 'Mock provider',
+  'providers.other': 'Other',
+  'providers.unknown': 'Unknown provider',
+
   "design.environment": "Environment",
   'design.pageNotFound': 'Page not found',
   'design.openNavigation': 'Menu',
