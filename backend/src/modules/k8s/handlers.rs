@@ -6,7 +6,7 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{PgExecutor, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     state::AppState,
 };
 
-async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
+async fn ensure_org_member<'a>(db: impl PgExecutor<'a>, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
         .bind(org_id)
         .bind(user_id)
@@ -23,6 +23,37 @@ async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> Ap
         .await?
         .ok_or_else(|| AppError::Forbidden("Not a member of this organization".into()))?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReportScope {
+    Organization,
+    Workspace,
+}
+
+impl ReportScope {
+    async fn open(self, state: &AppState, id: Uuid, user: Uuid, cluster: Option<Uuid>)
+        -> AppResult<(Transaction<'static, Postgres>, Vec<Uuid>)>
+    {
+        match self {
+            Self::Organization => {
+                let mut tx = state.db.begin().await?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    .execute(&mut *tx).await?;
+                ensure_org_member(&mut *tx, id, user).await?;
+                let ids = sqlx::query_scalar("SELECT id FROM k8s_clusters WHERE organization_id=$1")
+                    .bind(id).fetch_all(&mut *tx).await?;
+                Ok((tx, ids))
+            }
+            Self::Workspace => {
+                let (tx, ids) = crate::modules::workspace::finance::rightsizing_clusters(state,id,user).await?;
+                if cluster.is_some_and(|cluster| !ids.contains(&cluster)) {
+                    return Err(AppError::NotFound("Kubernetes cluster".into()));
+                }
+                Ok((tx, ids))
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -75,46 +106,44 @@ pub struct UpsertWorkloadRequest {
 // ─── Clusters ─────────────────────────────────────────────────────────────────
 
 /// GET /api/v1/orgs/{org_id}/k8s/clusters
-pub async fn list_clusters(
+pub(crate) async fn list_clusters(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
+    Extension(access): Extension<ReportScope>,
+    Path(id): Path<Uuid>,
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let (mut tx, clusters) = access.open(&state, id, claims.user_id()?, None).await?;
 
     let bounds = page.resolve(50, 200);
 
     let rows = sqlx::query(
-        r#"SELECT c.id, c.name, c.region, c.provider, c.node_count,
+        r#"SELECT c.id, c.name, c.region, c.provider, c.node_count, a.name AS account_name,
                   c.total_vcpu::float8, c.total_memory_gb::float8, c.monthly_cost::float8, c.last_synced_at,
                   COUNT(w.id)                       AS workload_count,
                   COALESCE(SUM(w.potential_savings), 0)::float8 AS total_savings,
                   COALESCE(array_agg(DISTINCT w.namespace::text ORDER BY w.namespace::text)
                       FILTER (WHERE w.namespace IS NOT NULL), ARRAY[]::text[]) AS namespaces
            FROM k8s_clusters c
+           LEFT JOIN cloud_accounts a ON (a.id,a.organization_id)=(c.cloud_account_id,c.organization_id)
            LEFT JOIN k8s_workload_metrics w ON w.cluster_id = c.id AND w.organization_id = c.organization_id
-           WHERE c.organization_id = $1
-           GROUP BY c.id
+           WHERE c.id = ANY($1)
+           GROUP BY c.id, a.name
            ORDER BY total_savings DESC NULLS LAST, c.id DESC
            LIMIT $2 OFFSET $3"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(bounds.limit)
     .bind(bounds.offset)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
-    let total: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM k8s_clusters WHERE organization_id = $1")
-            .bind(org_id)
-            .fetch_one(&state.db)
-            .await?;
+    let total = clusters.len() as i64;
 
     let data = rows.iter().map(|r| Ok(json!({
         "id":             r.try_get::<Uuid, _>("id").ok(),
         "name":           r.try_get::<String, _>("name").unwrap_or_default(),
+        "account_name":   r.try_get::<Option<String>, _>("account_name")?,
         "region":         r.try_get::<Option<String>, _>("region").unwrap_or(None),
         "provider":       r.try_get::<Option<String>, _>("provider").unwrap_or(None),
         "node_count":     r.try_get::<Option<i32>, _>("node_count").unwrap_or(None),
@@ -189,14 +218,14 @@ pub async fn upsert_cluster(
 // ─── Workloads ────────────────────────────────────────────────────────────────
 
 /// GET /api/v1/orgs/{org_id}/k8s/workloads
-pub async fn list_workloads(
+pub(crate) async fn list_workloads(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
+    Extension(access): Extension<ReportScope>,
+    Path(id): Path<Uuid>,
     Query(params): Query<WorkloadListParams>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let (mut tx, clusters) = access.open(&state, id, claims.user_id()?, params.cluster_id).await?;
 
     let bounds = params.page.resolve(50, 200);
 
@@ -207,38 +236,38 @@ pub async fn list_workloads(
                   w.cpu_p95_m::float8, w.mem_p95_mi::float8, w.cpu_rec_m, w.mem_rec_mi,
                   w.monthly_cost::float8, w.potential_savings::float8, w.observation_days, w.evaluated_at
            FROM k8s_workload_metrics w
-           JOIN k8s_clusters c ON c.id = w.cluster_id
-           WHERE w.organization_id = $1
+           JOIN k8s_clusters c ON (c.id,c.organization_id)=(w.cluster_id,w.organization_id)
+           WHERE c.id = ANY($1)
              AND ($2::uuid IS NULL OR w.cluster_id = $2)
              AND ($3::text IS NULL OR w.namespace = $3)
              AND ($4::float8 IS NULL OR w.potential_savings >= $4)
            ORDER BY w.potential_savings DESC NULLS LAST, w.id DESC
            LIMIT $5 OFFSET $6"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(params.cluster_id)
     .bind(params.namespace.as_deref())
     .bind(params.min_savings)
     .bind(bounds.limit)
     .bind(bounds.offset)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let total: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM k8s_workload_metrics w
-           WHERE w.organization_id = $1
+           JOIN k8s_clusters c ON (c.id,c.organization_id)=(w.cluster_id,w.organization_id)
+           WHERE c.id = ANY($1)
              AND ($2::uuid IS NULL OR w.cluster_id = $2)
              AND ($3::text IS NULL OR w.namespace = $3)
              AND ($4::float8 IS NULL OR w.potential_savings >= $4)"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(params.cluster_id)
     .bind(params.namespace.as_deref())
     .bind(params.min_savings)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .fetch_one(&mut *tx)
+    .await?;
 
     let data: Vec<Value> = rows.iter().map(|r| json!({
         "id":               r.try_get::<Uuid, _>("id").ok(),
@@ -327,25 +356,26 @@ pub async fn upsert_workload(
 }
 
 /// GET /api/v1/orgs/{org_id}/k8s/summary
-pub async fn rightsizing_summary(
+pub(crate) async fn rightsizing_summary(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
+    Extension(access): Extension<ReportScope>,
+    Path(id): Path<Uuid>,
     Query(scope): Query<RightsizingScope>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let (mut tx, clusters) = access.open(&state, id, claims.user_id()?, scope.cluster_id).await?;
 
     let totals = sqlx::query(
         r#"WITH per_cluster AS (
-               SELECT cluster_id, COUNT(DISTINCT namespace) AS namespace_count,
-                      COUNT(*) AS workload_count, COALESCE(SUM(potential_savings), 0) AS savings,
-                      COALESCE(SUM(monthly_cost), 0) AS cost
-               FROM k8s_workload_metrics
-               WHERE organization_id = $1
-                 AND ($2::uuid IS NULL OR cluster_id = $2)
-                 AND ($3::text IS NULL OR namespace = $3)
-               GROUP BY cluster_id
+               SELECT c.id AS cluster_id, COUNT(DISTINCT w.namespace) AS namespace_count,
+                      COUNT(w.id) AS workload_count, COALESCE(SUM(w.potential_savings), 0) AS savings,
+                      COALESCE(SUM(w.monthly_cost), 0) AS cost
+               FROM k8s_clusters c LEFT JOIN k8s_workload_metrics w
+                 ON (w.cluster_id,w.organization_id)=(c.id,c.organization_id)
+               WHERE c.id = ANY($1)
+                 AND ($2::uuid IS NULL OR c.id = $2)
+                 AND ($3::text IS NULL OR w.namespace = $3)
+               GROUP BY c.id
            )
            SELECT COUNT(*) AS cluster_count, COALESCE(SUM(namespace_count), 0)::bigint AS namespace_count,
                   COALESCE(SUM(workload_count), 0)::bigint AS workload_count,
@@ -355,28 +385,29 @@ pub async fn rightsizing_summary(
                       'workload_count', workload_count, 'total_savings', savings)), '{}'::jsonb) AS cluster_totals
            FROM per_cluster"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(scope.cluster_id)
     .bind(scope.namespace.as_deref())
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     let by_namespace = sqlx::query(
-        r#"SELECT namespace, cluster_id,
+        r#"SELECT w.namespace, w.cluster_id,
                   COUNT(*) AS workload_count,
-                  COALESCE(SUM(potential_savings), 0)::float8 AS namespace_savings
-           FROM k8s_workload_metrics
-           WHERE organization_id = $1
-             AND ($2::uuid IS NULL OR cluster_id = $2)
-             AND ($3::text IS NULL OR namespace = $3)
-           GROUP BY namespace, cluster_id
-           ORDER BY namespace_savings DESC, namespace, cluster_id
+                  COALESCE(SUM(w.potential_savings), 0)::float8 AS namespace_savings
+           FROM k8s_workload_metrics w
+           JOIN k8s_clusters c ON (c.id,c.organization_id)=(w.cluster_id,w.organization_id)
+           WHERE c.id = ANY($1)
+             AND ($2::uuid IS NULL OR c.id = $2)
+             AND ($3::text IS NULL OR w.namespace = $3)
+           GROUP BY w.namespace, w.cluster_id
+           ORDER BY namespace_savings DESC, w.namespace, w.cluster_id
            LIMIT 10"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(scope.cluster_id)
     .bind(scope.namespace.as_deref())
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let ns_data: Vec<Value> = by_namespace

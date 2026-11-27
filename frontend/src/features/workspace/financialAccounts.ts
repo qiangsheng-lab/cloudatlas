@@ -6,7 +6,7 @@ import { listOrgCloudAccounts } from './collectionAccounts'
 
 export interface FinancialAccount { id: string; name: string; currency: string }
 
-export const FinancialWorkspaceContext = createContext<Workspace | null>(null)
+export const FinancialWorkspaceContext = createContext<(Workspace & { visibilityRevision?: string }) | null>(null)
 export function useFinancialContext() { return useContext(FinancialWorkspaceContext) }
 
 export function useFinancialAccounts(ws?: string, org?: string) {

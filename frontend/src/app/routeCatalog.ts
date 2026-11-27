@@ -10,7 +10,7 @@ export interface ProductRoute {
   component: LazyExoticComponent<ComponentType>
   help: string
   searchTerms?: string[]
-  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow'
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
   navigation?: false
 }
 
@@ -32,7 +32,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/pools', labelKey: 'nav.pools', section: 'nav.section.resourceManagement', icon: Layers, component: lazy(() => import('../pages/Pools')), help: 'allocation' },
   { path: '/shared-environments', labelKey: 'nav.sharedEnvironments', section: 'nav.section.resourceManagement', icon: Globe, component: lazy(() => import('../pages/SharedEnvironments')), help: 'start' },
   { path: '/resource-lifecycle', labelKey: 'nav.resourceLifecycle', section: 'nav.section.resourceManagement', icon: RefreshCw, component: lazy(() => import('../pages/ResourceLifecycle')), help: 'start' },
-  { path: '/k8s-rightsizing', labelKey: 'nav.k8sRightsizing', section: 'nav.section.resourceManagement', icon: Container, component: lazy(() => import('../pages/K8sRightsizing')), help: 'start' },
+  { path: '/k8s-rightsizing', workspaceView: 'rightsizing', labelKey: 'nav.k8sRightsizing', section: 'nav.section.resourceManagement', icon: Container, component: lazy(() => import('../pages/K8sRightsizing')), help: 'start' },
   { path: '/archive', labelKey: 'nav.archive', section: 'nav.section.resourceManagement', icon: Archive, component: lazy(() => import('../pages/Archive')), help: 'start' },
   { path: '/cmdb', workspaceView:'inventory', labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },
   { path: '/cmdb/manage', navigation:false, labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },

@@ -1,5 +1,5 @@
 import { FinancialWorkspaceContext } from './financialAccounts'
-import { lazy, type ReactNode } from 'react'
+import { lazy, useMemo, type ReactNode } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -111,6 +111,8 @@ export default function WorkspaceRoute({
   const visibility = useWorkspaceRevision(
     native && view !== 'accounts' && view !== 'business' && view !== 'billing' ? workspace?.id : undefined,
   )
+  const revision = visibility.data?.revision
+  const financialWorkspace = useMemo(() => workspace && { ...workspace, visibilityRevision: revision }, [workspace, revision])
   const linkedOrg=organizations.find(o=>o.id===params.get('org'))
   if (!membershipsReady) return <div role="status" className="skeleton h-28" />
   if(linkedOrg && workspaceKey(linkedOrg)!==workspaceId)return <ResourceScopeNotice requested={linkedOrg.id}/>
@@ -122,8 +124,8 @@ export default function WorkspaceRoute({
         {children}
       </Operation>
     )
-  if (view === 'expenses' || view === 'storage' || view === 'data-flow') return (
-    <ReportQueryState query={visibility}><FinancialWorkspaceContext.Provider key={workspace.id + visibility.data?.revision} value={workspace}>{children}</FinancialWorkspaceContext.Provider></ReportQueryState>
+  if (view === 'expenses' || view === 'storage' || view === 'data-flow' || view === 'rightsizing') return (
+    <ReportQueryState query={visibility}><FinancialWorkspaceContext.Provider key={workspace.id + visibility.data?.revision} value={financialWorkspace ?? null}>{children}</FinancialWorkspaceContext.Provider></ReportQueryState>
   )
   if (view === 'accounts' || view === 'business' || view === 'billing') return <>{children}</>
   return (

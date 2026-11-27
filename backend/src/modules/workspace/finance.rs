@@ -29,6 +29,37 @@ async fn readable(db: &mut PgConnection, w: Uuid, user: Uuid) -> AppResult<Vec<E
     .await?)
 }
 
+/// Rightsizing uses USD estimates for every cluster. Billing currencies do not partition this report.
+pub(crate) async fn rightsizing_clusters(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+) -> AppResult<(Transaction<'static, Postgres>, Vec<Uuid>)> {
+    let mut tx = transaction(state, workspace, user, false).await?;
+    let accounts: Vec<Uuid> = readable(&mut tx, workspace, user)
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let local = resource_costs::local_sources(&mut tx, workspace, user).await?;
+    if accounts.is_empty() && local.is_empty() {
+        return Err(AppError::Forbidden("Financial read access required for rightsizing".into()));
+    }
+    let clusters = sqlx::query_scalar(
+        "SELECT c.id FROM k8s_clusters c
+         JOIN cloud_accounts a ON (a.id,a.organization_id)=(c.cloud_account_id,c.organization_id)
+         WHERE a.workspace_id=$1 AND a.id=ANY($2)
+         UNION ALL
+         SELECT c.id FROM k8s_clusters c WHERE c.cloud_account_id IS NULL AND c.organization_id=ANY($3)",
+    )
+    .bind(workspace)
+    .bind(&accounts)
+    .bind(&local)
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok((tx, clusters))
+}
+
 #[utoipa::path(get,path="/api/v1/workspaces/{ws}/expense-accounts",tag="expenses",security(("bearer_auth"=[])),responses((status=200,description="Cloud accounts with financial read access")))]
 pub async fn accounts(
     State(s): State<AppState>,

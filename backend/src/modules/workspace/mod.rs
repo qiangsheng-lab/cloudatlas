@@ -17,6 +17,7 @@ pub mod access;
 pub mod accounts;
 pub mod collection;
 pub mod finance;
+pub mod resource_costs;
 pub mod storage;
 pub mod inventory;
 pub mod topology;

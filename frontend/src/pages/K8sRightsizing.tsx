@@ -14,9 +14,10 @@ import { ReportQueryState } from '../components/shared/ReportQueryState'
 import { useOrgStore } from '../store/orgStore'
 import { useTranslation } from 'react-i18next'
 import { providerLabel } from '../lib/providers'
+import { useFinancialContext } from '../features/workspace/financialAccounts'
 import type { Paginated } from '../types'
 
-interface Cluster { id: string; name: string; region?: string; provider?: string; node_count?: number; namespaces: string[] }
+interface Cluster { id: string; name: string; account_name?: string | null; region?: string; provider?: string; node_count?: number; namespaces: string[] }
 interface Workload {
   id: string
   cluster_id: string
@@ -43,8 +44,8 @@ interface Summary {
   top_namespaces: { namespace: string; cluster_id: string; potential_savings: number }[]
 }
 
-async function loadClusters(orgId: string, signal: AbortSignal) {
-  const path = `/orgs/${orgId}/k8s/clusters`
+async function loadClusters(base: string, signal: AbortSignal) {
+  const path = base + '/clusters'
   const { data: first } = await api.get<Paginated<Cluster>>(path, { signal })
   const clusters = [...first.data]
   for (let page = 2; page <= first.meta.total_pages; page++) {
@@ -81,19 +82,22 @@ const K8S_COLUMN_KEYS: Record<string, string> = {
 
 export default function K8sRightsizing() {
   const orgId = useOrgStore(state => state.currentOrg?.id ?? '')
-  return <WorkspaceRightsizing key={orgId} orgId={orgId} />
+  const workspace = useFinancialContext()
+  const base = workspace ? `/workspaces/${workspace.id}/k8s` : orgId ? `/orgs/${orgId}/k8s` : ''
+  const revision = workspace?.visibilityRevision ?? ''
+  return <WorkspaceRightsizing key={base + revision} base={base} revision={revision} />
 }
 
-function WorkspaceRightsizing({ orgId }: { orgId: string }) {
+function WorkspaceRightsizing({ base, revision }: { base: string; revision: string }) {
   const { t } = useTranslation()
   const [clusterChoice, setClusterChoice] = useState('')
   const [namespaceChoice, setNamespaceChoice] = useState('')
   const [view, setView] = useState<'table' | 'summary'>('summary')
 
   const clustersQuery = useQuery({
-    queryKey: ['k8s-clusters', orgId],
-    queryFn: ({ signal }) => loadClusters(orgId, signal),
-    enabled: !!orgId,
+    queryKey: ['k8s-clusters', base, revision],
+    queryFn: ({ signal }) => loadClusters(base, signal),
+    enabled: !!base,
   })
   const clusterList = clustersQuery.data ?? []
   const cluster = clusterList.find(c => c.id === clusterChoice)
@@ -103,14 +107,14 @@ function WorkspaceRightsizing({ orgId }: { orgId: string }) {
   const visibleClusters = scopeClusters.filter(c => !namespace || c.namespaces.includes(namespace))
   const filters = { cluster_id: cluster?.id, namespace: namespace || undefined }
   const summaryQuery = useQuery({
-    queryKey: ['k8s-summary', orgId, filters],
-    queryFn: ({ signal }) => api.get<Summary>(`/orgs/${orgId}/k8s/summary`, { params: filters, signal }).then(r => r.data),
-    enabled: !!orgId,
+    queryKey: ['k8s-summary', base, revision, cluster?.id, namespace],
+    queryFn: ({ signal }) => api.get<Summary>(base + '/summary', { params: filters, signal }).then(r => r.data),
+    enabled: !!base,
   })
   const workloads = usePagination<Workload>(
-    ['k8s-workloads', orgId, filters],
-    (page, perPage) => paginatedGet<Workload>(`/orgs/${orgId}/k8s/workloads`, { ...filters, page, per_page: perPage }),
-    { enabled: !!orgId && view === 'table' },
+    ['k8s-workloads', base, revision, cluster?.id, namespace],
+    (page, perPage) => paginatedGet<Workload>(base + '/workloads', { ...filters, page, per_page: perPage }),
+    { enabled: !!base && view === 'table' },
   )
   const sum = summaryQuery.data
   const savingsPct = sum && sum.total_cost > 0 ? Math.round((sum.total_savings / sum.total_cost) * 100) : 0
@@ -143,7 +147,7 @@ function WorkspaceRightsizing({ orgId }: { orgId: string }) {
             }}
             items={[
               { value: "", label: t('k8sRightsizing.allClusters') },
-              ...clusterList.map(c => ({ value: c.id, label: c.name })),
+              ...clusterList.map(c => ({ value: c.id, label: [c.name, c.account_name].filter(Boolean).join(' · ') })),
             ]}
           />
           <SelectField
@@ -234,7 +238,7 @@ function WorkspaceRightsizing({ orgId }: { orgId: string }) {
               <div key={c.id} className="bg-subtle rounded-xl border border-strong p-4 flex items-center justify-between">
                 <div>
                   <p className="font-medium text-primary">{c.name}</p>
-                  <p className="text-xs text-secondary mt-0.5">{t('k8sRightsizing.clusterMeta', { provider: providerLabel(c.provider), region: c.region ?? '?', nodes: c.node_count ?? 0 })}</p>
+                  <p className="text-xs text-secondary mt-0.5">{[c.account_name, t('k8sRightsizing.clusterMeta', { provider: providerLabel(c.provider), region: c.region ?? '?', nodes: c.node_count ?? 0 })].filter(Boolean).join(' · ')}</p>
                   <p className="text-xs text-muted">{t('k8sRightsizing.workloadsTracked', { count: sum.cluster_totals[c.id]?.workload_count ?? 0 })}</p>
                 </div>
                 <div className="text-right">
