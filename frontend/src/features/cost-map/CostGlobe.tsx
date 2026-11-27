@@ -75,9 +75,9 @@ export function CostGlobe({ geography, regions, currency, onUnavailable }: {
         {!globe && <div className="absolute inset-0 skeleton" role="status" aria-label={t('common.loading')} />}
         <div className="absolute bottom-3 right-3 flex rounded border border-edge bg-surface shadow-sm">
           <Button variant="ghost" shape="square" type="button" disabled={!globe} onClick={() => globe?.zoom(false)}
-            aria-label={t('costMap.zoomOut')} title={t('costMap.zoomOut')}><Minus size={16} /></Button>
+            aria-label={t('design.zoomOut')} title={t('design.zoomOut')}><Minus size={16} /></Button>
           <Button variant="ghost" shape="square" type="button" disabled={!globe} onClick={() => globe?.zoom(true)}
-            aria-label={t('costMap.zoomIn')} title={t('costMap.zoomIn')}><Plus size={16} /></Button>
+            aria-label={t('design.zoomIn')} title={t('design.zoomIn')}><Plus size={16} /></Button>
           <Button variant="ghost" shape="square" type="button" disabled={!globe} onClick={() => globe?.focus(selected?.coordinates, true)}
             aria-label={t('costMap.resetFit')} title={t('costMap.resetFit')}><LocateFixed size={16} /></Button>
         </div>

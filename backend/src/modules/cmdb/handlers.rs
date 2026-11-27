@@ -18,11 +18,11 @@ use crate::{
 
 use super::{
     dto::{
-        AssociationResponse, AuditLogResponse, CiQuery, CiResponse, CiTypeResponse,
-        CreateAssociationRequest, CreateCiRequest, CreateCiTypeRequest, ImpactQuery, TopologyQuery,
-        UpdateCiRequest, UpdateCiTypeRequest,
+        AssociationListResponse, AssociationResponse, AuditLogResponse, CiQuery, CiResponse,
+        CiTypeResponse, CreateAssociationRequest, CreateCiRequest, CreateCiTypeRequest,
+        ImpactQuery, TopologyQuery, UpdateCiRequest, UpdateCiTypeRequest,
     },
-    models::{AssociationRow, Ci, CiAuditLog, CiType},
+    models::{Ci, CiAuditLog, CiType},
 };
 
 // ─── Shared helpers ───────────────────────────────────────────────────────────
@@ -380,8 +380,7 @@ pub async fn list_cis(
     Path(org_id): Path<Uuid>,
     Query(q): Query<CiQuery>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     let bounds = q.page.resolve(50, 200);
     let (limit, offset) = (bounds.limit, bounds.offset);
@@ -390,6 +389,15 @@ pub async fn list_cis(
         "c.organization_id = $1".to_string(),
         "c.deleted_at IS NULL".to_string(),
     ];
+    match q.binding.as_deref().unwrap_or("all") {
+        "all" => {}
+        "unbound" => conditions.push(
+            "NOT EXISTS (SELECT 1 FROM service_cis sc JOIN services d ON d.id=sc.service_id
+             WHERE sc.ci_id=c.id AND d.organization_id=c.organization_id AND d.deleted_at IS NULL)"
+                .into(),
+        ),
+        _ => return Err(AppError::Validation("Unknown CI binding filter".into())),
+    }
     let mut bind_idx = 2usize;
 
     if q.ci_type_id.is_some() {
@@ -410,7 +418,7 @@ pub async fn list_cis(
     }
     if q.search.is_some() {
         conditions.push(format!(
-            "(c.name ILIKE ${bind_idx} OR c.cloud_resource_id ILIKE ${bind_idx})"
+            "(c.name ILIKE ${bind_idx} OR c.display_name ILIKE ${bind_idx} OR c.cloud_resource_id ILIKE ${bind_idx})"
         ));
         bind_idx += 1;
     }
@@ -428,7 +436,7 @@ pub async fn list_cis(
             c.created_at, c.updated_at
         FROM cis c
         WHERE {where_clause}
-        ORDER BY c.created_at DESC
+        ORDER BY c.created_at DESC, c.id
         LIMIT ${bind_idx} OFFSET ${}
         "#,
         bind_idx + 1
@@ -452,7 +460,7 @@ pub async fn list_cis(
         query = query.bind(format!("%{v}%"));
     }
 
-    let cis = query.bind(limit).bind(offset).fetch_all(&state.db).await?;
+    let cis = query.bind(limit).bind(offset).fetch_all(&mut *tx).await?;
 
     // COUNT under the identical WHERE so meta.total matches the filtered set.
     let count_sql = format!("SELECT COUNT(*) FROM cis c WHERE {where_clause}");
@@ -473,10 +481,11 @@ pub async fn list_cis(
     if let Some(ref v) = q.search {
         count_query = count_query.bind(format!("%{v}%"));
     }
-    let total: i64 = count_query.fetch_one(&state.db).await.unwrap_or(0);
+    let total: i64 = count_query.fetch_one(&mut *tx).await?;
 
     // Fetch CI type names in one query.
     let type_ids: Vec<Uuid> = cis.iter().map(|c| c.ci_type_id).collect();
+    tx.commit().await?;
     let type_names = fetch_ci_type_names(&state.db, &type_ids).await?;
 
     let data: Vec<CiResponse> = cis
@@ -628,18 +637,18 @@ pub async fn get_ci(
     Extension(claims): Extension<Claims>,
     Path((org_id, ci_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     let ci = sqlx::query_as::<_, Ci>(sqlx::AssertSqlSafe(&*format!(
         "{CI_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"
     )))
     .bind(ci_id)
     .bind(org_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("CI not found".into()))?;
 
+    tx.commit().await?;
     let ci_type_name = fetch_ci_type_name(&state.db, ci.ci_type_id).await?;
     let resp = ci_to_response(ci, ci_type_name);
     Ok(Json(json!({ "data": resp })))
@@ -651,7 +660,7 @@ pub async fn update_ci(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path((org_id, ci_id)): Path<(Uuid, Uuid)>,
-    Json(body): Json<UpdateCiRequest>,
+    Json(mut body): Json<UpdateCiRequest>,
 ) -> AppResult<Json<Value>> {
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
@@ -710,6 +719,40 @@ pub async fn update_ci(
         }
     }
 
+    let edit_base = if let Some(patch) = &body.meta_patch {
+        let changes = patch
+            .as_object()
+            .ok_or_else(|| AppError::Validation("meta_patch must be an object".into()))?;
+        let expected = body
+            .expected_meta_fields
+            .as_ref()
+            .and_then(Value::as_object)
+            .ok_or_else(|| AppError::Validation("Expected field values required".into()))?;
+        if body.meta.is_some()
+            || expected.len() != changes.len()
+            || !changes.keys().all(|key| expected.contains_key(key))
+        {
+            return Err(AppError::Validation("Invalid attribute edit".into()));
+        }
+        let mut merged = old.meta.as_object().cloned().unwrap_or_default();
+        for (key, value) in changes {
+            if merged.get(key).unwrap_or(&Value::Null) != &expected[key] {
+                return Err(AppError::Conflict(
+                    "The attribute changed; reload and retry".into(),
+                ));
+            }
+            if value.is_null() {
+                merged.remove(key);
+            } else {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        body.meta = Some(Value::Object(merged));
+        Some(&old.meta)
+    } else {
+        None
+    };
+
     // T1: attribute validation on full meta replacement.
     if let Some(ref new_meta) = body.meta {
         let attr_defs = super::validation::load_attr_defs(&state.db, old.ci_type_id).await?;
@@ -747,7 +790,7 @@ pub async fn update_ci(
                 ELSE COALESCE($9, parent_ci_id)
             END,
             updated_at      = $11
-        WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+        WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL AND ($12::jsonb IS NULL OR meta = $12)
         RETURNING {cols}
         "#,
         cols = "id, organization_id, ci_type_id, cloud_account_id, cloud_resource_id,
@@ -766,9 +809,10 @@ pub async fn update_ci(
     .bind(body.parent_ci_id)
     .bind(body.remove_parent.unwrap_or(false))
     .bind(now)
+    .bind(edit_base)
     .fetch_optional(&state.db)
     .await?
-    .ok_or_else(|| AppError::NotFound("CI not found".into()))?;
+    .ok_or_else(|| if edit_base.is_some() { AppError::Conflict("Attributes changed; reload and retry".into()) } else { AppError::NotFound("CI not found".into()) })?;
 
     write_audit_log(
         &state.db,
@@ -1118,89 +1162,75 @@ pub async fn delete_ci(
 
 // ─── list_associations ────────────────────────────────────────────────────────
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/orgs/{org_id}/cis/{id}/associations",
+    params(
+        ("org_id" = Uuid, Path, description = "Workspace ID"),
+        ("id" = Uuid, Path, description = "CI at either end of the relationship"),
+        ("page" = Option<i64>, Query, description = "Page number starting at 1"),
+        ("per_page" = Option<i64>, Query, description = "Page size (default 50, maximum 200)")
+    ),
+    responses((status = 200, description = "Instance relationships with both endpoint summaries", body = AssociationListResponse)),
+    security(("bearer_auth" = [])), tag = "cmdb"
+)]
 pub async fn list_associations(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path((org_id, ci_id)): Path<(Uuid, Uuid)>,
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
-) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+) -> AppResult<Json<AssociationListResponse>> {
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     let bounds = page.resolve(50, 200);
 
-    let rows = sqlx::query_as::<_, AssociationRow>(
-        r#"
-        SELECT
-            cia.id,
-            cia.src_ci_id,
-            src.name AS src_ci_name,
-            ciak.display_name AS association_kind_name,
-            cia.dst_ci_id,
-            dst.name AS dst_ci_name,
-            cia.meta,
-            cia.created_at
-        FROM ci_instance_associations cia
-        JOIN cis src ON src.id = cia.src_ci_id AND src.organization_id = cia.organization_id
-            AND src.deleted_at IS NULL
-        JOIN cis dst ON dst.id = cia.dst_ci_id AND dst.organization_id = cia.organization_id
-            AND dst.deleted_at IS NULL
-        JOIN ci_object_associations coa ON coa.id = cia.object_association_id
-            AND (coa.organization_id = cia.organization_id OR coa.organization_id IS NULL)
-            AND coa.src_ci_type_id = src.ci_type_id AND coa.dst_ci_type_id = dst.ci_type_id
-        JOIN ci_association_kinds ciak ON ciak.id = coa.association_kind_id
-            AND (ciak.organization_id = cia.organization_id OR ciak.organization_id IS NULL)
-        WHERE cia.organization_id = $1
-          AND (cia.src_ci_id = $2 OR cia.dst_ci_id = $2)
-        ORDER BY cia.created_at DESC, cia.id DESC
-        LIMIT $3 OFFSET $4
-        "#,
-    )
-    .bind(org_id)
-    .bind(ci_id)
-    .bind(bounds.limit)
-    .bind(bounds.offset)
-    .fetch_all(&state.db)
-    .await?;
+    // Page rows and totals share a snapshot, including when the page is empty.
+    let (total, sqlx::types::Json(data)): (i64, sqlx::types::Json<Vec<AssociationResponse>>) =
+        sqlx::query_as(
+            r#"
+            WITH endpoints AS NOT MATERIALIZED (
+                SELECT c.id, c.name, c.display_name, c.ci_type_id,
+                       t.name AS ci_type_key, t.display_name AS ci_type_name,
+                       c.lifecycle_state::text AS lifecycle_state, c.cloud_region
+                FROM cis c
+                JOIN ci_types t ON t.id = c.ci_type_id AND t.deleted_at IS NULL
+                    AND (t.organization_id IS NULL OR t.organization_id = $1)
+                WHERE c.organization_id = $1 AND c.deleted_at IS NULL
+            ), relations AS NOT MATERIALIZED (
+                SELECT a.id, a.object_association_id,
+                       src.id AS src_ci_id, src.name AS src_ci_name, to_jsonb(src) AS src_ci,
+                       dst.id AS dst_ci_id, dst.name AS dst_ci_name, to_jsonb(dst) AS dst_ci,
+                       k.id AS association_kind_id, k.name AS association_kind_key,
+                       k.display_name AS association_kind_name, k.is_builtin AS association_kind_builtin,
+                       k.is_directional, a.source, a.meta, a.created_at,
+                       (SELECT coalesce(jsonb_agg(to_jsonb(w)-'edge_id' ORDER BY w.source_key),'[]'::jsonb)
+                        FROM ci_relation_evidence w WHERE w.edge_id=a.id) AS evidence
+                FROM ci_instance_associations a
+                JOIN endpoints src ON src.id = a.src_ci_id
+                JOIN endpoints dst ON dst.id = a.dst_ci_id
+                JOIN ci_object_associations d ON d.id = a.object_association_id
+                    AND (d.organization_id IS NULL OR d.organization_id = $1)
+                    AND d.src_ci_type_id = src.ci_type_id AND d.dst_ci_type_id = dst.ci_type_id
+                JOIN ci_association_kinds k ON k.id = d.association_kind_id
+                    AND (k.organization_id IS NULL OR k.organization_id = $1)
+                WHERE a.organization_id = $1 AND (a.src_ci_id = $2 OR a.dst_ci_id = $2)
+            )
+            SELECT (SELECT count(*) FROM relations),
+                   COALESCE(jsonb_agg(to_jsonb(p) ORDER BY p.created_at DESC, p.id DESC), '[]'::jsonb)
+            FROM (SELECT * FROM relations ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4) p
+            "#,
+        )
+        .bind(org_id)
+        .bind(ci_id)
+        .bind(bounds.limit)
+        .bind(bounds.offset)
+        .fetch_one(&mut *tx)
+        .await?;
 
-    let total: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM ci_instance_associations cia
-           JOIN cis src ON src.id = cia.src_ci_id AND src.organization_id = cia.organization_id
-               AND src.deleted_at IS NULL
-           JOIN cis dst ON dst.id = cia.dst_ci_id AND dst.organization_id = cia.organization_id
-               AND dst.deleted_at IS NULL
-           JOIN ci_object_associations coa ON coa.id = cia.object_association_id
-               AND (coa.organization_id = cia.organization_id OR coa.organization_id IS NULL)
-               AND coa.src_ci_type_id = src.ci_type_id AND coa.dst_ci_type_id = dst.ci_type_id
-           JOIN ci_association_kinds ciak ON ciak.id = coa.association_kind_id
-               AND (ciak.organization_id = cia.organization_id OR ciak.organization_id IS NULL)
-           WHERE cia.organization_id = $1
-             AND (cia.src_ci_id = $2 OR cia.dst_ci_id = $2)"#,
-    )
-    .bind(org_id)
-    .bind(ci_id)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
-
-    let data: Vec<AssociationResponse> = rows
-        .into_iter()
-        .map(|r| AssociationResponse {
-            id: r.id,
-            src_ci_id: r.src_ci_id,
-            src_ci_name: r.src_ci_name,
-            association_kind_name: r.association_kind_name,
-            dst_ci_id: r.dst_ci_id,
-            dst_ci_name: r.dst_ci_name,
-            meta: r.meta,
-            created_at: r.created_at,
-        })
-        .collect();
-
-    Ok(Json(
-        json!({ "data": data, "meta": crate::utils::pagination::page_meta_json(total, &bounds) }),
-    ))
+    Ok(Json(AssociationListResponse {
+        data,
+        meta: crate::utils::pagination::page_meta_json(total, &bounds),
+    }))
 }
 
 // ─── create_association ───────────────────────────────────────────────────────
@@ -1214,68 +1244,44 @@ pub async fn create_association(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    let assoc_id = Uuid::new_v4();
-    let meta = body.meta.unwrap_or(Value::Object(Default::default()));
-
-    let inserted = sqlx::query(
-        r#"
-        INSERT INTO ci_instance_associations
-            (id, organization_id, src_ci_id, object_association_id, dst_ci_id, meta, created_by, source, created_at)
-        SELECT $1, $2, src.id, coa.id, dst.id, $6, $7, 'user', $8
-        FROM cis src
-        JOIN cis dst ON dst.id = $5 AND dst.organization_id = $2 AND dst.deleted_at IS NULL
-        JOIN ci_object_associations coa ON coa.id = $4
-            AND (coa.organization_id = $2 OR coa.organization_id IS NULL)
-            AND coa.src_ci_type_id = src.ci_type_id AND coa.dst_ci_type_id = dst.ci_type_id
-        JOIN ci_association_kinds ciak ON ciak.id = coa.association_kind_id
-            AND (ciak.organization_id = $2 OR ciak.organization_id IS NULL)
-        WHERE src.id = $3 AND src.organization_id = $2 AND src.deleted_at IS NULL
-            AND src.id <> dst.id
-        "#,
+    let result = sqlx::query_scalar::<_, Uuid>(
+        "SELECT ci_observe_relation($1,$2,$3,$4,'manual','manual',NULL,NULL,$5,$6)",
     )
-    .bind(assoc_id)
     .bind(org_id)
-    .bind(src_ci_id)
     .bind(body.object_association_id)
-    .bind(body.dst_ci_id)
-    .bind(&meta)
-    .bind(user_id)
-    .bind(Utc::now())
-    .execute(&state.db)
-    .await
-    .map_err(|e| {
-        if e.as_database_error().is_some_and(|e| e.is_unique_violation()) {
-            AppError::Conflict("This association already exists".into())
-        } else {
-            AppError::Database(e)
-        }
-    })?;
-
-    if inserted.rows_affected() == 0 {
-        return Err(AppError::Validation(
-            "The association needs two distinct, active CIs in this workspace matching the selected type mapping".into(),
-        ));
-    }
-
-    // Association change event (best-effort: needs the live src CI row).
-    if let Ok(Some(src_ci)) = sqlx::query_as::<_, Ci>(sqlx::AssertSqlSafe(&*format!(
-        "{CI_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"
-    )))
     .bind(src_ci_id)
-    .bind(org_id)
-    .fetch_optional(&state.db)
-    .await
-    {
-        super::events::emit_ci_event(
-            &state.db,
-            org_id,
-            super::events::EVENT_CI_ASSOCIATION_CHANGED,
-            &src_ci,
-            json!({ "action": "created", "assoc_id": assoc_id, "dst_ci_id": body.dst_ci_id }),
-        )
-        .await;
-    }
-
+    .bind(body.dst_ci_id)
+    .bind(user_id)
+    .bind(body.meta.unwrap_or_else(|| json!({})))
+    .fetch_one(&state.db)
+    .await;
+    let assoc_id = match result {
+        Ok(id) => id,
+        Err(error) => match error.as_database_error().and_then(|e| e.code()).as_deref() {
+            Some("23505") => {
+                let edges: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT DISTINCT edge_id FROM ci_relation_required_slots
+                     WHERE organization_id=$1 AND definition_id=$2 AND
+                       ((side='src' AND ci_id=$3) OR (side='dst' AND ci_id=$4)) ORDER BY edge_id",
+                )
+                .bind(org_id)
+                .bind(body.object_association_id)
+                .bind(src_ci_id)
+                .bind(body.dst_ci_id)
+                .fetch_all(&state.db)
+                .await?;
+                return Err(AppError::ConflictWithDetails(
+                    "Relationship cardinality conflict".into(),
+                    json!({"definition_id":body.object_association_id,"conflicting_edges":edges}),
+                ));
+            }
+            Some("22023") => return Err(AppError::Validation(
+                "The association needs distinct active CIs matching this model in this environment"
+                    .into(),
+            )),
+            _ => return Err(AppError::Database(error)),
+        },
+    };
     Ok((
         StatusCode::CREATED,
         Json(json!({ "data": { "id": assoc_id, "message": "Association created" } })),
@@ -1286,8 +1292,7 @@ pub async fn create_association(
 
 /// DELETE /api/v1/orgs/{org_id}/cis/{ci_id}/associations/{assoc_id}
 ///
-/// Permanently removes a CI instance association. The association must belong
-/// to the organization and involve `ci_id` as either source or destination.
+/// Withdraw the manual or legacy witness. Discovery evidence keeps its edge visible.
 pub async fn delete_association(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
@@ -1296,43 +1301,31 @@ pub async fn delete_association(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    let result = sqlx::query(
-        r#"DELETE FROM ci_instance_associations
-           WHERE id = $1
-             AND organization_id = $2
-             AND (src_ci_id = $3 OR dst_ci_id = $3)"#,
+    let withdrawn: Option<bool> = sqlx::query_scalar(
+        "SELECT ci_withdraw_relation($1,e.id,CASE WHEN EXISTS(
+            SELECT 1 FROM ci_relation_evidence WHERE edge_id=e.id AND source_key='manual')
+            THEN 'manual' ELSE 'legacy' END,$4) FROM ci_instance_associations e
+         WHERE e.id=$2 AND e.organization_id=$1 AND $3 IN(e.src_ci_id,e.dst_ci_id)",
     )
+    .bind(org_id)
     .bind(assoc_id)
-    .bind(org_id)
     .bind(ci_id)
-    .execute(&state.db)
-    .await?;
-
-    if result.rows_affected() == 0 {
-        return Err(AppError::NotFound(format!(
-            "Association {assoc_id} not found"
-        )));
-    }
-
-    // Association change event (best-effort).
-    if let Ok(Some(src_ci)) = sqlx::query_as::<_, Ci>(sqlx::AssertSqlSafe(&*format!(
-        "{CI_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"
-    )))
-    .bind(ci_id)
-    .bind(org_id)
+    .bind(user_id)
     .fetch_optional(&state.db)
-    .await
-    {
-        super::events::emit_ci_event(
-            &state.db,
-            org_id,
-            super::events::EVENT_CI_ASSOCIATION_CHANGED,
-            &src_ci,
-            json!({ "action": "deleted", "assoc_id": assoc_id }),
-        )
-        .await;
+    .await?;
+    match withdrawn {
+        None => {
+            return Err(AppError::NotFound(format!(
+                "Association {assoc_id} not found"
+            )))
+        }
+        Some(false) => {
+            return Err(AppError::Conflict(
+                "This relationship is confirmed by discovery; update its source".into(),
+            ))
+        }
+        Some(true) => {}
     }
-
     Ok((StatusCode::NO_CONTENT, Json(json!({}))))
 }
 
@@ -1642,14 +1635,13 @@ pub async fn ci_impact(
     Path((org_id, ci_id)): Path<(Uuid, Uuid)>,
     Query(params): Query<ImpactQuery>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     // Verify CI exists in this org.
     sqlx::query("SELECT id FROM cis WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL")
         .bind(ci_id)
         .bind(org_id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("CI {ci_id} not found")))?;
 
@@ -1729,7 +1721,7 @@ pub async fn ci_impact(
     .bind(org_id)
     .bind(direction)
     .bind(max_depth)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let impacted_cis: Vec<Value> = rows
@@ -1768,7 +1760,7 @@ pub async fn list_dynamic_groups(
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
 ) -> AppResult<Json<Value>> {
     let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx=super::scoped_read::begin(&state.db,org_id,user_id).await?;
 
     let bounds = page.resolve(50, 200);
 
@@ -1781,13 +1773,13 @@ pub async fn list_dynamic_groups(
     .bind(org_id)
     .bind(bounds.limit)
     .bind(bounds.offset)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let total: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM ci_dynamic_groups WHERE organization_id = $1")
             .bind(org_id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *tx)
             .await
             .unwrap_or(0);
 
@@ -1927,14 +1919,14 @@ pub async fn execute_dynamic_group(
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
 ) -> AppResult<(axum::http::StatusCode, Json<Value>)> {
     let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx=super::scoped_read::begin(&state.db,org_id,user_id).await?;
 
     let group = sqlx::query(
         "SELECT id, ci_type_id, conditions FROM ci_dynamic_groups WHERE id = $1 AND organization_id = $2",
     )
     .bind(group_id)
     .bind(org_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound(format!("Dynamic group {group_id} not found")))?;
 
@@ -1945,8 +1937,8 @@ pub async fn execute_dynamic_group(
     let conditions: Vec<Value> = conditions_raw.as_array().cloned().unwrap_or_default();
 
     let bounds = page.resolve(50, 200);
-    let (cis, total) = run_dynamic_group_sql(
-        &state.db,
+    let (cis, total) = run_dynamic_group_on(
+        &mut tx,
         org_id,
         &conditions,
         ci_type_id,
@@ -2080,14 +2072,19 @@ pub async fn list_ci_attributes(
     .ok_or_else(|| AppError::NotFound("CI type not found".into()))?;
 
     let rows = sqlx::query(
-        r#"SELECT id, ci_type_id, name, display_name, description,
-                  attribute_type::text AS attribute_type, is_required, is_unique,
-                  default_value, enum_values, validation_rule, sort_order, is_builtin, created_at
-           FROM ci_attributes
-           WHERE ci_type_id = $1
-           ORDER BY sort_order ASC, name ASC"#,
+        r#"SELECT a.*, a.attribute_type::text AS kind, grp.group_name, grp.group_id
+           FROM ci_attributes a
+           LEFT JOIN ci_type_field_layouts layout ON layout.organization_id=$2 AND layout.ci_type_id=a.ci_type_id
+           LEFT JOIN LATERAL (
+                SELECT item->>'name' AS group_name,item->>'id' AS group_id,ord
+                FROM jsonb_array_elements(layout.groups) WITH ORDINALITY g(item,ord)
+                WHERE (item->'attributes') ? a.id::text LIMIT 1
+           ) grp ON true
+           WHERE a.ci_type_id=$1 AND (a.organization_id IS NULL OR a.organization_id=$2)
+           ORDER BY grp.ord ASC NULLS LAST,a.sort_order,a.name"#,
     )
     .bind(type_id)
+    .bind(org_id)
     .fetch_all(&state.db)
     .await?;
 
@@ -2100,12 +2097,14 @@ pub async fn list_ci_attributes(
                 "name":           r.try_get::<String, _>("name").unwrap_or_default(),
                 "display_name":   r.try_get::<String, _>("display_name").unwrap_or_default(),
                 "description":    r.try_get::<Option<String>, _>("description").unwrap_or(None),
-                "attribute_type": r.try_get::<String, _>("attribute_type").unwrap_or_default(),
+                "attribute_type": r.try_get::<String, _>("kind").unwrap_or_default(),
                 "is_required":    r.try_get::<bool, _>("is_required").unwrap_or(false),
                 "is_unique":      r.try_get::<bool, _>("is_unique").unwrap_or(false),
                 "default_value":  r.try_get::<Option<String>, _>("default_value").unwrap_or(None),
                 "enum_values":    r.try_get::<Option<Value>, _>("enum_values").unwrap_or(None),
                 "sort_order":     r.try_get::<i32, _>("sort_order").unwrap_or(0),
+                "group_id": r.try_get::<Option<String>, _>("group_id").unwrap_or(None),
+                "group_name": r.try_get::<Option<String>, _>("group_name").unwrap_or(None),
                 "is_builtin":     r.try_get::<bool, _>("is_builtin").unwrap_or(false),
                 "created_at":     r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
             })
@@ -2437,8 +2436,7 @@ pub async fn search_cis(
     Path(org_id): Path<Uuid>,
     Query(q): Query<CiSearchQuery>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     let term = q.q.trim().to_string();
     if term.is_empty() {
@@ -2500,7 +2498,7 @@ pub async fn search_cis(
     .bind(format!("%{term}%"))
     .bind(bounds.limit)
     .bind(bounds.offset)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let total: i64 = sqlx::query_scalar(
@@ -2521,7 +2519,7 @@ pub async fn search_cis(
     .bind(&pattern)
     .bind(format!("%{term}%"))
     .bind(q.ci_type_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await
     .unwrap_or(0);
 
@@ -3022,8 +3020,7 @@ pub async fn ci_forest(
     Path(org_id): Path<Uuid>,
     Query(q): Query<CiForestQuery>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     let max_depth = q.max_depth.unwrap_or(10).clamp(1, 20);
 
@@ -3059,7 +3056,7 @@ pub async fn ci_forest(
     .bind(org_id)
     .bind(q.ci_type_id)
     .bind(max_depth)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let mut node_map: HashMap<Uuid, Value> = HashMap::new();
@@ -3310,6 +3307,18 @@ pub async fn run_dynamic_group_sql(
     limit: i64,
     offset: i64,
 ) -> AppResult<(Vec<Value>, i64)> {
+    let mut conn=db.acquire().await?;
+    run_dynamic_group_on(&mut conn,org_id,conditions,ci_type_id,limit,offset).await
+}
+
+async fn run_dynamic_group_on(
+    db: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    conditions: &[Value],
+    ci_type_id: Option<Uuid>,
+    limit: i64,
+    offset: i64,
+) -> AppResult<(Vec<Value>, i64)> {
     let empty: Vec<Value> = Vec::new();
     let conditions = if conditions.is_empty() {
         &empty
@@ -3398,8 +3407,8 @@ pub async fn run_dynamic_group_sql(
             }
         }
     }
-    let rows = query.bind(limit).bind(offset).fetch_all(db).await?;
-    let total: i64 = count_query.fetch_one(db).await.unwrap_or(0);
+    let rows = query.bind(limit).bind(offset).fetch_all(&mut *db).await?;
+    let total: i64 = count_query.fetch_one(&mut *db).await?;
 
     let data: Vec<Value> = rows
         .iter()

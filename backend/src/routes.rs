@@ -35,6 +35,7 @@ mod tests;
 fn protected_routes() -> Router<AppState> {
     Router::new()
         .merge(identity::router())
+        .merge(crate::modules::workspace::router())
         .merge(inventory::router())
         .merge(finops::router())
         .merge(cmdb::router())

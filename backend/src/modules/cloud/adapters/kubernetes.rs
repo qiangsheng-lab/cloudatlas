@@ -201,11 +201,12 @@ impl KubernetesAdapter {
         Ok(body)
     }
 
-    async fn get_list(&self, path: &str) -> AppResult<Value> {
+    pub(crate) async fn get_list(&self, path: &str) -> AppResult<Value> {
         let base = reqwest::Url::parse(&format!("{}{path}?limit=500", self.server))
             .map_err(|e| AppError::Cloud(format!("Invalid Kubernetes list URL: {e}")))?;
         let mut items = Vec::new();
         let mut continuation = String::new();
+        let mut tokens = std::collections::HashSet::new();
         loop {
             let mut url = base.clone();
             if !continuation.is_empty() {
@@ -216,11 +217,19 @@ impl KubernetesAdapter {
                 .as_array_mut()
                 .ok_or_else(|| AppError::Cloud(format!("Kubernetes list {path} has no items")))?;
             items.append(batch);
-            let next = page["metadata"]["continue"].as_str().unwrap_or("");
+            let next = match &page["metadata"]["continue"] {
+                Value::Null => "",
+                Value::String(s) => s.as_str(),
+                _ => {
+                    return Err(AppError::Cloud(format!(
+                        "Kubernetes list {path} has an invalid continuation token"
+                    )))
+                }
+            };
             if next.is_empty() {
                 return Ok(json!({ "items": items }));
             }
-            if next == continuation {
+            if !tokens.insert(next.to_owned()) {
                 return Err(AppError::Cloud(format!(
                     "Kubernetes list {path} repeated a continuation token"
                 )));
@@ -317,11 +326,27 @@ impl KubernetesAdapter {
 
     /// Nodes -> cluster capacity + topology.
     pub async fn discover_nodes(&self) -> AppResult<Vec<K8sNodeInfo>> {
+        Ok(self.discover_nodes_and_network().await?.0)
+    }
+
+    pub(crate) async fn discover_nodes_and_network(
+        &self,
+    ) -> AppResult<(Vec<K8sNodeInfo>, Vec<NetworkIdentity>)> {
         let body = self.get_list("/api/v1/nodes").await?;
-        Ok(parse_nodes(&body))
+        let identities = body["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| parse_network_identity(row, false))
+            .collect();
+        Ok((parse_nodes(&body), identities))
     }
 
     /// Workloads, Pod placement and ownership, with optional metrics-server usage.
+    pub(crate) fn namespace_scope(&self) -> Option<&str> {
+        self.namespace.as_deref()
+    }
+
     pub(crate) async fn discover_workloads(&self) -> AppResult<K8sWorkloadInventory> {
         let ns = self
             .namespace
@@ -349,14 +374,25 @@ impl KubernetesAdapter {
 
         let pods_body = self.get_list(&format!("/api/v1{ns}/pods")).await?;
         let mut pods = Vec::new();
+        let mut topology_complete = true;
+        let mut network_identities = Vec::new();
+        let mut network_complete = true;
         if let Some(items) = pods_body["items"].as_array() {
             for pod in items {
+                match parse_network_identity(pod, true) {
+                    Some(x) => network_identities.push(x),
+                    None => network_complete = false,
+                }
                 if let Some(pod_name) = pod["metadata"]["name"].as_str() {
+                    let workload = resolve_workload(pod, &rs_map);
+                    if workload.is_none() && owner_ref(pod).is_some() {
+                        topology_complete = false;
+                    }
                     pods.push(K8sPodInfo {
                         name: pod_name.to_string(),
                         namespace: namespace_of(pod).to_string(),
                         node_name: pod["spec"]["nodeName"].as_str().map(str::to_string),
-                        workload: resolve_workload(pod, &rs_map),
+                        workload,
                     });
                 }
             }
@@ -423,12 +459,16 @@ impl KubernetesAdapter {
             match self.list_regions().await {
                 Ok(names) => names,
                 Err(error) => {
+                    topology_complete = false;
                     tracing::warn!(%error, "Using namespaces observed on Kubernetes workloads and Pods");
                     Vec::new()
                 }
             }
         };
         Ok(K8sWorkloadInventory {
+            network_identities,
+            network_complete,
+            topology_complete,
             workloads,
             pods,
             namespaces,
@@ -481,7 +521,95 @@ pub(crate) struct K8sPodInfo {
     pub workload: Option<(String, String)>,
 }
 
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct NetworkIdentity {
+    pub name: String,
+    pub namespace: Option<String>,
+    pub uid: String,
+    pub ips: Vec<String>,
+    pub instance_id: Option<String>,
+    pub active: bool,
+}
+
+fn parse_network_identity(row: &Value, pod: bool) -> Option<NetworkIdentity> {
+    let name = row["metadata"]["name"].as_str()?.to_owned();
+    let uid = row["metadata"]["uid"]
+        .as_str()
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let mut ips = std::collections::BTreeSet::new();
+    let parse = |value: &Value| {
+        value
+            .as_str()?
+            .parse::<std::net::IpAddr>()
+            .ok()
+            .map(|ip| ip.to_string())
+    };
+    if pod {
+        ips.extend(parse(&row["status"]["podIP"]));
+        for ip in row["status"]["podIPs"].as_array().into_iter().flatten() {
+            ips.extend(parse(&ip["ip"]))
+        }
+    } else {
+        for address in row["status"]["addresses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["type"] == "InternalIP")
+        {
+            ips.extend(parse(&address["address"]));
+        }
+    }
+    let instance_id = if pod {
+        None
+    } else {
+        row["spec"]["providerID"].as_str().and_then(|s| {
+            let bare = s
+                .strip_prefix("alicloud://")
+                .or_else(|| s.strip_prefix("aliyun://"))
+                .unwrap_or(s);
+            if bare.contains("://") {
+                return None;
+            }
+            bare.rsplit(['/', '.'])
+                .next()
+                .filter(|id| {
+                    id.starts_with("i-")
+                        && id.len() > 2
+                        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+                .map(str::to_owned)
+        })
+    };
+    let host_ip_shared = parse(&row["status"]["hostIP"])
+        .into_iter()
+        .chain(
+            row["status"]["hostIPs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|host| parse(&host["ip"])),
+        )
+        .any(|ip| ips.contains(&ip));
+    let active = row["metadata"]["deletionTimestamp"].is_null()
+        && (!pod
+            || (row["spec"]["hostNetwork"].as_bool() != Some(true)
+                && matches!(row["status"]["phase"].as_str(), Some("Running" | "Pending"))
+                && !host_ip_shared));
+    Some(NetworkIdentity {
+        name,
+        namespace: pod.then(|| namespace_of(row).to_owned()),
+        uid,
+        ips: ips.into_iter().collect(),
+        instance_id,
+        active,
+    })
+}
+
 pub(crate) struct K8sWorkloadInventory {
+    pub network_identities: Vec<NetworkIdentity>,
+    pub network_complete: bool,
+    pub topology_complete: bool,
     pub workloads: Vec<K8sWorkload>,
     pub pods: Vec<K8sPodInfo>,
     pub namespaces: Vec<String>,
@@ -709,6 +837,35 @@ fn parse_pod_usage(body: &Value) -> Vec<(String, String, f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_identity_requires_uid_and_excludes_host_network_pods() {
+        let mut row = serde_json::json!({"metadata":{"name":"p","namespace":"a","uid":"one"},"spec":{},"status":{"phase":"Running","podIP":"10.1.2.3","podIPs":[{"ip":"fd00:0::1"}]}});
+        let id = super::parse_network_identity(&row, true).unwrap();
+        assert!(id.active);
+        assert_eq!(id.ips, ["10.1.2.3", "fd00::1"]);
+        row["spec"]["hostNetwork"] = serde_json::json!(true);
+        assert!(!super::parse_network_identity(&row, true).unwrap().active);
+        row["spec"]["hostNetwork"] = serde_json::json!(false);
+        row["status"]["hostIP"] = serde_json::json!("10.1.2.3");
+        assert!(!super::parse_network_identity(&row, true).unwrap().active);
+        row["status"]["hostIP"] = serde_json::Value::Null;
+        row["status"]["hostIPs"] = serde_json::json!([{"ip":"fd00::1"}]);
+        assert!(!super::parse_network_identity(&row, true).unwrap().active);
+        row["metadata"]["uid"] = serde_json::Value::Null;
+        assert!(super::parse_network_identity(&row, true).is_none());
+        let mut node = serde_json::json!({"metadata":{"name":"n","uid":"node"},"spec":{"providerID":"alicloud://east.i-123"},"status":{"addresses":[{"type":"ExternalIP","address":"192.0.2.1"},{"type":"InternalIP","address":"10.0.2.9"}]}});
+        let id = super::parse_network_identity(&node, false).unwrap();
+        assert_eq!(id.instance_id.as_deref(), Some("i-123"));
+        assert_eq!(id.ips, ["10.0.2.9"]);
+        node["spec"]["providerID"] = serde_json::json!("aws://east.i-123");
+        assert_eq!(
+            super::parse_network_identity(&node, false)
+                .unwrap()
+                .instance_id,
+            None
+        );
+    }
+
     use super::*;
     use serde_json::json;
 

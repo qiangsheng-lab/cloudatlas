@@ -122,6 +122,9 @@ impl IntoResponse for AppError {
                 tracing::warn!(error = %msg, code = "UNSUPPORTED", "request failed");
                 (StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED", msg.clone())
             }
+            AppError::Database(e) if e.as_database_error().and_then(|d|d.constraint()) == Some("service_ingress_load_balancer") => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "ERR_VALIDATION", "The ingress role requires a load balancer in the deployment environment".to_owned())
+            }
             AppError::Database(e) => {
                 tracing::error!(error = %e, code = "DATABASE_ERROR", "request failed");
                 sentry::capture_message(&format!("Database error: {e}"), sentry::Level::Error);

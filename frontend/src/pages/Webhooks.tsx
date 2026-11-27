@@ -19,6 +19,7 @@ const EVENT_OPTIONS = [
   'anomaly.detected',
   'resource.discovered',
   'sync.completed',
+  'sync.partial',
   'sync.failed',
   'billing.imported',
   'billing.failed',

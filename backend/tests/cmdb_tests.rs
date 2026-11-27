@@ -84,6 +84,8 @@ fn test_create_ci_request_optional_fields_can_be_none() {
 #[test]
 fn test_update_ci_request_partial_update() {
     let req = UpdateCiRequest {
+        meta_patch: None,
+        expected_meta_fields: None,
         name: None,
         display_name: Some("Updated Name".into()),
         meta: None,

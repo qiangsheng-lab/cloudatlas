@@ -27,7 +27,7 @@ export interface Organization {
   id: string
   name: string
   slug: string
-  workspace?: { id: string; name: string; environment: 'pre' | 'prod' }
+  workspace?: { id: string; name: string; environment?: 'pre' | 'prod' }
   settings?: { currency?: string }
 }
 
@@ -40,6 +40,7 @@ export interface CloudAccount {
   resource_count: number
   has_credentials: boolean
   last_sync_at: string | null
+  last_sync_status?: string | null
   config?: Record<string, unknown>
 }
 
@@ -390,14 +391,16 @@ export interface CiClassification {
 
 export type JobKind = 'discovery' | 'billing_import'
 
-export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+export type JobStatus = 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
 
 /** A row of the generalized `sync_jobs` table (job JSON documented in §4.3). */
 export interface AccountJob {
   id: string
-  organization_id: string
+  organization_id?: string
   cloud_account_id: string
   account_name: string | null
+  can_cancel?: boolean
+  issue?: 'access'|'credentials'|'rate'|'partial'|'provider'|'exchangeRate'|null
   job_kind: JobKind | string
   status: JobStatus | string
   phase: string | null
@@ -408,6 +411,7 @@ export interface AccountJob {
     provider?: string
     raw_rows_inserted?: number
     days_imported?: number
+    incomplete_sources?: string[]
     [key: string]: unknown
   }
   resources_discovered: number | null
@@ -422,7 +426,7 @@ export interface AccountJob {
   updated_at: string
 }
 
-export const JOB_TERMINAL_STATUSES: JobStatus[] = ['succeeded', 'failed', 'cancelled']
+export const JOB_TERMINAL_STATUSES: JobStatus[] = ['succeeded', 'partial', 'failed', 'cancelled']
 
 export function isJobTerminal(job: { status: string }): boolean {
   return JOB_TERMINAL_STATUSES.includes(job.status as JobStatus)

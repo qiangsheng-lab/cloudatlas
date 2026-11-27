@@ -64,3 +64,29 @@ pub fn encrypted_has_credentials(enc: &str, key: &[u8; 32]) -> bool {
         .map(|v| credentials_have_content(&v))
         .unwrap_or(false)
 }
+
+/// A write-only credential can be identified without disclosing it to directory readers.
+pub(crate) fn access_key_tail(provider:&str, creds:&Value)->Option<String>{
+    if provider!="alibaba" {return None}
+    let id=creds.get("access_key_id")?.as_str()?.trim();
+    (id.len()>4 && id.bytes().all(|b|b.is_ascii_alphanumeric())).then(||id[id.len()-4..].to_owned())
+}
+
+pub async fn backfill_summaries(db:&sqlx::PgPool,key_hex:&str)->AppResult<()>{
+    let key=crate::crypto::key_from_hex(key_hex).ok_or_else(||AppError::Validation("Invalid encryption key".into()))?;
+    let mut last=uuid::Uuid::nil();
+    loop{
+        let rows:Vec<(uuid::Uuid,String,String)>=sqlx::query_as("SELECT id,provider::text,credentials_enc FROM cloud_accounts WHERE id>$1 AND deleted_at IS NULL AND credential_revision IS NULL ORDER BY id LIMIT 100")
+            .bind(last).fetch_all(db).await?;
+        if rows.is_empty(){break}
+        for (id,provider,enc) in rows{
+            last=id;
+            let creds=crate::crypto::decrypt(&key,&enc).and_then(|plain|serde_json::from_slice::<Value>(&plain).ok());
+            let status=match creds.as_ref(){Some(v) if credentials_have_content(v)=>"configured",Some(_)=>"empty",None=>"unavailable"};
+            let hint=creds.as_ref().and_then(|v|access_key_tail(&provider,v));
+            sqlx::query("UPDATE cloud_accounts SET credential_status=$3,access_key_tail=$4,credential_revision=md5($2) WHERE id=$1 AND credentials_enc=$2 AND credential_revision IS NULL")
+                .bind(id).bind(enc).bind(status).bind(hint).execute(db).await?;
+        }
+    }
+    Ok(())
+}

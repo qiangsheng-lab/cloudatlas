@@ -305,7 +305,7 @@ export function BucketDetails({
         <header className="storage-detail-header">
           <div>
             <p className="storage-muted">
-              {t('nav.objectStorage')} · {b?.environment}
+              {t('nav.objectStorage')}
             </p>
             <h2>{b?.name || t('storage.bucket')}</h2>
             <p>

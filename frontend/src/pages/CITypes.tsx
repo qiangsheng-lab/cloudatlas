@@ -1,3 +1,4 @@
+import { FieldGroupEditor } from '../features/cmdb/DisplayLayouts'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Input, InputArea } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -7,6 +8,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api from '../lib/api'
+import { groupLabel, typeLabel } from '../lib/modelTopology'
 import { useOrgStore } from '../store/orgStore'
 import { CLOUD_PROVIDERS, providerLabel } from '../lib/providers'
 import type { CiAttribute, CiClassification, CiType } from '../types'
@@ -200,6 +202,7 @@ export default function CITypes() {
       api.post(`/orgs/${orgId}/ci-types/${selectedId}/attributes`, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ci-attributes', orgId, selectedId] })
+      queryClient.invalidateQueries({ queryKey: ['ci-type-attrs', orgId, selectedId] })
       setShowAttrModal(false)
       setAttrForm(DEFAULT_ATTR_FORM)
       setAttrFormError('')
@@ -210,7 +213,10 @@ export default function CITypes() {
   const deleteAttrMutation = useMutation({
     mutationFn: (attrId: string) =>
       api.delete(`/orgs/${orgId}/ci-types/${selectedId}/attributes/${attrId}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['ci-attributes', orgId, selectedId] }),
+    onSuccess: () => {
+      for (const prefix of ['ci-attributes','ci-type-attrs','ci-personal-columns','ci-field-layout'])
+        void queryClient.invalidateQueries({ queryKey: [prefix, orgId, selectedId] })
+    },
   })
 
   // ── Unique constraints (T2) ──
@@ -312,6 +318,8 @@ export default function CITypes() {
     createAttrMutation.mutate(payload)
   }
 
+  const selectedGroup = classifications.find(group => group.id === selected?.classification_id)
+
   return (
     <div>
       <div className="page-header">
@@ -337,20 +345,20 @@ export default function CITypes() {
             <div className="p-5 text-muted text-sm">{t('common.loading')}</div>
           ) : (
             <ul>
-              {types.map((t) => (
-                <li key={t.id}>
+              {types.map((type) => (
+                <li key={type.id}>
                   <button
-                    onClick={() => setSelectedId(t.id)}
+                    onClick={() => setSelectedId(type.id)}
                     className={`w-full text-left px-4 py-3 flex items-center gap-3 border-b border-edge last:border-0 transition-colors ${
-                      selectedId === t.id ? 'bg-accent/20' : 'hover:bg-subtle/50'
+                      selectedId === type.id ? 'bg-accent/20' : 'hover:bg-subtle/50'
                     }`}
                   >
-                    <span className="text-lg">{t.icon ?? '📦'}</span>
+                    <span className="text-lg">{type.icon ?? '📦'}</span>
                     <span className="flex-1 min-w-0">
-                      <span className="block text-sm text-primary truncate">{t.display_name}</span>
-                      <span className="block text-xs text-muted font-mono">{t.name}</span>
+                      <span className="block text-sm text-primary truncate">{typeLabel(type, t)}</span>
+                      <span className="block text-xs text-muted font-mono">{type.name}</span>
                     </span>
-                    <BuiltinBadge isBuiltin={t.is_builtin} />
+                    <BuiltinBadge isBuiltin={type.is_builtin} />
                   </button>
                 </li>
               ))}
@@ -371,7 +379,7 @@ export default function CITypes() {
                   <div className="flex items-center gap-3">
                     <span className="text-3xl">{selected.icon ?? '📦'}</span>
                     <div>
-                      <h3 className="text-lg font-semibold text-primary">{selected.display_name}</h3>
+                      <h3 className="text-lg font-semibold text-primary">{typeLabel(selected, t)}</h3>
                       <p className="text-xs text-muted font-mono">{selected.name}</p>
                     </div>
                   </div>
@@ -380,7 +388,7 @@ export default function CITypes() {
                     {!selected.is_builtin && (
                       <button
                         onClick={() => {
-                          if (confirm(t('ciTypes.deleteTypeConfirm', { name: selected.display_name }))) {
+                          if (confirm(t('ciTypes.deleteTypeConfirm', { name: typeLabel(selected, t) }))) {
                             deleteTypeMutation.mutate(selected.id)
                           }
                         }}
@@ -395,8 +403,7 @@ export default function CITypes() {
                   <div>
                     <dt className="text-xs text-muted">{t('ciTypes.classification')}</dt>
                     <dd className="text-secondary">
-                      {classifications.find((c) => c.id === selected.classification_id)
-                        ?.display_name ?? '—'}
+                      {selectedGroup ? groupLabel(selectedGroup, t) : '—'}
                     </dd>
                   </div>
                   <div>
@@ -515,6 +522,8 @@ export default function CITypes() {
                 )}
               </div>
 
+              {orgId && <FieldGroupEditor key={orgId+selected.id} org={orgId} type={selected.id} defs={attributes}/>}
+
               {/* Unique constraints (T2) */}
               <div className="bg-surface border border-edge rounded-xl overflow-hidden">
                 <div className="flex items-center justify-between px-5 py-4 border-b border-edge">
@@ -618,7 +627,7 @@ export default function CITypes() {
                     className="w-full"
                     items={[
                       { value: "", label: t('ciTypes.none') },
-                      ...classifications.map((c) => ({ value: c.id, label: c.display_name })),
+                      ...classifications.map((c) => ({ value: c.id, label: groupLabel(c, t) })),
                     ]}
                   />
                 </div>
@@ -699,13 +708,13 @@ export default function CITypes() {
 
       {/* New attribute modal */}
       {showAttrModal && selected && (
-        <NativeDialog className="items-center justify-center p-4" label={t('ciTypes.addAttrTo', { name: selected.display_name })} onClose={() => setShowAttrModal(false)}>
+        <NativeDialog className="items-center justify-center p-4" label={t('ciTypes.addAttrTo', { name: typeLabel(selected, t) })} onClose={() => setShowAttrModal(false)}>
           <div
             className="dialog-panel p-6 w-full max-w-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-lg font-semibold text-primary mb-4">
-              {t('ciTypes.addAttrTo', { name: selected.display_name })}
+              {t('ciTypes.addAttrTo', { name: typeLabel(selected, t) })}
             </h3>
             <form onSubmit={handleAttrSubmit} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
@@ -804,13 +813,13 @@ export default function CITypes() {
       )}
       {/* New unique constraint modal (T2) */}
       {showConstraintModal && selected && (
-        <NativeDialog className="items-center justify-center p-4" label={t('ciTypes.addConstraintTo', { name: selected.display_name })} onClose={() => setShowConstraintModal(false)}>
+        <NativeDialog className="items-center justify-center p-4" label={t('ciTypes.addConstraintTo', { name: typeLabel(selected, t) })} onClose={() => setShowConstraintModal(false)}>
           <div
             className="dialog-panel p-6 w-full max-w-md"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-lg font-semibold text-primary mb-4">
-              {t('ciTypes.addConstraintTo', { name: selected.display_name })}
+              {t('ciTypes.addConstraintTo', { name: typeLabel(selected, t) })}
             </h3>
             <form onSubmit={handleConstraintSubmit} className="space-y-4">
               <div>

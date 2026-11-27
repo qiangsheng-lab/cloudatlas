@@ -6,6 +6,10 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api from '../lib/api'
+import { ClusterTemplates } from '../features/service-catalog/ClusterTemplates'
+import { HostCollection,ProcessDraft } from '../features/service-catalog/ProcessInventory'
+import { useCanManageCmdb } from '../features/cmdb/useVisibilityRevision'
+import { TemplateRollout } from '../features/service-catalog/TemplateRollout'
 import { useOrgStore } from '../store/orgStore'
 
 interface ServiceTemplate {
@@ -39,13 +43,14 @@ interface CIType {
   display_name: string
 }
 
-const SERVICE_TYPES = ['web_application', 'database', 'message_queue', 'api_gateway', 'storage', 'compute', 'other']
+const SERVICE_TYPES = ['application', 'platform', 'infrastructure', 'middleware']
 
 export default function ServiceTemplates() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
+  const canManage = useCanManageCmdb(orgId)
 
   const [selectedTemplate, setSelectedTemplate] = useState<ServiceTemplate | null>(null)
   const [showTemplateForm, setShowTemplateForm] = useState(false)
@@ -69,7 +74,7 @@ export default function ServiceTemplates() {
   const [iMax, setIMax] = useState<string>('')
   const [iError, setIError] = useState('')
 
-  const { data: templates = [], isLoading } = useQuery<ServiceTemplate[]>({
+  const { data: templates = [], isLoading, isError: templatesFailed } = useQuery<ServiceTemplate[]>({
     queryKey: ['service-templates', orgId],
     enabled: !!orgId,
     queryFn: async () => {
@@ -188,16 +193,18 @@ export default function ServiceTemplates() {
             {t('serviceTemplates.subtitle')}
           </p>
         </div>
-        <Button
+        {canManage && <Button
           variant="primary"
           onClick={() => { resetTemplateForm(); setShowTemplateForm(true) }}
         >
           {t('serviceTemplates.newTemplate')}
-        </Button>
+        </Button>}
       </div>
 
+      {orgId && canManage && <HostCollection org={orgId}/>}
+      {orgId && <ClusterTemplates key={orgId} org={orgId} canManage={canManage}/>}
       {/* Template Form */}
-      {showTemplateForm && (
+      {canManage && showTemplateForm && (
         <div className="bg-subtle rounded-xl border border-strong p-5 space-y-4">
           <h2 className="text-base font-semibold text-primary">
             {editTemplateId ? t('serviceTemplates.editTitle') : t('serviceTemplates.newTitle')}
@@ -279,6 +286,8 @@ export default function ServiceTemplates() {
         <div className="w-full shrink-0 space-y-2 lg:w-64">
           {isLoading ? (
             <p className="text-muted text-sm">{t('common.loading')}</p>
+          ) : templatesFailed ? (
+            <p role="alert" className="text-sm text-danger">{t('templateRollout.loadFailed')}</p>
           ) : templates.length === 0 ? (
             <div className="text-center py-10 text-muted text-sm">{t('serviceTemplates.noTemplates')}</div>
           ) : (
@@ -294,7 +303,8 @@ export default function ServiceTemplates() {
               >
                 <div className="flex items-start justify-between">
                   <div>
-                    <p className="text-sm font-medium text-primary">{tmpl.display_name}</p>
+                    <button type="button" className="text-left text-sm font-medium text-primary" aria-pressed={selectedTemplate?.id === tmpl.id}
+                      onClick={e=>{e.stopPropagation();setSelectedTemplate(tmpl)}}>{tmpl.display_name}</button>
                     <p className="text-xs text-muted mt-0.5 font-mono">{tmpl.name}</p>
                   </div>
                   <span className={`text-xs px-1.5 py-0.5 rounded ${tmpl.is_active ? 'bg-success/10 text-success' : 'bg-emphasis text-muted'}`}>
@@ -306,7 +316,7 @@ export default function ServiceTemplates() {
                 )}
                 <div className="flex items-center justify-between mt-2">
                   <span className="text-xs text-accent">{t('serviceTemplates.ciTypesCount', { count: tmpl.item_count })}</span>
-                  <div className="flex gap-2">
+                  {canManage && <div className="flex gap-2">
                     <button
                       onClick={e => {
                         e.stopPropagation()
@@ -325,7 +335,7 @@ export default function ServiceTemplates() {
                       }}
                       className="text-xs text-danger hover:text-danger"
                     >{t('common.delete')}</button>
-                  </div>
+                  </div>}
                 </div>
               </div>
             ))
@@ -337,12 +347,12 @@ export default function ServiceTemplates() {
           <div className="flex-1 bg-surface rounded-xl border border-edge p-4 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-primary">{selectedTemplate.display_name}</h2>
-              <Button
+              {canManage && <Button
                 variant="primary"
                 onClick={() => setShowItemForm(true)}
               >
                 {t('serviceTemplates.addCiType')}
-              </Button>
+              </Button>}
             </div>
             {selectedTemplate.description && (
               <p className="text-sm text-secondary">{selectedTemplate.description}</p>
@@ -355,8 +365,11 @@ export default function ServiceTemplates() {
               </div>
             )}
 
+            {orgId && <ProcessDraft key={"draft/"+selectedTemplate.id} org={orgId} template={selectedTemplate.id}/>}
+            {orgId && <TemplateRollout key={orgId + selectedTemplate.id} org={orgId} template={selectedTemplate.id} active={selectedTemplate.is_active} />}
+
             {/* Add Item Form */}
-            {showItemForm && (
+            {canManage && showItemForm && (
               <div className="bg-subtle rounded-xl border border-strong p-4 space-y-3">
                 <h3 className="text-sm font-semibold text-primary">{t('serviceTemplates.addCiTypeTitle')}</h3>
                 {iError && <p className="text-danger text-xs">{iError}</p>}
@@ -432,7 +445,7 @@ export default function ServiceTemplates() {
                     <Table.Head className="text-left py-2">{t('serviceTemplates.role')}</Table.Head>
                     <Table.Head className="text-center py-2">{t('serviceTemplates.required')}</Table.Head>
                     <Table.Head className="text-center py-2">{t('serviceTemplates.count')}</Table.Head>
-                    <Table.Head className="text-right py-2"></Table.Head>
+                    {canManage && <Table.Head className="text-right py-2"></Table.Head>}
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
@@ -448,12 +461,12 @@ export default function ServiceTemplates() {
                       <Table.Cell className="py-2 text-center text-secondary text-xs">
                         {item.min_count}–{item.max_count ?? '∞'}
                       </Table.Cell>
-                      <Table.Cell className="py-2 text-right">
+                      {canManage && <Table.Cell className="py-2 text-right">
                         <Button
                           size="sm" variant="secondary-destructive"
                           onClick={() => { if (confirm(t('serviceTemplates.confirmRemoveItem'))) removeItem.mutate(item.id) }}
                         >{t('serviceTemplates.remove')}</Button>
-                      </Table.Cell>
+                      </Table.Cell>}
                     </Table.Row>
                   ))}
                 </Table.Body>

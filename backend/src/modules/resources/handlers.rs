@@ -707,7 +707,7 @@ pub async fn global_search(
     Path(org_id): Path<Uuid>,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
-    ensure_org_member(&state.db, org_id, claims.user_id()?).await?;
+    let mut tx = crate::modules::cmdb::scoped_read::begin(&state.db,org_id,claims.user_id()?).await?;
 
     let query = q.get("q").cloned().unwrap_or_default();
     let pattern = format!("%{}%", query.to_lowercase());
@@ -733,9 +733,8 @@ pub async fn global_search(
     .bind(org_id)
     .bind(&pattern)
     .bind(limit)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .fetch_all(&mut *tx)
+    .await?;
     result.insert(
         "cis".into(),
         json!(cis
@@ -749,6 +748,36 @@ pub async fn global_search(
             .collect::<Vec<_>>()),
     );
 
+    // Services
+    let services = sqlx::query(
+        r#"SELECT v.id, v.name, v.display_name FROM visible_business_services v
+           LEFT JOIN workspace_environments e ON e.organization_id=v.organization_id
+           LEFT JOIN workspace_services s ON s.workspace_id=e.workspace_id AND s.id=v.id
+           WHERE v.organization_id = $1
+             AND (v.name ILIKE $2 OR v.display_name ILIKE $2 OR s.code ILIKE $2)
+           ORDER BY v.name, v.id LIMIT $3"#,
+    )
+    .bind(org_id)
+    .bind(&pattern)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await?;
+    result.insert(
+        "services".into(),
+        json!(services
+            .iter()
+            .map(|r| json!({
+                "id": r.get::<Uuid, _>("id"),
+                "name": r.get::<String, _>("name"),
+                "display_name": r.get::<String, _>("display_name"),
+            }))
+            .collect::<Vec<_>>()),
+    );
+
+    if sqlx::query_scalar::<_, bool>("SELECT current_schema()='cmdb_scoped'").fetch_one(&mut *tx).await? {
+        for section in ["resources", "recommendations", "pools"] { result.insert(section.into(), json!([])); }
+        return Ok(Json(json!({"data":result, "query":query})));
+    }
     // Resources
     let resources = sqlx::query(
         r#"SELECT id, name, resource_type::text AS resource_type, service_name, cloud_region, total_cost::float8 AS cost
@@ -758,7 +787,7 @@ pub async fn global_search(
            ORDER BY total_cost DESC LIMIT $3"#,
     )
     .bind(org_id).bind(&pattern).bind(limit)
-    .fetch_all(&state.db).await.unwrap_or_default();
+    .fetch_all(&mut *tx).await.unwrap_or_default();
     result.insert(
         "resources".into(),
         json!(resources
@@ -776,18 +805,17 @@ pub async fn global_search(
 
     // Recommendations
     let recs = sqlx::query(
-        r#"SELECT id, title, rec_type, status, potential_savings::float8 AS savings
+        r#"SELECT id, title, rec_type::text AS rec_type, status::text AS status, potential_savings::float8 AS savings
            FROM recommendations
            WHERE organization_id = $1 AND status = 'active'
-             AND (title ILIKE $2 OR rec_type ILIKE $2)
+             AND (title ILIKE $2 OR rec_type::text ILIKE $2)
            ORDER BY potential_savings DESC LIMIT $3"#,
     )
     .bind(org_id)
     .bind(&pattern)
     .bind(limit)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .fetch_all(&mut *tx)
+    .await?;
     result.insert(
         "recommendations".into(),
         json!(recs
@@ -802,44 +830,18 @@ pub async fn global_search(
             .collect::<Vec<_>>()),
     );
 
-    // Services
-    let services = sqlx::query(
-        r#"SELECT id, name, display_name FROM visible_business_services
-           WHERE organization_id = $1
-             AND (name ILIKE $2 OR display_name ILIKE $2)
-           ORDER BY name LIMIT $3"#,
-    )
-    .bind(org_id)
-    .bind(&pattern)
-    .bind(limit)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-    result.insert(
-        "services".into(),
-        json!(services
-            .iter()
-            .map(|r| json!({
-                "id": r.get::<Uuid, _>("id"),
-                "name": r.get::<String, _>("name"),
-                "display_name": r.get::<String, _>("display_name"),
-            }))
-            .collect::<Vec<_>>()),
-    );
-
     // Pools
     let pools = sqlx::query(
         r#"SELECT id, name FROM pools
-           WHERE organization_id = $1 AND deleted_at = 0
+           WHERE organization_id = $1 AND deleted_at IS NULL
              AND name ILIKE $2
            ORDER BY name LIMIT $3"#,
     )
     .bind(org_id)
     .bind(&pattern)
     .bind(limit)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .fetch_all(&mut *tx)
+    .await?;
     result.insert(
         "pools".into(),
         json!(pools

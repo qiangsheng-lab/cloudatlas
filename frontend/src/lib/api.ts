@@ -151,3 +151,23 @@ export async function paginatedGet<T>(
   const { data } = await api.get<Paginated<T>>(path, { params })
   return data
 }
+
+// Collection jobs follow account visibility across the workspace; local org
+// job tools keep their narrower routes.
+export async function listWorkspaceJobs(workspaceId:string,params:ListJobsParams={},signal?:AbortSignal):Promise<AccountJob[]> {
+  const rows:AccountJob[]=[]
+  let page=1
+  while(true){
+    const result=await api.get<{data:AccountJob[];meta:{total_pages:number}}>(`/workspaces/${workspaceId}/collection-jobs`,
+      {params:params.active?{...params,page,per_page:200}:params,signal})
+    rows.push(...result.data.data)
+    if(!params.active||page>=result.data.meta.total_pages)return rows
+    page++
+  }
+}
+export async function getWorkspaceJob(ws:string,id:string,signal?:AbortSignal):Promise<AccountJob>{
+  return (await api.get<{data:AccountJob}>(`/workspaces/${ws}/collection-jobs/${id}`,{signal})).data.data
+}
+export async function cancelWorkspaceJob(ws:string,id:string):Promise<AccountJob>{
+  return (await api.post<{data:AccountJob}>(`/workspaces/${ws}/collection-jobs/${id}/cancel`)).data.data
+}

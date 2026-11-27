@@ -93,7 +93,7 @@ async fn discovered_ci(db: &PgPool, org: Uuid, account: Uuid, tags: Value) -> (U
 }
 
 #[tokio::test]
-async fn workspace_catalog_environment_tags_and_access() {
+async fn workspace_catalog_preserves_provider_tags_and_source_access() {
     let Some((app, db)) = setup().await else {
         return;
     };
@@ -126,13 +126,13 @@ async fn workspace_catalog_environment_tags_and_access() {
         .fetch_one(&db)
         .await
         .unwrap();
-    assert_eq!(tags, json!({"env":"pre","owner":"ops"}));
+    assert_eq!(tags, json!({"owner":"ops"}));
     let tags: Value = sqlx::query_scalar("SELECT tags FROM cis WHERE id=$1")
         .bind(pre_ci)
         .fetch_one(&db)
         .await
         .unwrap();
-    assert_eq!(tags, json!({"env":"pre","owner":"ops"}));
+    assert_eq!(tags, json!({"owner":"ops"}));
     let (same, after_discovery) = discovered_ci(
         &db,
         pre,
@@ -141,14 +141,14 @@ async fn workspace_catalog_environment_tags_and_access() {
     )
     .await;
     assert_eq!(same, pre_ci);
-    assert_eq!(after_discovery, json!({"env":"pre","source":"round2"}));
+    assert_eq!(after_discovery, json!({"env":"prod","source":"round2"}));
     let prod_account = account(&app, prod, &prod_token).await;
     let (prod_ci, tags) = discovered_ci(&db, prod, prod_account, json!({"env":"pre"})).await;
     assert_ne!(pre_ci, prod_ci);
-    assert_eq!(tags["env"], "prod");
+    assert_eq!(tags["env"], "pre");
     let prod_asset:(Uuid,Value)=sqlx::query_as("INSERT INTO resources(organization_id,cloud_account_id,cloud_resource_id,resource_type,tags) VALUES ($1,$2,'same-provider-resource','instance',$3) RETURNING id,tags")
         .bind(prod).bind(prod_account).bind(json!({"region":"test"})).fetch_one(&db).await.unwrap();
-    assert_eq!(prod_asset.1, json!({"env":"prod","region":"test"}));
+    assert_eq!(prod_asset.1, json!({"region":"test"}));
     assert!(
         sqlx::query("UPDATE cis SET cloud_account_id=$1 WHERE id=$2")
             .bind(prod_account)
@@ -158,7 +158,10 @@ async fn workspace_catalog_environment_tags_and_access() {
             .is_err()
     );
 
-    for (org, token, env) in [(pre, &pre_token, "pre"), (prod, &prod_token, "prod")] {
+    for (org, token, env, provider_tag) in [
+        (pre, &pre_token, "pre", "prod"),
+        (prod, &prod_token, "prod", "pre"),
+    ] {
         let orgs = request(
             &app,
             Method::GET,
@@ -187,7 +190,7 @@ async fn workspace_catalog_environment_tags_and_access() {
         )
         .await;
         assert_eq!(list.as_array().unwrap().len(), 1);
-        assert_eq!(list[0]["tags"]["env"], env);
+        assert_eq!(list[0]["tags"]["env"], provider_tag);
     }
     for (foreign, token, id) in [(prod, &pre_token, prod_ci), (pre, &prod_token, pre_ci)] {
         for resource in [
@@ -238,7 +241,7 @@ async fn workspace_catalog_environment_tags_and_access() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(own["tags"], json!({"env":"pre","owner":"changed"}));
+    assert_eq!(own["tags"], json!({"env":"prod","owner":"changed"}));
     let own = request(
         &app,
         Method::PATCH,
@@ -248,7 +251,7 @@ async fn workspace_catalog_environment_tags_and_access() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(own["tags"]["env"], "pre");
+    assert_eq!(own["tags"]["env"], "prod");
     request(
         &app,
         Method::PATCH,
@@ -505,4 +508,272 @@ async fn workspace_catalog_environment_tags_and_access() {
     .await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["id"], pre.to_string());
+}
+
+#[tokio::test]
+async fn workspace_catalog_hierarchy_crud_and_legacy_updates() {
+    let Some((app, db)) = setup().await else {
+        return;
+    };
+    let (user, token) = identity(&app).await;
+    let (_, local_admin) = identity(&app).await;
+    let pre = organization(&app, &token).await;
+    let prod = organization(&app, &local_admin).await;
+    let other = organization(&app, &token).await;
+    for org in [pre, other] {
+        let ws: Uuid =
+            sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES ($1) RETURNING id")
+                .bind(format!("Catalog {org}"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO workspace_environments(workspace_id,organization_id,environment) VALUES ($1,$2,'pre')")
+            .bind(ws).bind(org).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO workspace_catalog_editors(workspace_id,user_id) VALUES ($1,$2)")
+            .bind(ws)
+            .bind(user)
+            .execute(&db)
+            .await
+            .unwrap();
+        if org == pre {
+            sqlx::query("INSERT INTO workspace_environments(workspace_id,organization_id,environment) VALUES ($1,$2,'prod')")
+                .bind(ws).bind(prod).execute(&db).await.unwrap();
+        }
+    }
+
+    let root = |org| format!("/api/v1/orgs/{org}/catalog");
+    let call = async |org, method, suffix: &str, credential: &str, body, status| {
+        request(
+            &app,
+            method,
+            &format!("{}{suffix}", root(org)),
+            credential,
+            body,
+            status,
+        )
+        .await
+    };
+    let create = async |org, kind: &str, body| {
+        let record = call(
+            org,
+            Method::POST,
+            kind,
+            &token,
+            Some(body),
+            StatusCode::CREATED,
+        )
+        .await;
+        record["id"].as_str().unwrap().to_owned()
+    };
+    let team = create(pre, "/teams", json!({"name":"Team"})).await;
+    let other_team = create(other, "/teams", json!({"name":"Team"})).await;
+    let product_body = json!({"name":"Platform", "code":" p-01 ", "team_id":team});
+    let product = create(pre, "/products", product_body.clone()).await;
+    let other_product = create(
+        other,
+        "/products",
+        json!({"name":"Platform","code":"p-01","team_id":other_team}),
+    )
+    .await;
+    let app_body = json!({"name":"Payments","code":"app-01","product_id":product});
+    let application = create(pre, "/applications", app_body.clone()).await;
+    let other_app = create(
+        other,
+        "/applications",
+        json!({"name":"Other","code":"app-01","product_id":other_product}),
+    )
+    .await;
+    let service = create(
+        pre,
+        "/services",
+        json!({"name":"Gateway","code":"svc-01","application_id":application}),
+    )
+    .await;
+    let legacy = create(
+        pre,
+        "/services",
+        json!({"name":"Legacy","team_id":team,"system_name":"Previous system"}),
+    )
+    .await;
+    let shared = call(prod, Method::GET, "", &local_admin, None, StatusCode::OK).await;
+    assert_eq!(
+        shared["products"],
+        json!([{"id":product,"name":"Platform","code":"p-01","team_id":team}])
+    );
+    assert_eq!(
+        shared["applications"],
+        json!([{"id":application,"name":"Payments","code":"app-01","product_id":product}])
+    );
+    assert_eq!(
+        shared["services"][0],
+        json!({"id":service,"name":"Gateway","code":"svc-01","application_id":application,"team_id":team,"system_name":"Payments","service_class":"standard","enum_values":{}})
+    );
+    assert_eq!(
+        shared["services"][1],
+        json!({"id":legacy,"name":"Legacy","code":null,"application_id":null,"team_id":team,"system_name":"Previous system","service_class":"standard","enum_values":{}})
+    );
+    assert_eq!(shared["can_edit_catalog"], false);
+
+    for (org, credential, visible) in [(prod, &local_admin, true), (other, &token, false)] {
+        let matches = request(
+            &app,
+            Method::GET,
+            &format!("/api/v1/orgs/{org}/search?q=SVC-01"),
+            credential,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        let expected = if visible {
+            json!([{"id":service,"name":"Gateway","display_name":"Gateway"}])
+        } else {
+            json!([])
+        };
+        assert_eq!(matches["services"], expected);
+    }
+
+    for (kind, id, body) in [
+        ("products", &product, product_body.clone()),
+        ("applications", &application, app_body.clone()),
+    ] {
+        call(
+            prod,
+            Method::POST,
+            &format!("/{kind}"),
+            &local_admin,
+            Some(body.clone()),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let suffix = format!("/{kind}/{id}");
+        call(
+            prod,
+            Method::PUT,
+            &suffix,
+            &local_admin,
+            Some(body.clone()),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        call(
+            prod,
+            Method::DELETE,
+            &suffix,
+            &local_admin,
+            None,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        call(
+            other,
+            Method::PUT,
+            &suffix,
+            &token,
+            Some(body),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        call(
+            other,
+            Method::DELETE,
+            &suffix,
+            &token,
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        call(
+            pre,
+            Method::DELETE,
+            &suffix,
+            &token,
+            None,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    for (suffix, bad_parent, duplicate) in [
+        (
+            "/products",
+            json!({"name":"bad","code":"bad","team_id":other_team}),
+            product_body,
+        ),
+        (
+            "/applications",
+            json!({"name":"bad","code":"bad","product_id":other_product}),
+            app_body,
+        ),
+        (
+            "/services",
+            json!({"name":"bad","code":"bad","application_id":other_app}),
+            json!({"name":"Another","code":"svc-01"}),
+        ),
+    ] {
+        for body in [bad_parent, duplicate] {
+            call(
+                pre,
+                Method::POST,
+                suffix,
+                &token,
+                Some(body),
+                StatusCode::CONFLICT,
+            )
+            .await;
+        }
+    }
+    let moved_team = create(pre, "/teams", json!({"name":"New team"})).await;
+    call(
+        pre,
+        Method::PUT,
+        &format!("/products/{product}"),
+        &token,
+        Some(json!({"name":"Shared platform","code":"p-renamed","team_id":moved_team})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        pre,
+        Method::PUT,
+        &format!("/applications/{application}"),
+        &token,
+        Some(json!({"name":"Billing","code":"app-renamed","product_id":product})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let service_path = format!("/services/{service}");
+    call(
+        pre,
+        Method::PUT,
+        &service_path,
+        &token,
+        Some(json!({"name":"Gateway API", "team_id":team, "system_name":"Manual system"})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let updated = call(prod, Method::GET, "", &local_admin, None, StatusCode::OK).await;
+    assert_eq!(
+        updated["services"][0],
+        json!({"id":service,"name":"Gateway API","code":"svc-01","application_id":application,"team_id":moved_team,"system_name":"Billing","service_class":"standard","enum_values":{}})
+    );
+    call(pre, Method::PUT, &service_path, &token,
+        Some(json!({"name":"Gateway API","code":null,"application_id":null,"team_id":team,"system_name":"Manual system"})), StatusCode::NO_CONTENT).await;
+    let unlinked = call(pre, Method::GET, "", &token, None, StatusCode::OK).await;
+    assert_eq!(
+        unlinked["services"][0],
+        json!({"id":service,"name":"Gateway API","code":null,"application_id":null,"team_id":team,"system_name":"Manual system","service_class":"standard","enum_values":{}})
+    );
+    for suffix in [
+        format!("/applications/{application}"),
+        format!("/products/{product}"),
+    ] {
+        call(
+            pre,
+            Method::DELETE,
+            &suffix,
+            &token,
+            None,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
 }

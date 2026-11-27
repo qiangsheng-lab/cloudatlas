@@ -86,16 +86,3 @@ pub struct CiAuditLog {
     pub source: String,
     pub created_at: DateTime<Utc>,
 }
-
-/// Projection used by `list_associations` (JOIN across multiple tables).
-#[derive(Debug, Clone, FromRow)]
-pub struct AssociationRow {
-    pub id: Uuid,
-    pub src_ci_id: Uuid,
-    pub src_ci_name: String,
-    pub association_kind_name: String,
-    pub dst_ci_id: Uuid,
-    pub dst_ci_name: String,
-    pub meta: serde_json::Value,
-    pub created_at: DateTime<Utc>,
-}

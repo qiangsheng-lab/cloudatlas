@@ -1,3 +1,8 @@
+import { ResourceScopeNotice } from '../features/cmdb/ResourceScopeNotice'
+import { Link, useSearchParams } from 'react-router-dom'
+import PaginationBar from '../components/PaginationBar'
+import type { Paginated } from '../types'
+import { BusinessViews } from '../features/cmdb/BusinessViews'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -69,17 +74,13 @@ function GroupResultPanel({
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
 
-  const { data: result, isLoading, isError } = useQuery<ExecuteResult>({
-    queryKey: ['dg-execute', orgId, groupId],
-    enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.post<{ data: ExecuteResult }>(
-        `/orgs/${orgId}/ci-groups/${groupId}/execute`,
-        {}
-      )
-      return res.data ?? { matched: 0, cis: [] }
-    },
-    retry: false,
+  const [page,setPage]=useState(1)
+  const [perPage,setPerPage]=useState(20)
+  const {data:result,isLoading,isError} = useQuery({
+    queryKey:['dg-execute',orgId,groupId,page,perPage], enabled:!!orgId,
+    queryFn:async ({signal})=> (await api.post<Paginated<ExecuteResult['cis'][number]>>(
+      `/orgs/${orgId}/ci-groups/${groupId}/execute`,{}, {params:{page,per_page:perPage},signal})).data,
+    retry:false,
   })
 
   return (
@@ -96,15 +97,16 @@ function GroupResultPanel({
 
         <div className="p-5">
           {isLoading && <p className="text-muted text-sm">{t('dynamicGroups.runningFilter')}</p>}
+          {orgId && <BusinessViews orgId={orgId} />}
           {isError && <p className="text-danger text-sm">{t('dynamicGroups.executeFailed')}</p>}
           {result && (
             <>
               <p className="text-sm text-secondary mb-4">
-                {result.matched === 1
-                  ? t('dynamicGroups.matchedSingle', { count: result.matched })
-                  : t('dynamicGroups.matchedPlural', { count: result.matched })}
+                {result.meta.total === 1
+                  ? t('dynamicGroups.matchedSingle', { count: result.meta.total })
+                  : t('dynamicGroups.matchedPlural', { count: result.meta.total })}
               </p>
-              {result.cis.length === 0 ? (
+              {result.data.length === 0 ? (
                 <p className="text-muted text-sm">{t('dynamicGroups.noCisMatched')}</p>
               ) : (
                 <div className="bg-subtle/50 rounded-lg overflow-hidden">
@@ -117,10 +119,10 @@ function GroupResultPanel({
                       </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                      {result.cis.map(c => (
+                      {result.data.map(c => (
                         <Table.Row key={c.id} className="border-b border-strong/50 last:border-0">
                           <Table.Cell className="px-3 py-2">
-                            <p className="text-primary font-medium">{c.display_name || c.name}</p>
+                            <Link className="text-link" to={`/cmdb?ci=${c.id}&org=${orgId}`}>{c.display_name || c.name}</Link>
                             <p className="text-muted text-xs">{c.name}</p>
                           </Table.Cell>
                           <Table.Cell className="px-3 py-2 text-secondary text-xs">{c.ci_type_name ?? '—'}</Table.Cell>
@@ -133,6 +135,8 @@ function GroupResultPanel({
                       ))}
                     </Table.Body>
                   </Table></div>
+                  <PaginationBar page={page} perPage={perPage} totalPages={result.meta.total_pages} total={result.meta.total}
+                    onPageChange={setPage} onPerPageChange={n=>{setPage(1);setPerPage(n)}}/>
                 </div>
               )}
             </>
@@ -153,7 +157,14 @@ export default function DynamicGroups() {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [conditions, setConditions] = useState<Condition[]>([{ field: 'lifecycle_state', operator: 'eq', value: '' }])
-  const [selectedGroup, setSelectedGroup] = useState<{ id: string; name: string } | null>(null)
+  const [params,setParams] = useSearchParams()
+  const openedId = (!params.get('org') || params.get('org')===orgId) ? params.get('group') : null
+  function setSelectedGroup(group:{id:string;name:string}|null) {
+    const next=new URLSearchParams(params)
+    if(group){next.set('group',group.id); if(orgId)next.set('org',orgId)}
+    else {next.delete('group');next.delete('org')}
+    setParams(next)
+  }
   const [editGroup, setEditGroup] = useState<DynamicGroup | null>(null)
   const [editGroupName, setEditGroupName] = useState('')
   const [editGroupDescription, setEditGroupDescription] = useState('')
@@ -219,6 +230,7 @@ export default function DynamicGroups() {
     createMutation.mutate()
   }
 
+  if (params.get('org') && params.get('org') !== orgId) return <ResourceScopeNotice requested={params.get('org')!} />
   return (
     <div className="space-y-6">
       <div className="page-header">
@@ -392,10 +404,11 @@ export default function DynamicGroups() {
       )}
 
       {/* Execution result panel */}
-      {selectedGroup && (
+      {openedId && (
         <GroupResultPanel
-          groupId={selectedGroup.id}
-          groupName={selectedGroup.name}
+          key={openedId}
+          groupId={openedId}
+          groupName={groups.find(g=>g.id===openedId)?.name ?? t('nav.dynamicGroups')}
           onClose={() => setSelectedGroup(null)}
         />
       )}

@@ -62,26 +62,6 @@ pub async fn trigger_import(
 ) -> AppResult<(StatusCode, Json<Value>)> {
     ensure_org_member(&state.db, org_id, claims.user_id()?).await?;
 
-    // Verify account belongs to org and is active — all validation failures
-    // fail fast before any job row exists.
-    let provider = sqlx::query_scalar::<_, String>(
-        "SELECT provider::text FROM cloud_accounts WHERE id = $1 AND organization_id = $2 AND is_active = true",
-    )
-    .bind(req.cloud_account_id)
-    .bind(org_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Cloud account not found or inactive".into()))?;
-
-    match worker::normalize_provider(&provider) {
-        "aws" | "alibaba" => {}
-        other => {
-            return Err(AppError::Validation(format!(
-                "Unsupported provider for billing import: {other}"
-            )));
-        }
-    }
-
     let days = req.days.unwrap_or(30).clamp(1, 90);
     let Some(job) = worker::launch_billing_import(
         &state,

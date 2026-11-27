@@ -1,3 +1,4 @@
+use crate::modules::cmdb::scoped_read::ensure_whole_environment;
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
@@ -144,7 +145,7 @@ pub async fn get_cost_center(
     let org_id: Uuid = row
         .try_get("organization_id")
         .map_err(|_| AppError::NotFound("Cost center not found".into()))?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    ensure_whole_environment(&state.db, user_id, org_id).await?;
 
     Ok(Json(json!({ "data": row_to_json(&row) })))
 }
@@ -168,6 +169,7 @@ pub async fn update_cost_center(
     let org_id: Uuid = existing
         .try_get("organization_id")
         .map_err(|_| AppError::NotFound("Cost center not found".into()))?;
+    ensure_whole_environment(&state.db, user_id, org_id).await?;
     crate::middleware::rbac::require_permission(
         &state.db,
         user_id,
@@ -220,6 +222,7 @@ pub async fn delete_cost_center(
     let org_id: Uuid = existing
         .try_get("organization_id")
         .map_err(|_| AppError::NotFound("Cost center not found".into()))?;
+    ensure_whole_environment(&state.db, user_id, org_id).await?;
     crate::middleware::rbac::require_permission(
         &state.db,
         user_id,
@@ -257,7 +260,7 @@ pub async fn cost_center_expenses(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::NotFound("Cost center not found".into()))?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    ensure_whole_environment(&state.db, user_id, org_id).await?;
     let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
 
     // A bill may reach the same cost center through several services. Count it once.
@@ -464,6 +467,7 @@ pub async fn update_business_capability(
     let org_id: Uuid = existing.try_get("organization_id")?;
 
     let user_id = claims.user_id()?;
+    ensure_whole_environment(&state.db, user_id, org_id).await?;
     crate::middleware::rbac::require_permission(
         &state.db,
         user_id,
@@ -537,6 +541,7 @@ pub async fn delete_business_capability(
     let org_id: Uuid = existing.try_get("organization_id")?;
 
     let user_id = claims.user_id()?;
+    ensure_whole_environment(&state.db, user_id, org_id).await?;
     crate::middleware::rbac::require_permission(
         &state.db,
         user_id,

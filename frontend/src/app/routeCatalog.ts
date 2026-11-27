@@ -10,11 +10,13 @@ export interface ProductRoute {
   component: LazyExoticComponent<ComponentType>
   help: string
   searchTerms?: string[]
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing'
   navigation?: false
 }
 
 export const productRoutes: ProductRoute[] = [
-  { path: '/dashboard', labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
+  { path: '/dashboard', workspaceView:'home', labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
+  { path: '/dashboard/operations', navigation:false, labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
   { path: '/data-flow', labelKey: 'nav.dataFlow', section: 'nav.section.overview', icon: Activity, component: lazy(() => import('../pages/DataFlow')), help: 'data-flow' },
   { path: '/recommendations', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Lightbulb, component: lazy(() => import('../pages/Recommendations')), help: 'finops' },
   { path: '/checklist', labelKey: 'nav.checklist', section: 'nav.section.overview', icon: ListChecks, component: lazy(() => import('../pages/Checklist')), help: 'start' },
@@ -32,17 +34,21 @@ export const productRoutes: ProductRoute[] = [
   { path: '/resource-lifecycle', labelKey: 'nav.resourceLifecycle', section: 'nav.section.resourceManagement', icon: RefreshCw, component: lazy(() => import('../pages/ResourceLifecycle')), help: 'start' },
   { path: '/k8s-rightsizing', labelKey: 'nav.k8sRightsizing', section: 'nav.section.resourceManagement', icon: Container, component: lazy(() => import('../pages/K8sRightsizing')), help: 'start' },
   { path: '/archive', labelKey: 'nav.archive', section: 'nav.section.resourceManagement', icon: Archive, component: lazy(() => import('../pages/Archive')), help: 'start' },
-  { path: '/cmdb', labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },
-  { path: '/services', labelKey: 'nav.services', section: 'nav.section.assetInventory', icon: Puzzle, component: lazy(() => import('../pages/Services')), help: 'allocation' },
+  { path: '/cmdb', workspaceView:'inventory', labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },
+  { path: '/cmdb/manage', navigation:false, labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },
+  { path: '/services', workspaceView:'business', labelKey: 'nav.services', section: 'nav.section.assetInventory', icon: Puzzle, component: lazy(() => import('../pages/Services')), help: 'allocation' },
   { path: '/dynamic-groups', labelKey: 'nav.dynamicGroups', section: 'nav.section.assetInventory', icon: Target, component: lazy(() => import('../pages/DynamicGroups')), help: 'cmdb' },
   { path: '/ci-types', labelKey: 'nav.ciTypes', section: 'nav.section.assetInventory', icon: Type, component: lazy(() => import('../pages/CITypes')), help: 'cmdb' },
   { path: '/ci-classifications', labelKey: 'nav.classifications', section: 'nav.section.assetInventory', icon: FolderTree, component: lazy(() => import('../pages/CIClassifications')), help: 'cmdb' },
   { path: '/association-kinds', labelKey: 'nav.associations', section: 'nav.section.assetInventory', icon: Link, component: lazy(() => import('../pages/AssociationKinds')), help: 'cmdb' },
-  { path: '/model-topology', labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
+  { path: '/model-topology', workspaceView:'relationships', labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
+  { path: '/model-topology/manage', navigation:false, labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
   { path: '/service-templates', labelKey: 'nav.serviceTemplates', section: 'nav.section.assetInventory', icon: ClipboardList, component: lazy(() => import('../pages/ServiceTemplates')), help: 'cmdb' },
-  { path: '/ci-topology', labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
+  { path: '/ci-topology', workspaceView:'relationships', labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
+  { path: '/ci-topology/manage', navigation:false, labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
   { path: '/field-templates', labelKey: 'nav.fieldTemplates', section: 'nav.section.assetInventory', icon: Layers, component: lazy(() => import('../pages/FieldTemplates')), help: 'cmdb' },
   { path: '/ci-import', labelKey: 'nav.ciImport', section: 'nav.section.assetInventory', icon: Download, component: lazy(() => import('../pages/CIImport')), help: 'cmdb' },
+  { path: '/host-pool', labelKey: 'hostPool.title', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../features/host-pool/HostPool')), help: 'cmdb' },
   { path: '/cmdb-stats', labelKey: 'nav.inventoryStats', section: 'nav.section.assetInventory', icon: BarChart3, component: lazy(() => import('../pages/CMDBStats')), help: 'cmdb' },
   { path: '/external-cmdb', labelKey: 'nav.externalCmdb', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ExternalCMDB')), help: 'cmdb' },
   { path: '/compliance', labelKey: 'nav.compliance', section: 'nav.section.governance', icon: ShieldCheck, component: lazy(() => import('../pages/Compliance')), help: 'cmdb' },
@@ -53,8 +59,8 @@ export const productRoutes: ProductRoute[] = [
   { path: '/anomaly-detection', labelKey: 'nav.anomalyDetection', section: 'nav.section.governance', icon: AlertTriangle, component: lazy(() => import('../pages/AnomalyDetection')), help: 'finops' },
   { path: '/schedules', labelKey: 'nav.powerSchedules', section: 'nav.section.governance', icon: Clock, component: lazy(() => import('../pages/PowerSchedules')), help: 'start' },
   { path: '/ci-apply-rules', labelKey: 'nav.applyRules', section: 'nav.section.governance', icon: Zap, component: lazy(() => import('../pages/CIApplyRules')), help: 'cmdb' },
-  { path: '/cloud-accounts', labelKey: 'nav.cloudAccounts', section: 'nav.section.administration', icon: Cloud, component: lazy(() => import('../pages/CloudAccounts')), help: 'start' },
-  { path: '/billing-import', labelKey: 'nav.billingImport', section: 'nav.section.administration', icon: UploadCloud, component: lazy(() => import('../pages/BillingImport')), help: 'finops' },
+  { path: '/cloud-accounts', workspaceView:'accounts', labelKey: 'nav.cloudAccounts', section: 'nav.section.administration', icon: Cloud, component: lazy(() => import('../pages/CloudAccounts')), help: 'start' },
+  { path: '/billing-import', workspaceView:'billing', labelKey: 'nav.billingImport', section: 'nav.section.administration', icon: UploadCloud, component: lazy(() => import('../pages/BillingImport')), help: 'finops' },
   { path: '/cost-centers', labelKey: 'nav.costCenters', section: 'nav.section.administration', icon: Building2, component: lazy(() => import('../pages/CostCenters')), help: 'allocation' },
   { path: '/alerts', labelKey: 'nav.alerts', section: 'nav.section.administration', icon: Bell, component: lazy(() => import('../pages/Alerts')), help: 'start' },
   { path: '/alert-events', labelKey: 'nav.alertEvents', section: 'nav.section.administration', icon: History, component: lazy(() => import('../pages/AlertEvents')), help: 'start' },

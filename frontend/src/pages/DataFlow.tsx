@@ -13,11 +13,15 @@ import type { DataFlowJob, DataFlowReport } from '../types'
 
 function JobState({ job, to }: { job: DataFlowJob | null; to: string }) {
   const { t, i18n } = useTranslation()
-  const tone = job?.status === 'failed' ? 'text-danger' : job?.status === 'succeeded' ? 'text-success' : 'text-muted'
+  const tones: Record<string, string> = { failed: 'text-danger', partial: 'text-warning', succeeded: 'text-success' }
+  const tone = tones[job?.status ?? ''] ?? 'text-muted'
   return <div className="text-xs">
     <Link to={to} className={`font-medium hover:underline ${tone}`}>{job ? t(`jobs.status.${job.status}`) : t('flow.notRun')}</Link>
     {job && <p className="mt-1 text-muted">{new Date(job.completed_at ?? job.created_at).toLocaleString(i18n.language)}</p>}
-    {job?.error_message && <p className="mt-1 max-w-xs break-words text-danger">{job.error_message}</p>}
+    {job?.error_message && <details className="mt-1 max-w-xs">
+      <summary className={`cursor-pointer ${tone}`}>{t('jobs.discoveryDetails')}</summary>
+      <p className="break-words text-secondary">{job.error_message}</p>
+    </details>}
   </div>
 }
 

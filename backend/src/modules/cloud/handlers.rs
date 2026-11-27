@@ -30,7 +30,7 @@ use super::{
 
 // ─── Shared helpers ───────────────────────────────────────────────────────────
 
-const ACCOUNT_SELECT: &str = r#"
+pub(crate) const ACCOUNT_SELECT: &str = r#"
     SELECT
         id, organization_id, name,
         provider::text  AS provider,
@@ -92,8 +92,19 @@ fn resource_type_to_ci_type_id(resource_type: &str) -> Uuid {
         "volume" => uuid::uuid!("20000000-0000-0000-0000-000000000003"),
         "snapshot" => uuid::uuid!("20000000-0000-0000-0000-000000000004"),
         "bucket" => uuid::uuid!("20000000-0000-0000-0000-000000000005"),
+        "eni" => uuid::uuid!("20000000-0000-0000-0000-000000000026"),
+        "vpc" => uuid::uuid!("20000000-0000-0000-0000-000000000025"),
         "load_balancer" => uuid::uuid!("20000000-0000-0000-0000-000000000006"),
         "ip_address" => uuid::uuid!("20000000-0000-0000-0000-000000000007"),
+        "mse_cluster" => uuid::uuid!("20000000-0000-0000-0000-000000000016"),
+        "mse_gateway" => uuid::uuid!("20000000-0000-0000-0000-000000000017"),
+        "mse_namespace" => uuid::uuid!("20000000-0000-0000-0000-000000000018"),
+        "mse_application" => uuid::uuid!("20000000-0000-0000-0000-000000000019"),
+        "redis_instance" => uuid::uuid!("20000000-0000-0000-0000-000000000020"),
+        "mongodb_instance" => uuid::uuid!("20000000-0000-0000-0000-000000000021"),
+        "nas_filesystem" => uuid::uuid!("20000000-0000-0000-0000-000000000022"),
+        "quickbi_workspace" => uuid::uuid!("20000000-0000-0000-0000-000000000023"),
+        "maxcompute_project" => uuid::uuid!("20000000-0000-0000-0000-000000000024"),
         "k8s_cluster" => k8s::K8S_TYPE_CLUSTER,
         "k8s_pod" => k8s::K8S_TYPE_POD,
         _ => uuid::uuid!("20000000-0000-0000-0000-000000000001"),
@@ -109,11 +120,19 @@ fn service_name_for_type(resource_type: &str, provider: &str) -> &'static str {
         return match resource_type {
             "instance" => "Aliyun ECS",
             "rds_instance" => "Aliyun RDS",
+            "mse_cluster" | "mse_gateway" | "mse_namespace" | "mse_application" => "Aliyun MSE",
+            "redis_instance" => "Aliyun Redis / Tair",
+            "mongodb_instance" => "Aliyun MongoDB",
+            "nas_filesystem" => "Aliyun NAS",
+            "quickbi_workspace" => "Aliyun Quick BI",
+            "maxcompute_project" => "Aliyun MaxCompute",
             "volume" => "Aliyun Disk",
             "snapshot" => "Aliyun Snapshot",
             "snapshot_chain" => "Aliyun Snapshot",
             "bucket" => "Aliyun OSS",
             "load_balancer" => "Aliyun SLB",
+            "vpc" => "Aliyun VPC",
+            "eni" => "Aliyun ENI",
             "ip_address" => "Aliyun EIP",
             "k8s_pod" => "Aliyun ACK",
             "k8s_cluster" => "Aliyun ACK",
@@ -142,6 +161,7 @@ fn service_name_for_type(resource_type: &str, provider: &str) -> &'static str {
 /// Upsert a discovered resource into both the CMDB `cis` table and the FinOps
 /// `resources` mirror. Returns `true` when the `cis` row was newly inserted.
 /// Shared by the main discovery loop and per-ACK-cluster pod discovery.
+#[cfg(test)]
 async fn upsert_discovered_resource(
     db: &sqlx::PgPool,
     org_id: Uuid,
@@ -151,6 +171,12 @@ async fn upsert_discovered_resource(
     now: chrono::DateTime<Utc>,
     cluster_name: Option<&str>,
 ) -> AppResult<bool> {
+    upsert_resource_in_pool(db,org_id,account_id,provider,res,now,cluster_name,None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_resource_in_pool(db:&sqlx::PgPool,org_id:Uuid,account_id:Uuid,provider:&str,res:&DiscoveredResource,
+    now:chrono::DateTime<Utc>,cluster_name:Option<&str>,directory:Option<Uuid>)->AppResult<bool>{
     let new_ci_id = Uuid::new_v4();
     let ci_type_id = resource_type_to_ci_type_id(&res.resource_type);
     let canonical_id = match res.resource_type.as_str() {
@@ -162,12 +188,31 @@ async fn upsert_discovered_resource(
         _ => None,
     };
     let resource_id = canonical_id.as_deref().unwrap_or(&res.cloud_resource_id);
-    let mut ci_meta = res.meta.clone();
+    // Target identifiers used to resolve network links are consumed by reconciliation.
+    // Return visible targets through the scoped relation API rather than an embedded inventory list.
+    let resource_meta = if provider == "alibaba"
+        && res.resource_type == "load_balancer"
+        && (res.meta.get("registered_ecs_ids").is_some()
+            || res.meta.get("lb_backend_inventory").is_some())
+    {
+        let mut filtered = res.meta.clone();
+        if let Some(object) = filtered.as_object_mut() {
+            object.remove("registered_ecs_ids");
+            object.remove("lb_backend_inventory");
+        }
+        std::borrow::Cow::Owned(filtered)
+    } else {
+        std::borrow::Cow::Borrowed(&res.meta)
+    };
+    let mut ci_meta = resource_meta.as_ref().clone();
     if canonical_id.is_some() {
         ci_meta["provider_resource_id"] = json!(res.cloud_resource_id);
     }
     // A discovered asset is visible to CMDB and FinOps together, or not at all.
     let mut tx = db.begin().await?;
+    if let Some(pool)=directory{
+        sqlx::query("SELECT set_config('cloudatlas.discovery_pool',$1,true)").bind(pool.to_string()).execute(&mut *tx).await?;
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("cloudatlas:asset-cost:{account_id}"))
         .execute(&mut *tx)
@@ -187,12 +232,13 @@ async fn upsert_discovered_resource(
              'active', $11, $11, $11)
         ON CONFLICT (organization_id, cloud_account_id, cloud_resource_id)
         DO UPDATE SET
-            ci_type_id     = CASE WHEN $12 THEN EXCLUDED.ci_type_id ELSE cis.ci_type_id END,
+            ci_type_id     = CASE WHEN $12 OR (cis.discovered_at IS NOT NULL AND cis.ci_type_id = $13)
+                                  THEN EXCLUDED.ci_type_id ELSE cis.ci_type_id END,
             cloud_provider = CASE WHEN $12 THEN EXCLUDED.cloud_provider ELSE cis.cloud_provider END,
             name          = EXCLUDED.name,
             display_name  = EXCLUDED.display_name,
             cloud_region  = EXCLUDED.cloud_region,
-            meta          = cis.meta || EXCLUDED.meta,
+            meta          = (CASE WHEN $14 THEN cis.meta - 'registered_ecs_ids' - 'lb_backend_inventory' ELSE cis.meta END) || EXCLUDED.meta,
             tags          = EXCLUDED.tags,
             discovered_at = EXCLUDED.discovered_at,
             updated_at    = EXCLUDED.updated_at
@@ -211,6 +257,8 @@ async fn upsert_discovered_resource(
     .bind(&res.tags)
     .bind(now)
     .bind(canonical_id.is_some())
+    .bind(resource_type_to_ci_type_id("instance"))
+    .bind(provider == "alibaba" && res.resource_type == "load_balancer")
     .fetch_one(&mut *tx)
     .await?;
     let created = stored_ci_id == new_ci_id;
@@ -238,9 +286,7 @@ async fn upsert_discovered_resource(
              created_at, updated_at)
         VALUES
             ($1, $2, $3, $11,
-             CASE WHEN $4 IN ('instance','rds_instance','k8s_pod','k8s_cluster','volume','snapshot',
-                              'bucket','snapshot_chain','image','ip_address',
-                              'load_balancer','reserved_instance','savings_plan')
+             CASE WHEN $4::text = ANY(enum_range(NULL::resource_type)::text[])
                   THEN $4::resource_type ELSE 'other' END,
              $5, $6, $7,
              $8, $9, NULL, NULL,
@@ -257,6 +303,8 @@ async fn upsert_discovered_resource(
         ON CONFLICT (organization_id, cloud_account_id, cloud_resource_id)
         DO UPDATE SET
             ci_id         = EXCLUDED.ci_id,
+            resource_type = CASE WHEN EXCLUDED.resource_type = 'other' THEN resources.resource_type
+                                 ELSE EXCLUDED.resource_type END,
             name          = EXCLUDED.name,
             service_name  = EXCLUDED.service_name,
             cloud_region  = EXCLUDED.cloud_region,
@@ -277,7 +325,7 @@ async fn upsert_discovered_resource(
     .bind(&res.resource_name)
     .bind(res.region.as_deref())
     .bind(&res.tags)
-    .bind(&res.meta)
+    .bind(resource_meta.as_ref())
     .bind(now)
     .bind(stored_ci_id)
     .execute(&mut *tx)
@@ -367,22 +415,22 @@ pub async fn list_accounts(
     let bounds = page.resolve(50, 200);
 
     let accounts = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
-        "{ACCOUNT_SELECT} WHERE organization_id = $1 AND deleted_at IS NULL \
+        "{ACCOUNT_SELECT} WHERE organization_id = $1 AND deleted_at IS NULL AND (workspace_id IS NULL OR EXISTS(SELECT FROM workspace_accounts(cloud_accounts.workspace_id,$4) v WHERE v.account_id=cloud_accounts.id AND v.legacy_read)) \
          ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3"
     )))
     .bind(org_id)
     .bind(bounds.limit)
     .bind(bounds.offset)
+    .bind(user_id)
     .fetch_all(&state.db)
     .await?;
 
     let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cloud_accounts WHERE organization_id = $1 AND deleted_at IS NULL",
+        "SELECT COUNT(*) FROM cloud_accounts WHERE organization_id = $1 AND deleted_at IS NULL AND (workspace_id IS NULL OR EXISTS(SELECT FROM workspace_accounts(cloud_accounts.workspace_id,$2) v WHERE v.account_id=cloud_accounts.id AND v.legacy_read))",
     )
-    .bind(org_id)
+    .bind(org_id).bind(user_id)
     .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .await?;
 
     let key = crypto::key_from_hex(&state.config.encryption_key).unwrap_or([0u8; 32]);
     let data: Vec<CloudAccountResponse> = accounts
@@ -422,6 +470,11 @@ pub async fn create_account(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    let account=insert_account(&mut *state.db.acquire().await?,org_id,None,body,&state.config.encryption_key).await?;
+    Ok((StatusCode::CREATED,Json(json!({"data":account}))))
+}
+
+pub(crate) async fn insert_account(db:&mut sqlx::PgConnection,org_id:Uuid,creator:Option<Uuid>,body:CreateCloudAccountRequest,key_hex:&str)->AppResult<CloudAccountResponse>{
     crate::utils::validate::name(&body.name, 100, "Account name").map_err(AppError::Validation)?;
     crate::utils::validate::one_of(
         &body.provider,
@@ -442,7 +495,7 @@ pub async fn create_account(
     // Encrypt credentials JSON at rest with AES-256-GCM (ENCRYPTION_KEY).
     let creds_json = serde_json::to_string(&body.credentials)
         .map_err(|e| AppError::Validation(format!("Invalid credentials JSON: {e}")))?;
-    let key = crypto::key_from_hex(&state.config.encryption_key)
+    let key = crypto::key_from_hex(key_hex)
         .ok_or_else(|| AppError::Validation("ENCRYPTION_KEY must be 64 hex characters".into()))?;
     let credentials_enc = crypto::encrypt(&key, creds_json.as_bytes());
 
@@ -452,8 +505,8 @@ pub async fn create_account(
     let account = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
         r#"
         INSERT INTO cloud_accounts
-            (id, organization_id, name, provider, credentials_enc, config, is_active, currency, created_at, updated_at)
-        VALUES ($1, $2, $3, $4::cloud_provider, $5, $6, true, $8, $7, $7)
+            (id, organization_id, name, provider, credentials_enc, config, is_active, currency, created_at, updated_at,registered_by,credential_status,access_key_tail,credential_revision)
+        VALUES ($1, $2, $3, $4::cloud_provider, $5, $6, true, $8, $7, $7,$9,$10,$11,md5($5))
         RETURNING {cols}
         "#,
         cols = "id, organization_id, name, provider::text AS provider, credentials_enc, config,
@@ -468,7 +521,10 @@ pub async fn create_account(
     .bind(&body.config)
     .bind(now)
     .bind(body.currency.as_deref().unwrap_or(if body.provider == "alibaba" { "CNY" } else { "USD" }))
-    .fetch_one(&state.db)
+    .bind(creator)
+    .bind(if credentials_have_content(&body.credentials) {"configured"} else {"empty"})
+    .bind(super::credentials::access_key_tail(&body.provider,&body.credentials))
+    .fetch_one(db)
     .await
     .map_err(|e| {
         if e.to_string().contains("unique") || e.to_string().contains("duplicate") {
@@ -478,10 +534,7 @@ pub async fn create_account(
         }
     })?;
 
-    let key = crypto::key_from_hex(&state.config.encryption_key).unwrap_or([0u8; 32]);
-    let has_credentials = encrypted_has_credentials(&account.credentials_enc, &key);
-    let resp = CloudAccountResponse::from_account(account, has_credentials);
-    Ok((StatusCode::CREATED, Json(json!({ "data": resp }))))
+    Ok(CloudAccountResponse::from_account(account,credentials_have_content(&body.credentials)))
 }
 
 // ─── get_account ──────────────────────────────────────────────────────────────
@@ -510,10 +563,10 @@ pub async fn get_account(
     ensure_org_member(&state.db, org_id, user_id).await?;
 
     let account = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
-        "{ACCOUNT_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"
+        "{ACCOUNT_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL AND (workspace_id IS NULL OR EXISTS(SELECT FROM workspace_accounts(cloud_accounts.workspace_id,$3) v WHERE v.account_id=cloud_accounts.id AND v.legacy_read))"
     )))
     .bind(account_id)
-    .bind(org_id)
+    .bind(org_id).bind(user_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Cloud account not found".into()))?;
@@ -535,6 +588,13 @@ pub async fn update_account(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    let mut tx=state.db.begin().await?;
+    let account=modify_account(&mut tx,org_id,account_id,body,&state.config.encryption_key).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"data":account})))
+}
+
+pub(crate) async fn modify_account(db:&mut sqlx::PgConnection,org_id:Uuid,account_id:Uuid,body:UpdateCloudAccountRequest,key_hex:&str)->AppResult<CloudAccountResponse>{
     let mut account = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
         r#"
         UPDATE cloud_accounts
@@ -557,14 +617,14 @@ pub async fn update_account(
     .bind(body.config.as_ref())
     .bind(body.sync_interval_hours)
     .bind(body.currency.as_deref())
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| AppError::NotFound("Cloud account not found".into()))?;
 
     // Write-only credential rotation / clear: "__CLEAR__" clears, a non-empty
     // object replaces (validated), anything else leaves credentials untouched.
     if let Some(creds) = body.credentials.as_ref() {
-        let key = crypto::key_from_hex(&state.config.encryption_key).ok_or_else(|| {
+        let key = crypto::key_from_hex(key_hex).ok_or_else(|| {
             AppError::Validation("ENCRYPTION_KEY must be 64 hex characters".into())
         })?;
         let new_enc: Option<String> = match creds {
@@ -586,7 +646,7 @@ pub async fn update_account(
             account = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
                 r#"
                 UPDATE cloud_accounts
-                SET credentials_enc = $3, updated_at = NOW()
+                SET credentials_enc = $3, credential_status=$4,access_key_tail=$5,credential_revision=md5($3), updated_at = NOW()
                 WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
                 RETURNING {cols}
                 "#,
@@ -597,16 +657,17 @@ pub async fn update_account(
             .bind(account_id)
             .bind(org_id)
             .bind(&enc)
-            .fetch_optional(&state.db)
+            .bind(if credentials_have_content(creds) {"configured"} else {"empty"})
+            .bind(super::credentials::access_key_tail(&account.provider,creds))
+            .fetch_optional(&mut *db)
             .await?
             .ok_or_else(|| AppError::NotFound("Cloud account not found".into()))?;
         }
     }
 
-    let key = crypto::key_from_hex(&state.config.encryption_key).unwrap_or([0u8; 32]);
-    let has_credentials = encrypted_has_credentials(&account.credentials_enc, &key);
-    let resp = CloudAccountResponse::from_account(account, has_credentials);
-    Ok(Json(json!({ "data": resp })))
+    let key=crypto::key_from_hex(key_hex).ok_or_else(||AppError::Validation("Invalid encryption key".into()))?;
+    let has=encrypted_has_credentials(&account.credentials_enc,&key);
+    Ok(CloudAccountResponse::from_account(account,has))
 }
 
 // ─── delete_account ───────────────────────────────────────────────────────────
@@ -648,6 +709,10 @@ pub async fn test_connection(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    test_account_connection(&state,org_id,account_id).await
+}
+
+pub(crate) async fn test_account_connection(state:&AppState,org_id:Uuid,account_id:Uuid)->AppResult<Json<Value>> {
     // Fetch account to get provider / config.
     let account = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
         "{ACCOUNT_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"
@@ -658,6 +723,10 @@ pub async fn test_connection(
     .await?
     .ok_or_else(|| AppError::NotFound("Cloud account not found".into()))?;
 
+    test_connection_with_account(state,account).await
+}
+
+pub(crate) async fn test_connection_with_account(state:&AppState,account:CloudAccount)->AppResult<Json<Value>> {
     let key = crypto::key_from_hex(&state.config.encryption_key).unwrap_or([0u8; 32]);
     let creds: Value = crypto::decrypt(&key, &account.credentials_enc)
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -711,19 +780,17 @@ pub(crate) async fn launch_sync(
     account_id: Uuid,
     triggered_by: &str,
 ) -> AppResult<Option<crate::modules::jobs::JobRow>> {
-    // Verify the account exists.
-    let account = sqlx::query_as::<_, CloudAccount>(sqlx::AssertSqlSafe(&*format!(
-        "{ACCOUNT_SELECT} WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"
-    )))
-    .bind(account_id)
-    .bind(org_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Cloud account not found".into()))?;
+    launch_scoped_sync(state, super::collection::CollectionScope::Organization(org_id), account_id,triggered_by).await
+}
 
+pub(crate) async fn launch_scoped_sync(
+    state:&AppState,scope:super::collection::CollectionScope,account_id:Uuid,triggered_by:&str,
+) -> AppResult<Option<crate::modules::jobs::JobRow>> {
+    let (mut tx,account)=scope.begin(&state.db,account_id).await?;
+    let org_id=account.organization_id;
     use crate::modules::jobs;
     if let Some(existing) =
-        jobs::find_active_job(&state.db, account_id, jobs::KIND_DISCOVERY).await?
+        jobs::find_active_job(&mut *tx, account_id, jobs::KIND_DISCOVERY).await?
     {
         if triggered_by == jobs::TRIGGERED_BY_SCHEDULER {
             tracing::debug!(account_id = %account_id, existing_job = %existing, "discovery already active — scheduler skips");
@@ -735,21 +802,29 @@ pub(crate) async fn launch_sync(
         ));
     }
 
+    let profile:Option<(Vec<String>,Option<Uuid>,Option<Uuid>)>=sqlx::query_as("SELECT p.regions,p.directory_id,d.workspace_pool_id FROM workspace_discovery_profiles p LEFT JOIN cmdb_host_directories d ON d.id=p.directory_id WHERE p.account_id=$1 AND p.organization_id=$2")
+        .bind(account_id).bind(org_id).fetch_optional(&mut *tx).await?;
+    let mut config=account.config.clone();
+    let params=if let Some((regions,directory,pool))=profile {
+        if !regions.is_empty(){if !config.is_object(){config=json!({});}config["regions"]=json!(regions);}
+        json!({"regions":config.get("regions"),"resource_pool_id":directory,"workspace_pool_id":pool,"custom_regions":!regions.is_empty()})
+    }else{json!({})};
     let job = jobs::insert_job(
-        &state.db,
+        &mut *tx,
         org_id,
         account_id,
         jobs::KIND_DISCOVERY,
-        json!({}),
+        params,
         triggered_by,
     )
     .await?;
+
+    tx.commit().await?;
 
     // Spawn background discovery task.
     let db = state.db.clone();
     let mock_enabled = state.config.cloud_mock_enabled;
     let provider = account.provider.clone();
-    let config = account.config.clone();
     let creds_enc = account.credentials_enc.clone();
     let encryption_key = state.config.encryption_key.clone();
     let job_id = job.id;
@@ -770,6 +845,53 @@ pub(crate) async fn launch_sync(
     });
 
     Ok(Some(job))
+}
+
+fn discovery_outcome(persisted: bool, failed: i32, incomplete_sources: &[String]) -> &'static str {
+    match (failed, incomplete_sources.is_empty(), persisted) {
+        (0, true, _) => "succeeded",
+        (0, false, true) => "partial",
+        _ => "failed",
+    }
+}
+
+async fn finish_discovery(
+    db: &sqlx::PgPool,
+    job: &crate::modules::jobs::JobRow,
+    status: &str,
+    error: Option<&str>,
+    result: Value,
+    counters: Option<(i32, i32, i32)>,
+) {
+    crate::modules::jobs::finalize_job(db, job, status, error, result, counters).await;
+
+    // Refresh resource_count and last_sync on the cloud account.
+    if let Err(e) = sqlx::query(
+        r#"
+        UPDATE cloud_accounts a
+        SET last_sync_at = CASE WHEN j.status IN ('succeeded','partial')
+                                THEN GREATEST(a.last_sync_at, j.completed_at) ELSE a.last_sync_at END,
+            last_sync_status = j.status,
+            resource_count = (SELECT COUNT(*)::int FROM resources r
+                              WHERE r.cloud_account_id = a.id AND r.active),
+            updated_at = NOW()
+        FROM sync_jobs j
+        WHERE j.id = $1 AND j.status::text = $2
+          AND a.id = j.cloud_account_id AND a.organization_id = j.organization_id
+          AND NOT EXISTS (
+              SELECT 1 FROM sync_jobs newer
+              WHERE newer.cloud_account_id = a.id AND newer.job_kind = 'discovery'
+                AND (newer.created_at, newer.id) > (j.created_at, j.id)
+          )
+        "#,
+    )
+    .bind(job.id)
+    .bind(status)
+    .execute(db)
+    .await
+    {
+        tracing::warn!(job_id = %job.id, error = %e, "Failed to refresh cloud account discovery status");
+    }
 }
 
 /// Background worker: discovers resources and upserts them as CIs.
@@ -803,6 +925,7 @@ pub(crate) async fn run_sync(
         }
     };
 
+    let discovery_pool=job.params["resource_pool_id"].as_str().and_then(|v|Uuid::parse_str(v).ok());
     let key = crypto::key_from_hex(&encryption_key).unwrap_or([0u8; 32]);
     let creds: Value = crypto::decrypt(&key, &creds_enc)
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -816,24 +939,46 @@ pub(crate) async fn run_sync(
         Ok(a) => a,
         Err(e) => {
             tracing::error!(job_id = %job_id, error = %e, "Failed to create adapter");
-            jobs::finalize_job(&db, &job, "failed", Some(&e.to_string()), json!({}), None).await;
+            finish_discovery(&db, &job, "failed", Some(&e.to_string()), json!({}), None).await;
             return;
         }
     };
 
+    let generation = if adapter.as_aliyun().is_some() {
+        match sqlx::query_scalar::<_, i64>("SELECT nextval('ci_relation_generation')")
+            .fetch_one(&db)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                finish_discovery(
+                    &db,
+                    &job,
+                    "failed",
+                    Some(&error.to_string()),
+                    json!({}),
+                    None,
+                )
+                .await;
+                return;
+            }
+        }
+    } else {
+        0
+    };
     let inventory = if let Some(aliyun) = adapter.as_aliyun() {
         Ok(aliyun.discover_with_issues(None).await)
     } else {
         adapter
             .discover_resources(None)
             .await
-            .map(|resources| (resources, Vec::new()))
+            .map(|resources| (resources, Vec::new(), Vec::new()))
     };
-    let (resources, mut incomplete_sources) = match inventory {
+    let (resources, mut incomplete_sources, coverage) = match inventory {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(job_id = %job_id, error = %e, "Sync discovery failed");
-            jobs::finalize_job(&db, &job, "failed", Some(&e.to_string()), json!({}), None).await;
+            finish_discovery(&db, &job, "failed", Some(&e.to_string()), json!({}), None).await;
             return;
         }
     };
@@ -850,6 +995,7 @@ pub(crate) async fn run_sync(
     };
 
     // ── Phase: upserting — n/total, write every 20 resources ─────────────
+    let mut failed_regions = std::collections::HashSet::new();
     for (idx, res) in resources.iter().enumerate() {
         if idx % 20 == 0
             && !jobs::report_progress(&db, job_id, "upserting", Some(idx as i32), Some(discovered))
@@ -858,7 +1004,7 @@ pub(crate) async fn run_sync(
             return;
         }
         let now = Utc::now();
-        match upsert_discovered_resource(
+        match upsert_resource_in_pool(
             &db,
             org_id,
             account_id,
@@ -866,6 +1012,7 @@ pub(crate) async fn run_sync(
             res,
             now,
             kubernetes_cluster.as_deref(),
+            discovery_pool,
         )
         .await
         {
@@ -873,8 +1020,44 @@ pub(crate) async fn run_sync(
             Ok(false) => updated += 1,
             Err(e) => {
                 tracing::warn!(resource_id = %res.cloud_resource_id, error = %e, "discovered resource upsert failed");
+                if matches!(
+                    res.resource_type.as_str(),
+                    "snapshot"
+                        | "eni"
+                        | "volume"
+                        | "instance"
+                        | "vpc"
+                        | "rds_instance"
+                        | "load_balancer"
+                        | "mse_gateway"
+                        | "mse_cluster"
+                        | "redis_instance"
+                ) {
+                    failed_regions.insert(res.region.clone().unwrap_or_default());
+                }
                 failed += 1;
             }
+        }
+    }
+
+    for region in &coverage {
+        if !jobs::report_progress(&db, job_id, "relationships", None, None).await {
+            return;
+        }
+        if let Err(error) = super::relation_sync::reconcile_region(
+            &db,
+            org_id,
+            account_id,
+            job_id,
+            generation,
+            &region,
+            &resources,
+            !failed_regions.contains(&region.region),
+        )
+        .await
+        {
+            tracing::warn!(%error,region=%region.region,"Relationship reconciliation failed");
+            incomplete_sources.push(format!("CI relationships ({})", region.region));
         }
     }
 
@@ -882,9 +1065,10 @@ pub(crate) async fn run_sync(
     // kubernetes accounts (spec 2026-08-17).
     if provider == "kubernetes" {
         if let Err(e) =
-            crate::modules::k8s::pipeline::sync_account(&db, org_id, account_id, &adapter, &config)
+            crate::modules::k8s::pipeline::sync_account_to_pool(&db, org_id, account_id, &adapter, &config,discovery_pool)
                 .await
         {
+            failed += i32::from(matches!(e, AppError::Database(_)));
             tracing::warn!(account_id = %account_id, error = %e, "k8s pipeline sync failed");
             incomplete_sources.push("Kubernetes workloads".into());
         }
@@ -939,6 +1123,7 @@ pub(crate) async fn run_sync(
             .execute(&db)
             .await;
             if let Err(e) = upsert {
+                failed += 1;
                 tracing::warn!(resource_id = %res.cloud_resource_id, error = %e, "k8s_clusters upsert failed");
                 incomplete_sources.push(format!("ACK cluster inventory ({})", res.resource_name));
             }
@@ -953,88 +1138,103 @@ pub(crate) async fn run_sync(
                 continue;
             };
             match aliyun.fetch_ack_kubeconfig(&cluster_id).await {
-                Ok(cfg) => match parse_kubeconfig(&cfg) {
-                    Ok(kc) => match KubernetesAdapter::from_kubeconfig(&kc, None) {
-                        Ok(k8s_adapter) => {
-                            // Pods → `k8s_pod` resources/CIs (same as a direct
-                            // kubernetes account's discover_resources).
-                            match k8s_adapter.discover_resources(None).await {
-                                Ok(pods) => {
-                                    discovered += pods.len() as i32;
-                                    for pod in pods {
-                                        match upsert_discovered_resource(
+                Ok(cfg) => {
+                    match parse_kubeconfig(&cfg) {
+                        Ok(kc) => {
+                            match KubernetesAdapter::from_kubeconfig(&kc, None) {
+                                Ok(k8s_adapter) => {
+                                    // Pods → `k8s_pod` resources/CIs (same as a direct
+                                    // kubernetes account's discover_resources).
+                                    match k8s_adapter.discover_resources(None).await {
+                                        Ok(pods) => {
+                                            discovered += pods.len() as i32;
+                                            for pod in pods {
+                                                match upsert_resource_in_pool(
+                                                    &db,
+                                                    org_id,
+                                                    account_id,
+                                                    &provider,
+                                                    &pod,
+                                                    Utc::now(),
+                                                    Some(&res.resource_name),
+                                                    discovery_pool,
+                                                )
+                                                .await
+                                                {
+                                                    Ok(true) => created += 1,
+                                                    Ok(false) => updated += 1,
+                                                    Err(e) => {
+                                                        failed += 1;
+                                                        tracing::warn!(
+                                                            cluster = %res.resource_name,
+                                                            resource_id = %pod.cloud_resource_id,
+                                                            error = %e,
+                                                            "ACK pod upsert failed"
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                cluster = %res.resource_name,
+                                                error = ?e,
+                                                "ACK pod discovery failed"
+                                            );
+                                            incomplete_sources
+                                                .push(format!("ACK Pods ({})", res.resource_name));
+                                        }
+                                    }
+                                    // Workloads → k8s rightsizing tables.
+                                    let scope = (config["lb_backend_discovery"].as_bool()
+                                        == Some(true))
+                                    .then(|| crate::modules::k8s::pipeline::AckNetworkScope {
+                                        cluster_id: &cluster_id,
+                                        region: res.region.as_deref().unwrap_or(""),
+                                        vpc: res.meta["vpc_id"].as_str().unwrap_or(""),
+                                        generation,
+                                    });
+                                    if let Err(e) =
+                                        crate::modules::k8s::pipeline::sync_cluster_with_network(
                                             &db,
                                             org_id,
                                             account_id,
-                                            &provider,
-                                            &pod,
-                                            Utc::now(),
-                                            Some(&res.resource_name),
+                                            &k8s_adapter,
+                                            &res.resource_name,
+                                            &config,
+                                            scope,
+                                            discovery_pool,
                                         )
                                         .await
-                                        {
-                                            Ok(true) => created += 1,
-                                            Ok(false) => updated += 1,
-                                            Err(e) => {
-                                                failed += 1;
-                                                tracing::warn!(
-                                                    cluster = %res.resource_name,
-                                                    resource_id = %pod.cloud_resource_id,
-                                                    error = %e,
-                                                    "ACK pod upsert failed"
-                                                );
-                                            }
-                                        }
+                                    {
+                                        failed += i32::from(matches!(e, AppError::Database(_)));
+                                        tracing::warn!(cluster = %res.resource_name, error = ?e, "ACK workload sync failed");
+                                        incomplete_sources
+                                            .push(format!("ACK workloads ({})", res.resource_name));
                                     }
                                 }
                                 Err(e) => {
                                     tracing::warn!(
                                         cluster = %res.resource_name,
-                                        error = ?e,
-                                        "ACK pod discovery failed"
+                                        error = %e,
+                                        "ACK kubeconfig adapter build failed"
                                     );
                                     incomplete_sources
-                                        .push(format!("ACK Pods ({})", res.resource_name));
+                                        .push(format!("ACK adapter ({})", res.resource_name));
                                 }
-                            }
-                            // Workloads → k8s rightsizing tables.
-                            if let Err(e) = crate::modules::k8s::pipeline::sync_cluster(
-                                &db,
-                                org_id,
-                                account_id,
-                                &k8s_adapter,
-                                &res.resource_name,
-                                &config,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    cluster = %res.resource_name,
-                                    error = ?e,
-                                    "ACK workload sync failed"
-                                );
-                                incomplete_sources
-                                    .push(format!("ACK workloads ({})", res.resource_name));
                             }
                         }
                         Err(e) => {
                             tracing::warn!(
                                 cluster = %res.resource_name,
                                 error = %e,
-                                "ACK kubeconfig adapter build failed"
+                                "ACK kubeconfig parse failed"
                             );
-                            incomplete_sources.push(format!("ACK adapter ({})", res.resource_name));
+                            incomplete_sources
+                                .push(format!("ACK kubeconfig ({})", res.resource_name));
                         }
-                    },
-                    Err(e) => {
-                        tracing::warn!(
-                            cluster = %res.resource_name,
-                            error = %e,
-                            "ACK kubeconfig parse failed"
-                        );
-                        incomplete_sources.push(format!("ACK kubeconfig ({})", res.resource_name));
                     }
-                },
+                }
                 Err(e) => {
                     tracing::warn!(
                         cluster = %res.resource_name,
@@ -1058,18 +1258,46 @@ pub(crate) async fn run_sync(
                 .iter()
                 .any(|res| res.resource_type == "k8s_cluster"));
     let mut archived_kubernetes_cis = 0;
-    if synced_kubernetes && failed == 0 && incomplete_sources.is_empty() {
+    if synced_kubernetes && failed == 0 && incomplete_sources.is_empty() && job.params["custom_regions"]!=true {
         match archive_legacy_kubernetes_cis(&db, org_id, account_id).await {
             Ok(archived) => archived_kubernetes_cis = archived,
             Err(error) => {
+                failed += 1;
                 tracing::warn!(%account_id, %error, "Failed to archive legacy Kubernetes CIs");
                 incomplete_sources.push("Kubernetes CI reconciliation".into());
             }
         }
     }
 
-    let complete = failed == 0 && incomplete_sources.is_empty();
-    let status = if complete { "succeeded" } else { "failed" };
+    if config["lb_backend_discovery"].as_bool() == Some(true) {
+        let ack_ok = !incomplete_sources.iter().any(|item| item == "ACK");
+        for region in &coverage {
+            if !jobs::report_progress(&db, job_id, "network_relationships", None, None).await {
+                return;
+            }
+            if let Err(error) = super::network_sync::reconcile_network(
+                &db,
+                org_id,
+                account_id,
+                job_id,
+                generation,
+                region,
+                &resources,
+                !failed_regions.contains(&region.region),
+                ack_ok,
+            )
+            .await
+            {
+                tracing::warn!(%error,region=%region.region,"Network evidence reconciliation failed");
+                incomplete_sources.push(format!("Network evidence ({})", region.region));
+            }
+        }
+        if let Err(error) = sqlx::query("SELECT cmdb_review_changed_routes($1,$2)").bind(org_id).bind(account_id).execute(&db).await {
+            tracing::warn!(%account_id,%error,"Service ingress review refresh failed");
+            incomplete_sources.push("Deployment ingress review".into());
+        }
+    }
+    let status = discovery_outcome(created > 0 || updated > 0, failed, &incomplete_sources);
     let error = if incomplete_sources.is_empty() {
         (failed > 0)
             .then(|| format!("Failed to persist {failed} discovered resources; retry discovery"))
@@ -1079,7 +1307,7 @@ pub(crate) async fn run_sync(
             incomplete_sources.join(", ")
         ))
     };
-    jobs::finalize_job(
+    finish_discovery(
         &db,
         &job,
         status,
@@ -1091,33 +1319,6 @@ pub(crate) async fn run_sync(
         }),
         Some((discovered, created, updated)),
     )
-    .await;
-
-    // Refresh resource_count and last_sync on the cloud account.
-    let _ = sqlx::query(
-        r#"
-        UPDATE cloud_accounts
-        SET last_sync_at     = CASE WHEN $3 = 'succeeded' THEN $1 ELSE last_sync_at END,
-            last_sync_status = $3::sync_status,
-            resource_count   = (
-                SELECT COUNT(*)::int FROM resources
-                WHERE cloud_account_id = $2 AND active = true
-            ),
-            updated_at = $1
-        WHERE id = $2
-          AND EXISTS (SELECT 1 FROM sync_jobs WHERE id = $4 AND status::text = $3)
-          AND NOT EXISTS (
-              SELECT 1 FROM sync_jobs newer
-              WHERE newer.cloud_account_id = $2 AND newer.job_kind = 'discovery'
-                AND newer.created_at > (SELECT created_at FROM sync_jobs WHERE id = $4)
-          )
-        "#,
-    )
-    .bind(Utc::now())
-    .bind(account_id)
-    .bind(status)
-    .bind(job_id)
-    .execute(&db)
     .await;
 
     tracing::info!(
@@ -1175,6 +1376,74 @@ pub async fn list_sync_jobs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_status_preserves_coverage_and_write_failures() {
+        let gap = vec!["EIP (unavailable region)".to_owned()];
+        assert_eq!(discovery_outcome(false, 0, &[]), "succeeded");
+        assert_eq!(discovery_outcome(true, 0, &[]), "succeeded");
+        assert_eq!(discovery_outcome(true, 0, &gap), "partial");
+        assert_eq!(discovery_outcome(false, 0, &gap), "failed");
+        assert_eq!(discovery_outcome(true, 1, &gap), "failed");
+        assert_eq!(discovery_outcome(true, 1, &[]), "failed");
+    }
+
+    #[tokio::test]
+    async fn partial_discovery_updates_account_and_retains_source_details() {
+        let Some((db, org, account)) = discovery_fixture().await else {
+            return;
+        };
+        let job =
+            crate::modules::jobs::insert_job(&db, org, account, "discovery", json!({}), "tester")
+                .await
+                .unwrap();
+        let details =
+            json!({"incomplete_sources":["EIP (unavailable region)"],"resources_failed":0});
+        finish_discovery(
+            &db,
+            &job,
+            "partial",
+            Some("Region unavailable"),
+            details.clone(),
+            Some((3, 1, 2)),
+        )
+        .await;
+        let saved = crate::modules::jobs::get_job_row(&db, org, job.id)
+            .await
+            .unwrap();
+        assert_eq!(saved.status, "partial");
+        assert_eq!(saved.result, details);
+        assert_eq!(saved.error_message.as_deref(), Some("Region unavailable"));
+        let state: (String, bool) = sqlx::query_as(
+            "SELECT last_sync_status::text, last_sync_at IS NOT NULL FROM cloud_accounts WHERE id=$1"
+        ).bind(account).fetch_one(&db).await.unwrap();
+        assert_eq!(state, ("partial".into(), true));
+        let next =
+            crate::modules::jobs::insert_job(&db, org, account, "discovery", json!({}), "tester")
+                .await
+                .unwrap();
+        finish_discovery(
+            &db,
+            &next,
+            "failed",
+            Some("Authentication failed"),
+            json!({}),
+            None,
+        )
+        .await;
+        let status: String =
+            sqlx::query_scalar("SELECT last_sync_status::text FROM cloud_accounts WHERE id=$1")
+                .bind(account)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(status, "failed");
+        sqlx::query("DELETE FROM organizations WHERE id=$1")
+            .bind(org)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn ci_provider_maps_unknown_providers_to_mock() {
@@ -1251,6 +1520,109 @@ mod tests {
         let account: Uuid = sqlx::query_scalar("INSERT INTO cloud_accounts (organization_id, name, provider, credentials_enc) VALUES ($1,'Atomic','mock','test') RETURNING id")
             .bind(org).fetch_one(&db).await.unwrap();
         Some((db, org, account))
+    }
+
+    #[tokio::test]
+    async fn network_detail_is_not_exposed_as_general_asset_metadata() {
+        let Some((db, org, account)) = discovery_fixture().await else {
+            return;
+        };
+        let lb = DiscoveredResource {
+            cloud_resource_id: "lb-test".into(),
+            resource_name: "LB".into(),
+            resource_type: "load_balancer".into(),
+            region: Some("east".into()),
+            tags: json!({}),
+            meta: json!({"lb_type":"clb","registered_ecs_ids":["i-private"],
+                "lb_backend_inventory":{"members":[{"target_id":"i-private"}]}}),
+        };
+        upsert_discovered_resource(&db, org, account, "alibaba", &lb, chrono::Utc::now(), None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cis SET meta=meta||'{\"lb_backend_inventory\":{\"target_id\":\"old-private\"},\"user_note\":true}' WHERE organization_id=$1 AND cloud_resource_id='lb-test'")
+            .bind(org).execute(&db).await.unwrap();
+        upsert_discovered_resource(&db, org, account, "alibaba", &lb, chrono::Utc::now(), None)
+            .await
+            .unwrap();
+        let (ci_meta,resource_meta):(Value,Value)=sqlx::query_as("SELECT c.meta,r.meta FROM cis c JOIN resources r ON r.ci_id=c.id WHERE c.organization_id=$1 AND c.cloud_resource_id='lb-test'")
+            .bind(org).fetch_one(&db).await.unwrap();
+        for meta in [&ci_meta, &resource_meta] {
+            assert_eq!(meta["lb_type"], "clb");
+            assert!(meta.get("lb_backend_inventory").is_none());
+            assert!(meta.get("registered_ecs_ids").is_none());
+        }
+        assert_eq!(ci_meta["user_note"], true);
+    }
+    #[tokio::test]
+    async fn aliyun_inventory_discovery_links_each_resource_to_its_grouped_model() {
+        let Some((db, org, account)) = discovery_fixture().await else {
+            return;
+        };
+        for (kind, group, service) in [
+            ("mse_cluster", "cloud_middleware", "Aliyun MSE"),
+            ("mse_gateway", "cloud_network", "Aliyun MSE"),
+            ("mse_namespace", "cloud_middleware", "Aliyun MSE"),
+            ("mse_application", "cloud_middleware", "Aliyun MSE"),
+            ("redis_instance", "cloud_database", "Aliyun Redis / Tair"),
+            ("mongodb_instance", "cloud_database", "Aliyun MongoDB"),
+            ("nas_filesystem", "cloud_storage", "Aliyun NAS"),
+            ("quickbi_workspace", "cloud_analytics", "Aliyun Quick BI"),
+            ("maxcompute_project", "cloud_analytics", "Aliyun MaxCompute"),
+        ] {
+            let mut res = DiscoveredResource {
+                cloud_resource_id: format!("{kind}/sample"),
+                resource_type: String::new(),
+                resource_name: "sample".to_string(),
+                region: Some("cn-hangzhou".to_string()),
+                tags: json!({}),
+                meta: json!({"native_id":"sample"}),
+            };
+            // Simulate an older adapter that used the generic CI and inventory fallbacks.
+            for (reported_kind, expected_created) in
+                [("unmapped", true), (kind, false), (kind, false)]
+            {
+                res.resource_type = reported_kind.to_string();
+                let created = upsert_discovered_resource(
+                    &db,
+                    org,
+                    account,
+                    "alibaba",
+                    &res,
+                    Utc::now(),
+                    None,
+                )
+                .await
+                .unwrap();
+                assert_eq!(created, expected_created, "{kind}");
+            }
+            let record: (String, String, String, String) = sqlx::query_as(
+                "SELECT t.name, g.name, r.service_name, r.resource_type::text FROM resources r
+                 JOIN cis c ON c.id = r.ci_id JOIN ci_types t ON t.id = c.ci_type_id
+                 JOIN ci_classifications g ON g.id = t.classification_id
+                 JOIN ci_attributes a ON a.ci_type_id = t.id AND a.name = 'native_id'
+                 WHERE r.organization_id = $1 AND r.cloud_account_id = $2 AND r.cloud_resource_id = $3",
+            )
+            .bind(org)
+            .bind(account)
+            .bind(&res.cloud_resource_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(
+                record,
+                (
+                    kind.to_string(),
+                    group.to_string(),
+                    service.to_string(),
+                    kind.to_string()
+                )
+            );
+        }
+        sqlx::query("DELETE FROM organizations WHERE id = $1")
+            .bind(org)
+            .execute(&db)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

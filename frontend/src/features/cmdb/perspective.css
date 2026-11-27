@@ -1,0 +1,62 @@
+.dependency-perspective { min-width:0; }
+.perspective-controls, .perspective-filters { display:grid; align-items:end; gap:.8rem; }
+.perspective-controls { grid-template-columns:minmax(7rem,.85fr) minmax(11rem,2.4fr) minmax(8rem,1fr) minmax(6rem,.7fr); padding:1rem 1.2rem; border-bottom:1px solid rgb(var(--border)); }
+.perspective-controls > *, .perspective-filters > * { min-width:0; }
+.perspective-picker input { width:100%; min-width:0; }
+.perspective-option { display:flex; width:100%; align-items:baseline; justify-content:space-between; gap:.8rem; }
+.perspective-option > span { overflow-wrap:anywhere; }
+.perspective-option small { color:rgb(var(--text-muted)); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.perspective-start { display:grid; min-height:14rem; align-content:center; justify-items:center; gap:.6rem; padding:1.6rem; text-align:center; }
+.perspective-start-icon { display:grid; place-items:center; flex:none; width:42px; height:42px; border-radius:11px; color:rgb(var(--accent)); background:rgb(var(--accent-soft)); }
+.perspective-start h2, .perspective-summary h2 { color:rgb(var(--text-primary)); font-weight:650; }
+.perspective-start p, .perspective-summary dt, .perspective-identity p, .perspective-ci small, .perspective-proof small { color:rgb(var(--text-secondary)); font-size:.78rem; }
+.perspective-suggestions { display:flex; justify-content:center; flex-wrap:wrap; gap:.5rem; margin-top:.35rem; }
+.perspective-suggestions button { display:flex; align-items:center; gap:.5rem; border:1px solid rgb(var(--border)); border-radius:6px; padding:.3rem .6rem; color:rgb(var(--text-secondary)); font-size:.78rem; }
+.perspective-suggestions button:hover, .perspective-path-toggle:hover { color:rgb(var(--accent)); background:rgb(var(--accent-soft)); }
+.perspective-summary, .perspective-map-heading, .perspective-results > header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.8rem; }
+.perspective-summary { padding:1.1rem 1.2rem; background:linear-gradient(104deg,rgb(var(--accent-soft) / .65),rgb(var(--surface)) 60%); border-bottom:1px solid rgb(var(--border)); }
+.perspective-identity, .perspective-summary dl { display:flex; align-items:center; gap:.75rem; min-width:0; }
+.perspective-summary h2 { font-size:clamp(1.05rem,2vw,1.4rem); line-height:1.25; overflow-wrap:anywhere; }
+.perspective-summary dl { gap:clamp(.75rem,3vw,2.5rem); }
+.perspective-summary dl div { padding-inline-start:.75rem; border-inline-start:1px solid rgb(var(--border)); }
+.perspective-summary dd { color:rgb(var(--text-primary)); font-size:1.32rem; line-height:1.3; font-variant-numeric:tabular-nums; font-weight:650; }
+.perspective-map-heading, .perspective-results > header { padding:.65rem 1.2rem; }
+.perspective-map-heading h3, .perspective-results h3 { color:rgb(var(--text-primary)); font-size:.95rem; font-weight:650; }
+.perspective-map-heading .segment { display:inline-flex; align-items:center; gap:.35rem; }
+.perspective-map .cmdb-graph[data-global='true'] .cmdb-graph-stage { height:clamp(12rem,22vh,16rem); }
+.perspective-map[data-dense='true'] .cmdb-graph[data-global='true'] .cmdb-graph-stage { height:clamp(22rem,43vh,34rem); }
+.perspective-results { border-top:1px solid rgb(var(--border)); }
+.perspective-results > header { min-height:3rem; }
+.perspective-filters { grid-template-columns:minmax(9rem,2fr) repeat(2,minmax(7rem,1fr)); padding:0 1.2rem .9rem; }
+.perspective-items { margin:0; padding:0; list-style:none; }
+.perspective-items > li { border-top:1px solid rgb(var(--border)); }
+.perspective-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; gap:.7rem; align-items:center; padding:.64rem 1.2rem; }
+.perspective-ci { display:grid; justify-items:start; }
+.perspective-ci a { overflow-wrap:anywhere; color:rgb(var(--text-primary)); font-size:.85rem; font-weight:550; }
+.perspective-ci a:hover, a.proof-node:hover { text-decoration:underline; color:rgb(var(--accent)); }
+.perspective-distance { padding:.15rem .45rem; border-radius:5px; background:rgb(var(--info) / .1); color:rgb(var(--info)); font-size:.72rem; font-variant-numeric:tabular-nums; }
+.perspective-distance[data-direct='true'] { color:rgb(var(--text-secondary)); background:rgb(var(--subtle)); }
+.perspective-path-toggle { display:inline-flex; align-items:center; gap:.25rem; padding:.38rem .4rem; border-radius:5px; color:rgb(var(--accent)); font-size:.78rem; }
+.perspective-proof { padding:.7rem 1.1rem .9rem; margin:0 1.2rem .8rem; border-inline-start:3px solid rgb(var(--accent)); border-radius:4px; background:rgb(var(--subtle)); }
+.perspective-proof h4, .proof-node { display:inline-flex; align-items:center; gap:.38rem; color:rgb(var(--text-primary)); font-size:.8rem; font-weight:550; }
+.perspective-proof ol { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .65rem; padding:0; margin-top:.55rem; list-style:none; }
+.perspective-proof li { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
+.proof-node { background:rgb(var(--surface)); border:1px solid rgb(var(--border)); border-radius:5px; padding:.25rem .5rem; overflow-wrap:anywhere; }
+.proof-edge { color:rgb(var(--text-secondary)); font-size:.73rem; }
+.proof-resource { margin-top:.65rem; font-size:.72rem; color:rgb(var(--text-secondary)); overflow-wrap:anywhere; }
+.proof-resource code { margin-inline-start:.3rem; color:rgb(var(--text-primary)); }
+@container topology (max-width:760px) {
+  .perspective-controls { grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); }
+  .perspective-summary { align-items:flex-start; }
+  .perspective-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .perspective-filters > :first-child { grid-column:1/-1; }
+}
+@container topology (max-width:460px) {
+  .perspective-controls, .perspective-map-heading, .perspective-summary, .perspective-results > header, .perspective-filters, .perspective-row { padding-inline:.75rem; }
+  .perspective-summary { display:grid; }
+  .perspective-summary dl div:first-child { border:0; padding:0; }
+  .perspective-row { gap:.35rem; }
+  .perspective-row .topology-glyph { width:24px; height:27px; border-radius:5px; }
+  .perspective-proof { margin-inline:.75rem; }
+  .perspective-proof ol { display:grid; }
+}

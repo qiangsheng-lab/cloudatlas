@@ -541,7 +541,7 @@ pub async fn cis_export_csv(
     Path(org_id): Path<Uuid>,
     Query(q): Query<CiExportQuery>,
 ) -> AppResult<Response> {
-    ensure_org_member(&state.db, org_id, claims.user_id()?).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     if let Some(fmt) = q.format.as_deref() {
         if fmt != "csv" {
@@ -607,7 +607,7 @@ pub async fn cis_export_csv(
         query = query.bind(format!("%{v}%"));
     }
     // Final bind: the LIMIT placeholder built into the SQL above.
-    let rows = query.bind(limit).fetch_all(&state.db).await?;
+    let rows = query.bind(limit).fetch_all(&mut *tx).await?;
 
     let mut w = csv::Writer::from_writer(vec![]);
     w.write_record([

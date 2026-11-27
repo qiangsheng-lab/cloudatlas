@@ -6,8 +6,34 @@
 //!
 //! Run locally: `DATABASE_URL=postgres://cloudatlas:cloudatlas@localhost:5432/cloudatlas_test cargo test --test api_integration_tests`
 
+#[path = "support/workspace_directory.rs"]
+mod workspace_directory;
+#[path = "support/service_ownership.rs"]
+mod service_ownership;
+#[path = "support/network_evidence.rs"]
+mod network_evidence;
+#[path = "support/typed_attributes.rs"]
+mod typed_attributes;
+#[path = "support/dependency_perspective.rs"]
+mod dependency_perspective;
+#[path = "support/business_enums.rs"]
+mod business_enums;
+#[path = "support/business_views.rs"]
+mod business_views;
+#[path = "support/standalone_sets.rs"]
+mod standalone_sets;
+#[path = "support/host_pool.rs"]
+mod host_pool;
+#[path = "support/governance.rs"]
+mod governance;
 #[path = "support/object_storage.rs"]
 mod object_storage;
+#[path = "support/relation_cardinality.rs"]
+mod relation_cardinality;
+#[path = "support/catalog_blueprints.rs"]
+mod catalog_blueprints;
+#[path = "support/template_revisions.rs"]
+mod template_revisions;
 #[path = "support/workspace_environment.rs"]
 mod workspace_environment;
 
@@ -122,6 +148,180 @@ async fn send(
     let value: Value = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
     (status, value)
+}
+
+#[tokio::test]
+async fn instance_relations_identify_the_model_definition_from_either_endpoint() {
+    let Some((app, db)) = setup().await else {
+        return;
+    };
+    let (_, token) = workspace_environment::identity(&app).await;
+    let org = workspace_environment::organization(&app, &token).await;
+    let (definition, source, target): (uuid::Uuid, uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+        "WITH model AS (
+            SELECT d.id, d.src_ci_type_id, d.dst_ci_type_id FROM ci_object_associations d
+            JOIN ci_association_kinds k ON k.id = d.association_kind_id
+            JOIN ci_types s ON s.id = d.src_ci_type_id
+            JOIN ci_types t ON t.id = d.dst_ci_type_id
+            WHERE d.organization_id IS NULL AND k.name = 'connects_to'
+                AND s.name = 'cloud_instance' AND t.name = 'cloud_lb'
+         ), src AS (
+            INSERT INTO cis(organization_id, ci_type_id, name, display_name, cloud_region)
+            SELECT $1, src_ci_type_id, 'source', 'Source instance', 'region-a' FROM model RETURNING id
+         ), dst AS (
+            INSERT INTO cis(organization_id, ci_type_id, name)
+            SELECT $1, dst_ci_type_id, 'target' FROM model RETURNING id
+         )
+         INSERT INTO ci_instance_associations(organization_id, object_association_id, src_ci_id, dst_ci_id, source)
+         SELECT $1, model.id, src.id, dst.id, 'discovery' FROM model, src, dst
+         RETURNING object_association_id, src_ci_id, dst_ci_id",
+    )
+    .bind(org)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    for ci in [source, target] {
+        let rows = workspace_environment::request(
+            &app,
+            Method::GET,
+            &format!("/api/v1/orgs/{org}/cis/{ci}/associations"),
+            &token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(rows[0]["object_association_id"], json!(definition));
+        assert_eq!(rows[0]["src_ci_id"], json!(source));
+        assert_eq!(rows[0]["dst_ci_id"], json!(target));
+        assert_eq!(rows[0]["src_ci_name"], "source");
+        assert_eq!(rows[0]["dst_ci_name"], "target");
+        assert_eq!(rows[0]["association_kind_key"], "connects_to");
+        assert!(rows[0]["association_kind_id"].is_string());
+        assert_eq!(rows[0]["association_kind_name"], "Connects To");
+        assert_eq!(rows[0]["association_kind_builtin"], true);
+        assert_eq!(rows[0]["is_directional"], false);
+        assert_eq!(rows[0]["source"], "discovery");
+        let src = &rows[0]["src_ci"];
+        assert_eq!(src["id"], json!(source));
+        assert_eq!(src["name"], "source");
+        assert_eq!(src["display_name"], "Source instance");
+        assert!(src["ci_type_id"].is_string());
+        assert_eq!(src["ci_type_key"], "cloud_instance");
+        assert_eq!(src["ci_type_name"], "Cloud Instance");
+        assert_eq!(src["lifecycle_state"], "active");
+        assert_eq!(src["cloud_region"], "region-a");
+        let dst = &rows[0]["dst_ci"];
+        assert_eq!(dst["id"], json!(target));
+        assert_eq!(dst["name"], "target");
+        assert_eq!(dst["ci_type_key"], "cloud_lb");
+        assert!(dst["display_name"].is_null());
+        assert!(dst["cloud_region"].is_null());
+    }
+
+    sqlx::query("UPDATE cis SET parent_ci_id = $1 WHERE id = $2")
+        .bind(source)
+        .bind(target)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH s AS (
+        INSERT INTO services(organization_id, name) VALUES ($1, 'svc-a'), ($1, 'svc-b') RETURNING id
+    ) INSERT INTO service_cis(service_id, ci_id, role) SELECT id, $2, 'primary' FROM s",
+    )
+    .bind(org)
+    .bind(target)
+    .execute(&db)
+    .await
+    .unwrap();
+    let overview = format!("/api/v1/orgs/{org}/cmdb/relationship-overview");
+    let other_org = workspace_environment::organization(&app, &token).await;
+    sqlx::query("WITH foreign_ci AS (
+        INSERT INTO cis(organization_id, ci_type_id, name)
+        SELECT $1, ci_type_id, 'foreign endpoint' FROM cis WHERE id = $2 RETURNING id
+    ), foreign_association AS (
+        INSERT INTO ci_instance_associations(organization_id, object_association_id, src_ci_id, dst_ci_id)
+        SELECT $3, $4, $5, id FROM foreign_ci
+    ) INSERT INTO service_cis(service_id, ci_id, role)
+      SELECT s.id, c.id, 'foreign' FROM services s, foreign_ci c WHERE s.organization_id = $3 AND s.name = 'svc-a'")
+        .bind(other_org).bind(target).bind(org).bind(definition).bind(source).execute(&db).await.unwrap();
+    let report =
+        workspace_environment::request(&app, Method::GET, &overview, &token, None, StatusCode::OK)
+            .await;
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(report["services"], 2);
+    let ci_count: i64 = report["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["ci_count"].as_i64().unwrap())
+        .sum();
+    assert_eq!(ci_count, 2);
+    assert_eq!(groups.len(), 3);
+    assert!(groups.iter().any(|g| g["channel"] == "association"
+        && g["relation"] == json!(definition)
+        && g["count"] == 1));
+    assert!(groups
+        .iter()
+        .any(|g| g["channel"] == "parent" && g["count"] == 1));
+    let service = groups.iter().find(|g| g["channel"] == "service").unwrap();
+    assert_eq!(service["count"], 2);
+    let pairs = format!("{overview}/instances?channel=service&relation=primary&source=services&target={}&per_page=1", service["target"].as_str().unwrap());
+    let (status, second) = send(
+        &app,
+        Method::GET,
+        &format!("{pairs}&page=2"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second["data"][0]["source_name"], "svc-b");
+    assert_eq!(second["data"][0]["target_id"], json!(target));
+    assert_eq!(second["meta"]["total"], 2);
+    let (_, beyond) = send(
+        &app,
+        Method::GET,
+        &format!("{pairs}&page=3"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(beyond["data"], json!([]));
+    assert_eq!(beyond["meta"]["total"], 2);
+    let (_, outsider) = workspace_environment::identity(&app).await;
+    let associations = format!("/api/v1/orgs/{org}/cis/{source}/associations");
+    let (status, past_end) = send(
+        &app,
+        Method::GET,
+        &format!("{associations}?page=2&per_page=1"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(past_end["meta"]["total"], 1);
+    assert_eq!(past_end["data"], json!([]));
+    for url in [&overview, &pairs, &associations] {
+        assert_eq!(
+            send(&app, Method::GET, url, Some(&outsider), None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    sqlx::query("UPDATE cis SET deleted_at = now() WHERE id = $1")
+        .bind(target)
+        .execute(&db)
+        .await
+        .unwrap();
+    let report =
+        workspace_environment::request(&app, Method::GET, &overview, &token, None, StatusCode::OK)
+            .await;
+    assert_eq!(report["groups"], json!([]));
+    let (status, after_delete) = send(&app, Method::GET, &associations, Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after_delete["data"], json!([]));
+    assert_eq!(after_delete["meta"]["total"], 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

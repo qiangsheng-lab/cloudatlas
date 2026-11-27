@@ -1,7 +1,10 @@
 import { SelectField } from '../components/shared/SelectField'
-import { useState } from 'react'
+import { PageTabs } from '../components/shared/PageTabs'
+import RelationExplorer from '../features/ci-topology/RelationExplorer'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { Link, useSearchParams } from 'react-router-dom'
 import api from '../lib/api'
 import { useOrgStore } from '../store/orgStore'
 
@@ -88,6 +91,15 @@ function TreeNode({
         </button>
       </div>
 
+      {selectedId === node.id && <div className="ml-8 flex flex-wrap gap-3 text-xs">
+        <Link className="text-link" to={{ pathname: '/ci-topology', search: new URLSearchParams({ ci: node.id }).toString() }}>
+          {t('ciTopology.openGraph')}
+        </Link>
+        <Link className="text-link" to={{ pathname: '/model-topology', search: new URLSearchParams({ ci: node.id, view: '3d' }).toString() }}>
+          {t('modelTopology.title')}
+        </Link>
+      </div>}
+
       {showParentPicker && (
         <div className="flex items-center gap-2 py-1 pl-8">
           <SelectField
@@ -137,11 +149,9 @@ function TreeNode({
   )
 }
 
-export default function CITopology() {
+function HierarchyTree({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const { currentOrg } = useOrgStore()
-  const orgId = currentOrg?.id
 
   const [typeFilter, setTypeFilter] = useState('')
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
@@ -149,32 +159,30 @@ export default function CITopology() {
 
   const { data: ciTypes = [] } = useQuery<CIType[]>({
     queryKey: ['ci-types', orgId],
-    enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: CIType[] }>(`/orgs/${orgId}/ci-types`)
+    queryFn: async ({ signal }) => {
+      const { data: res } = await api.get<{ data: CIType[] }>(`/orgs/${orgId}/ci-types`, { signal })
       return res.data ?? []
     },
   })
 
-  const { data: forest, isLoading } = useQuery<{ roots: ForestNode[]; total_nodes: number }>({
+  const forestQuery = useQuery<{ roots: ForestNode[]; total_nodes: number }>({
     queryKey: ['ci-forest', orgId, typeFilter],
-    enabled: !!orgId,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: { roots: ForestNode[]; total_nodes: number } }>(
         `/orgs/${orgId}/ci-forest`,
-        { params: typeFilter ? { ci_type_id: typeFilter } : {} },
+        { params: typeFilter ? { ci_type_id: typeFilter } : {}, signal },
       )
       return res.data ?? { roots: [], total_nodes: 0 }
     },
   })
+  const forest = forestQuery.data
 
   // Candidate parents: same-type CIs (type-scoped when a filter is set).
   const { data: candidates = [] } = useQuery<CI[]>({
     queryKey: ['ci-topology-candidates', orgId, typeFilter],
-    enabled: !!orgId,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: CI[] }>(`/orgs/${orgId}/cis`, {
-        params: { per_page: 200, ...(typeFilter ? { ci_type_id: typeFilter } : {}) },
+        params: { per_page: 200, ...(typeFilter ? { ci_type_id: typeFilter } : {}) }, signal,
       })
       return res.data ?? []
     },
@@ -186,7 +194,7 @@ export default function CITopology() {
         ? { parent_ci_id: parentId }
         : { remove_parent: true }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['ci-forest', orgId, typeFilter] })
+      queryClient.invalidateQueries({ queryKey: ['ci-forest', orgId] })
       setActionError('')
     },
     onError: (err: any) => setActionError(err?.response?.data?.error?.message ?? t('ciTopology.setParentFailed')),
@@ -194,18 +202,14 @@ export default function CITopology() {
 
   return (
     <div className="space-y-6">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('ciTopology.title')}</h1>
-          <p className="text-sm text-secondary mt-0.5">{t('ciTopology.subtitle')}</p>
-        </div>
+      <div className="flex justify-end">
         <SelectField
           value={typeFilter}
           onValueChange={setTypeFilter}
           data-testid="ci-topology-type-select"
           aria-label={t('ciTopology.allTypes')}
           items={[
-            { value: "", label: t('ciTopology.allTypes') },
+            { value: '', label: t('ciTopology.allTypes') },
             ...ciTypes.map((ct) => ({ value: ct.id, label: ct.display_name })),
           ]}
         />
@@ -215,8 +219,13 @@ export default function CITopology() {
         <div className="p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm">{actionError}</div>
       )}
 
-      {isLoading ? (
+      {forestQuery.isPending ? (
         <div className="text-muted text-sm">{t('common.loading')}</div>
+      ) : forestQuery.isError ? (
+        <div role="alert" className="space-x-2 text-sm text-danger">
+          <span>{t('ciTopology.treeFailed')}</span>
+          <button className="text-link" onClick={() => forestQuery.refetch()}>{t('modelTopology.retry')}</button>
+        </div>
       ) : !forest || forest.roots.length === 0 ? (
         <div className="bg-surface border border-edge rounded-xl px-5 py-8 text-center text-muted text-sm">
           {t('ciTopology.empty')}
@@ -241,4 +250,45 @@ export default function CITopology() {
       )}
     </div>
   )
+}
+
+export default function CITopology() {
+  const { t } = useTranslation()
+  const orgId = useOrgStore(state => state.currentOrg?.id)
+  const [params, setParams] = useSearchParams()
+  const [scope, setScope] = useState(orgId)
+  const staleRoot = !!(orgId && scope && scope !== orgId && params.has('ci'))
+  const view = params.get('view') === 'tree' ? 'tree' : 'graph'
+
+  useEffect(() => {
+    if (!orgId || orgId === scope) return
+    if (staleRoot) {
+      const next = new URLSearchParams(params)
+      next.delete('ci')
+      setParams(next, { replace: true })
+    } else {
+      setScope(orgId)
+    }
+  }, [orgId, scope, staleRoot, params, setParams])
+
+  return <div className="space-y-5">
+    <header className="page-header">
+      <div>
+        <h1 className="page-title">{t('ciTopology.title')}</h1>
+        <p className="page-description">{t(view === 'tree' ? 'ciTopology.subtitle' : 'ciTopology.graphSubtitle')}</p>
+      </div>
+      <Link to="/model-topology" className="text-link">{t('topology.title')}</Link>
+    </header>
+    <PageTabs value={view}
+      tabs={[{ value: 'graph', label: t('ciTopology.graph') }, { value: 'tree', label: t('ciTopology.tree') }]}
+      onValueChange={nextView => {
+        const next = new URLSearchParams(params)
+        if (nextView === 'tree') next.set('view', 'tree')
+        else next.delete('view')
+        setParams(next)
+      }} />
+    {!orgId ? <p className="text-secondary">{t('ciTopology.pickWorkspace')}</p>
+      : view === 'tree' ? <HierarchyTree key={orgId} orgId={orgId} />
+      : !staleRoot && <RelationExplorer key={orgId} orgId={orgId} />}
+  </div>
 }

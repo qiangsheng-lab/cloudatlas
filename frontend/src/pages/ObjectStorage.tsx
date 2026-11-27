@@ -75,7 +75,7 @@ function StorageWorkspace({ org }: { org: Organization }) {
           <p>{t('storage.subtitle')}</p>
         </div>
         <span>
-          {t('storage.environment')} · <strong>{org.workspace?.environment || org.name}</strong>
+          <strong>{org.workspace?.name || org.name}</strong>
         </span>
       </header>
       <form

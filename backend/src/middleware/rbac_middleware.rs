@@ -50,6 +50,24 @@ pub fn required_permission(method: &Method, segments: &[&str]) -> Option<Permiss
         return Some(AdminOrg);
     }
 
+    if *method == Method::POST && matches!(rest, ["services", _, "ownership", "decisions"]) {
+        return None; // Check the business, deployment and action together inside the transaction.
+    }
+    if matches!(rest, ["catalog","services",_,"maintenance-grants"]) {
+        return Some(AdminOrg);
+    }
+    if matches!(rest, ["ci-types", _, "columns"]) {
+        return None;
+    } // Per-viewer preferences
+    if matches!(rest, ["ci-groups", _, "execute"]) {
+        return None;
+    } // Read-only predicate evaluation
+    if rest.starts_with(&["cmdb", "views"]) {
+        return None;
+    } // Owner checked by handler; personal views are available to all readers.
+    if rest.starts_with(&["cmdb", "reader-scopes"]) {
+        return Some(AdminOrg);
+    }
     match resource {
         // ── Organization administration ─────────────────────────────────────
         "members" | "invites" if mutating => Some(AdminOrg), // invite / revoke / remove / role
@@ -107,6 +125,45 @@ pub fn required_permission(method: &Method, segments: &[&str]) -> Option<Permiss
     }
 }
 
+// Explicit business-reader assignments expose only queries which evaluate the viewer's
+// visibility in PostgreSQL. New organization routes default to full-environment access.
+fn available_to_scoped_reader(method: &Method, path: &[&str]) -> bool {
+    if *method == Method::PUT && matches!(path, ["ci-types", _, "columns"]) {
+        return true;
+    }
+    if *method == Method::POST || *method == Method::DELETE {
+        return matches!(path, ["cmdb", "views"] | ["cmdb", "views", _])
+            || (*method == Method::POST && matches!(path, ["ci-groups", _, "execute"] | ["services",_,"ownership","decisions"]));
+    }
+    if *method != Method::GET && *method != Method::HEAD {
+        return false;
+    }
+    match path {
+        ["search"]
+        | ["services", _, "ownership"] | ["services", _, "ownership","members" | "history"] | ["cmdb","ownership","reviews"]
+        | ["ci-groups"]
+        | ["catalog"]
+        | ["ci-types"]
+        | ["ci-forest"]
+        | ["cis"]
+        | ["cmdb","business-sets",_,"members"]
+        | ["cmdb","network","forwarding"]
+        | ["cmdb","network","edges",_,"evidence"]
+        | ["cis", _, "network-evidence"]
+        | ["services", _, "ingress" | "process-instances"]
+        | ["catalog","hierarchy" | "enum-fields"]
+        | ["cis", "search" | "export"]
+        | ["ci-types", _, "attributes" | "field-groups" | "columns"]
+        | ["catalog", "activity" | "costs"]
+        | ["cmdb", "visibility" | "views" | "business-sets" | "model-topology" | "relationship-overview"]
+        | ["cmdb", "relationship-overview", "instances" | "subjects" | "dependencies"] => true,
+        ["cis", id] | ["cis", id, "impact" | "business-impact" | "associations"] => {
+            Uuid::parse_str(id).is_ok()
+        }
+        _ => false,
+    }
+}
+
 /// Extract the org id from `/api/v1/orgs/{org_id}/...` or
 /// `/api/v1/organizations/{org_id}/...`.
 fn org_id_from_segments(segments: &[&str]) -> Option<Uuid> {
@@ -132,6 +189,20 @@ pub async fn rbac_middleware(
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
     if let Some(org_id) = org_id_from_segments(&segments) {
+        let after_org = segments
+            .iter()
+            .position(|s| matches!(*s, "orgs" | "organizations"))
+            .unwrap_or(segments.len())
+            + 2;
+        let rest = segments.get(after_org..).unwrap_or_default();
+        if !available_to_scoped_reader(req.method(), rest) {
+            crate::modules::cmdb::scoped_read::ensure_whole_environment(
+                &state.db,
+                claims.user_id()?,
+                org_id,
+            )
+            .await?;
+        }
         if let Some(permission) = required_permission(req.method(), &segments) {
             crate::middleware::rbac::require_permission(
                 &state.db,

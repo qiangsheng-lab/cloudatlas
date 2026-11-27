@@ -1,0 +1,73 @@
+[data-family='container'] { --family: var(--chart-4); }
+[data-family='storage'] { --family: var(--chart-3); }
+[data-family='compute'] { --family: var(--chart-1); }
+[data-family='database'] { --family: var(--chart-5); }
+[data-family='service'] { --family: var(--chart-2); }
+[data-family='other'] { --family: var(--text-secondary); }
+.cmdb-graph { position:relative; margin:0; min-width:0; }
+.cmdb-graph-stage {
+  isolation: isolate; position: relative; overflow: hidden; height: 19rem;
+  background-color: color-mix(in srgb, rgb(var(--accent-soft)) 22%, rgb(var(--canvas)));
+  background-image: radial-gradient(ellipse at 90% 6%, rgb(var(--chart-3) / .08), transparent 54%),
+    radial-gradient(ellipse at 6% 100%, rgb(var(--chart-4) / .06), transparent 48%),
+    radial-gradient(rgb(var(--text-muted) / .19) .75px, transparent .9px);
+  background-size: auto, auto, 20px 20px;
+}
+.cmdb-graph[data-global='true'] .cmdb-graph-stage { height: clamp(25rem, 48vh, 36rem); }
+.cmdb-graph-orbit, .cmdb-graph-drawing { position:absolute; inset:0; width:100%; height:100%; }
+.cmdb-graph-orbit { cursor:grab; }
+.cmdb-graph-orbit:active { cursor:grabbing; }
+.cmdb-graph-orbit:focus-visible { outline:2px solid rgb(var(--accent)); outline-offset:-3px; }
+.cmdb-graph-drawing { pointer-events:none; }
+.cmdb-graph-drawing [data-ink='normal'] { --ink: color-mix(in srgb, rgb(var(--chart-1)) 33%, rgb(var(--text-muted))); }
+.cmdb-graph-drawing [data-ink='service'] { --ink: color-mix(in srgb, rgb(var(--chart-2)) 65%, rgb(var(--text-muted))); }
+.cmdb-graph-drawing [data-ink='parent'] { --ink: rgb(var(--chart-3)); }
+.cmdb-graph-drawing [data-ink='active'] { --ink: rgb(var(--accent)); }
+.cmdb-graph-drawing marker path { fill:var(--ink); }
+.cmdb-graph-edge > path { stroke:var(--ink); fill:none; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
+.cmdb-graph-edge[data-ink='service'] > path:first-child { stroke-dasharray:4 4; }
+.cmdb-graph-edge[data-ink='active'] > path:first-child { stroke-width:2.4; }
+.cmdb-graph-edge[data-muted='true'] > path:first-child { stroke-opacity:.38; }
+.cmdb-graph-edge .cmdb-edge-hit { pointer-events:stroke; stroke:transparent; stroke-width:14; cursor:pointer; }
+.cmdb-graph-flow { display:none; }
+@media (prefers-reduced-motion: no-preference) {
+  .cmdb-graph-edge .cmdb-graph-flow { display:block; stroke:rgb(var(--brand)); stroke-width:3; stroke-dasharray:.08 1; animation:cmdb-trace 800ms ease-out both; }
+}
+@keyframes cmdb-trace { from { stroke-dashoffset:.08; opacity:0; } 20%, 70% { opacity:1; } to { stroke-dashoffset:-1; opacity:0; } }
+.cmdb-graph-node {
+  position:absolute; display:flex; align-items:center; gap:.55rem; padding:8px 9px; border-radius:10px;
+  border:1px solid color-mix(in srgb, rgb(var(--family)) 32%, rgb(var(--border)));
+  background:linear-gradient(110deg,color-mix(in srgb,rgb(var(--family)) 6%,rgb(var(--surface))),rgb(var(--surface)) 68%); color:rgb(var(--text-primary)); text-align:start;
+  box-shadow:0 2px 5px rgb(var(--text-primary) / .065), inset 0 1px 0 rgb(var(--surface));
+}
+.cmdb-graph-node:is(:hover, :focus-visible, [aria-pressed='true']) {
+  border-color:rgb(var(--family)); box-shadow:0 0 0 2px rgb(var(--family) / .15), 0 3px 8px rgb(var(--family) / .14); z-index:2;
+}
+.cmdb-graph-node[data-muted='true']:not(:hover, :focus-visible) { opacity:.66; }
+.topology-glyph {
+  display:inline-grid; place-items:center; flex:none; width:32px; height:32px; border-radius:9px;
+  color:rgb(var(--family)); background:color-mix(in srgb, rgb(var(--family)) 12%, rgb(var(--surface)));
+  border:1px solid rgb(var(--family) / .17);
+}
+.cmdb-node-text { display:grid; min-width:0; gap:2px; }
+.cmdb-node-text strong, .cmdb-node-text small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.3; }
+.cmdb-node-text strong { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere; font-size:13px; line-height:1.15; font-weight:650; }
+.cmdb-node-text small { color:rgb(var(--text-muted)); font-size:11px; font-variant-numeric:tabular-nums; }
+.cmdb-graph-edge-label {
+  position:absolute; display:inline-flex; align-items:center; gap:5px; padding:2px 5px; border-radius:5px; white-space:nowrap;
+  background:rgb(var(--surface)); border:1px solid rgb(var(--border)); color:rgb(var(--text-secondary)); font-size:11px;
+  font-weight:550; line-height:1.3; font-variant-numeric:tabular-nums;
+}
+.cmdb-graph-edge-label > span { max-width:105px; overflow:hidden; text-overflow:ellipsis; }
+.cmdb-graph-edge-label > b { color:rgb(var(--accent)); font-size:10px; font-weight:650; border-left:1px solid rgb(var(--border)); padding-left:5px; }
+.cmdb-graph-edge-label:is(:hover, :focus-visible, [aria-pressed='true']) { color:rgb(var(--accent)); border-color:rgb(var(--accent) / .5); z-index:3; }
+.cmdb-graph-tools { display:flex; align-items:center; justify-content:space-between; gap:.45rem; flex-wrap:wrap; padding:6px 12px; color:rgb(var(--text-muted)); background:rgb(var(--surface)); border-top:1px solid rgb(var(--border)); font-size:.75rem; }
+.cmdb-graph-tools > span, .cmdb-camera { display:inline-flex; align-items:center; gap:.45rem; }
+.cmdb-camera { gap:0; }
+.cmdb-camera span { min-width:2.5rem; text-align:center; font-variant-numeric:tabular-nums; }
+.cmdb-graph[data-global='true'] .cmdb-graph-tools { position:absolute; inset:auto 0 0; padding:.55rem .7rem; background:transparent; border:0; pointer-events:none; }
+.cmdb-graph[data-global='true'] .cmdb-camera { pointer-events:auto; border:1px solid rgb(var(--border)); background:rgb(var(--surface)); box-shadow:0 1px 4px rgb(var(--text-primary) / .08); border-radius:7px; }
+.cmdb-graph[data-global='true'] .cmdb-graph-tools > span { background:rgb(var(--canvas) / .9); border-radius:4px; padding:2px 5px; }
+.cmdb-graph-inspection { display:flex; align-items:baseline; flex-wrap:wrap; gap:.35rem .65rem; padding:.65rem .85rem; background:rgb(var(--accent-soft)); color:rgb(var(--text-secondary)); font-size:.8rem; }
+.cmdb-graph-inspection strong { color:rgb(var(--text-primary)); }
+@media (max-width: 700px) { .cmdb-graph[data-global='true'] .cmdb-graph-stage { height:clamp(25rem, 62svh, 34rem); } }

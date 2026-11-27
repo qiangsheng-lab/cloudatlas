@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Search, ArrowUpRight } from 'lucide-react'
+import { useWorkspaceRevision } from '../features/workspace/directory'
 import { useOrgStore } from '../store/orgStore'
 import { useDialogFocus } from '../lib/hooks/useDialogFocus'
 import { productRoutes } from '../app/routeCatalog'
@@ -20,14 +21,17 @@ export default function GlobalSearch({ open, onOpenChange: setOpen }: {
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const orgId = useOrgStore((state) => state.currentOrg?.id)
+  const currentOrg = useOrgStore(state => state.currentOrg)
+  const workspaceId=useOrgStore(s=>s.directories.find(w=>w.id===s.workspaceId)?.id || currentOrg?.workspace?.id)
+  useWorkspaceRevision(open ? workspaceId : undefined)
+  const orgId = currentOrg?.id
   useOrgCurrency()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const composing = useRef(false)
   const dialogRef = useDialogFocus<HTMLDivElement>(open, () => setOpen(false))
-  const { results, loading, failed, retry } = useWorkspaceSearch(orgId, query, open)
+  const { results, loading, failed, retry } = useWorkspaceSearch(orgId, query, open, workspaceId)
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -44,7 +48,7 @@ export default function GlobalSearch({ open, onOpenChange: setOpen }: {
   useEffect(() => {
     if (open) { composing.current = false; setQuery(''); setActive(0); inputRef.current?.focus() }
   }, [open])
-  useEffect(() => { setActive(0) }, [query, orgId])
+  useEffect(() => { setActive(0) }, [query, orgId, workspaceId])
 
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   const pages = productRoutes.filter((route) => route.navigation !== false && terms.every((term) =>
@@ -55,11 +59,11 @@ export default function GlobalSearch({ open, onOpenChange: setOpen }: {
     { label: t(terms.length ? 'design.searchPages' : 'design.searchQuickLinks'), items: pages.map((route) => ({
       key: `page:${route.path}`, label: t(route.labelKey), sub: t(route.section), path: route.path,
     })) },
-    { label: t('search.groupCis'), items: results.cis.map((r) => ({ key: `ci:${r.id}`, label: r.display_name || r.name, sub: r.name, path: '/cmdb' })) },
-    { label: t('nav.resources'), items: results.resources.map((r) => ({ key: `resource:${r.id}`, label: r.name ?? r.id, sub: `${r.resource_type ?? ''} · ${fmtMoney(r.cost)}`, path: '/resources' })) },
-    { label: t('nav.recommendations'), items: results.recommendations.map((r) => ({ key: `rec:${r.id}`, label: recommendationTitle(r), sub: `${storageRecommendationType(r.rec_type)} · ${fmtMoney(r.savings)}`, path: '/recommendations' })) },
-    { label: t('nav.services'), items: results.services.map((r) => ({ key: `service:${r.id}`, label: r.display_name || r.name, sub: r.name, path: '/services' })) },
-    { label: t('nav.pools'), items: results.pools.map((r) => ({ key: `pool:${r.id}`, label: r.name, sub: '', path: '/pools' })) },
+    { label: t('search.groupCis'), items: results.cis.map((r) => ({ key: `ci:${r.id}`, label: r.display_name || r.name, sub: r.name, path: workspaceId ? `/cmdb?ci_id=${encodeURIComponent(r.id)}` : `/cmdb?ci=${encodeURIComponent(r.id)}&org=${encodeURIComponent(currentOrg!.id)}` })) },
+    { label: t('nav.resources'), items: results.resources.map((r) => ({ key: `resource:${r.id}`, label: r.name ?? r.id, sub: `${r.resource_type ?? ''} · ${fmtMoney(r.cost)}`, path: '/resources' + (workspaceId&&orgId?'?org='+orgId:'') })) },
+    { label: t('nav.recommendations'), items: results.recommendations.map((r) => ({ key: `rec:${r.id}`, label: recommendationTitle(r), sub: `${storageRecommendationType(r.rec_type)} · ${fmtMoney(r.savings)}`, path: '/recommendations' + (workspaceId&&orgId?'?org='+orgId:'') })) },
+    { label: t('nav.services'), items: results.services.map((r) => ({ key: `service:${r.id}`, label: r.display_name || r.name, sub: r.name === (r.display_name || r.name) ? '' : r.name, path: workspaceId ? `/services?view=business&serviceId=${encodeURIComponent(r.id)}` : '/services' })) },
+    { label: t('nav.pools'), items: results.pools.map((r) => ({ key: `pool:${r.id}`, label: r.name, sub: '', path: '/pools' + (workspaceId&&orgId?'?org='+orgId:'') })) },
   ].filter((group) => group.items.length > 0)
   const items = groups.flatMap((group) => group.items)
   const selected = Math.min(active, Math.max(items.length - 1, 0))

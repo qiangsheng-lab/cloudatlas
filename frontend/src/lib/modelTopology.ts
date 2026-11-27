@@ -25,9 +25,17 @@ export interface ModelGraph {
   edges: ModelEdge[]
 }
 
-export function typeLabel(node: ModelType, t: TFunction) {
+type ModelLabel = Pick<ModelType, 'name' | 'display_name' | 'is_builtin'>
+
+export function groupLabel(group: ModelLabel, t: TFunction) {
+  return group.is_builtin
+    ? t(`modelTopology.groups.${group.name}`, { defaultValue: group.display_name || group.name })
+    : group.display_name || group.name
+}
+
+export function typeLabel(node: ModelLabel, t: TFunction) {
   return node.is_builtin
-    ? t(`modelTopology.types.${node.name}`, { defaultValue: node.display_name || node.name })
+    ? t([`modelTopology.types.${node.name}`, `resType.${node.name}`], { defaultValue: node.display_name || node.name })
     : node.display_name || node.name
 }
 

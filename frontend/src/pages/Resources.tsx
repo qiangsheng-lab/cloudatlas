@@ -5,6 +5,7 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
+import { CLOUD_RESOURCE_TYPES } from '../lib/resourceTypes'
 import { cloudServiceLabel, recommendationTitle, storageRecommendationType } from '../lib/objectStorage'
 import { chartColors, chartAxis, chartGrid } from '../lib/chartTheme'
 import { useMoneyFormatter } from '../lib/format'
@@ -54,7 +55,7 @@ interface RawExpense {
   service_name: string
 }
 
-const RESOURCE_TYPES = ['instance', 'volume', 'snapshot', 'bucket', 'rds_instance', 'load_balancer', 'ip_address', 'k8s_pod', 'k8s_cluster']
+const RESOURCE_TYPES = [...CLOUD_RESOURCE_TYPES, 'k8s_pod', 'k8s_cluster']
 
 const typeBadges: Record<string, BadgeVariant> = {
   instance: 'info',
@@ -203,7 +204,7 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
           {/* Metadata */}
           <div className="grid grid-cols-2 gap-2 text-sm">
             {[
-              [t('common.type'), r.resource_type],
+              [t('common.type'), t(`resType.${r.resource_type}`, { defaultValue: r.resource_type })],
               [t('providers.field'), providerLabel(r.provider, t)],
               [t('resources.metaService'), cloudServiceLabel(r.service_name)],
               [t('cmdb.region'), r.cloud_region],

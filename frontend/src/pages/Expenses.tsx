@@ -2,6 +2,7 @@ import { PageTabs } from '../components/shared/PageTabs'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
+import { CLOUD_RESOURCE_TYPES } from '../lib/resourceTypes'
 import { cloudServiceLabel } from '../lib/objectStorage'
 import { NativeDialog } from '../components/shared/NativeDialog'
 import { chartColors, chartPalette, chartAxis, chartGrid, chartTooltipStyle } from '../lib/chartTheme'
@@ -39,10 +40,6 @@ const DATE_RANGES = [
   { label: '30d', days: 30 },
   { label: '90d', days: 90 },
   { label: 'MTD', days: null },
-]
-
-const RESOURCE_TYPES = [
-  'instance', 'volume', 'snapshot', 'bucket', 'rds_instance', 'load_balancer', 'ip_address',
 ]
 
 const ANALYSIS_TABS = [
@@ -517,18 +514,25 @@ export default function Expenses() {
         </div>
       )}
 
-      {/* Date range tabs */}
-      <div className="segmented-control mb-4">
-        {DATE_RANGES.map((r, i) => (
-          <button aria-pressed={activeRange === i}
-            key={r.label}
-            onClick={() => setActiveRange(i)}
-            className="segment"
-          >
-            {r.label}
-          </button>
-        ))}
-        <span className="ml-auto text-xs text-muted">{startDate} → {endDate}</span>
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="segmented-control" role="group" aria-label={t('expenses.dateRange')}>
+          {DATE_RANGES.map((r, i) => (
+            <button
+              key={r.label}
+              type="button"
+              aria-pressed={activeRange === i}
+              onClick={() => setActiveRange(i)}
+              className="segment min-w-11"
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+        <p className="whitespace-nowrap text-sm tabular-nums text-secondary">
+          <time dateTime={startDate}>{startDate}</time>
+          {' → '}
+          <time dateTime={endDate}>{endDate}</time>
+        </p>
       </div>
 
       <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
@@ -561,7 +565,7 @@ export default function Expenses() {
           onValueChange={setTypeFilter}
           items={[
             { value: "", label: t('expenses.allResourceTypes') },
-            ...RESOURCE_TYPES.map((rt) => ({ value: rt, label: t(`resType.${rt}`, { defaultValue: rt }) })),
+            ...CLOUD_RESOURCE_TYPES.map((rt) => ({ value: rt, label: t(`resType.${rt}`, { defaultValue: rt }) })),
           ]}
         />
         <SelectField

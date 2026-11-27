@@ -1,6 +1,6 @@
 import { chooseOption } from '../test/chooseOption'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useOrgStore } from '../store/orgStore'
@@ -15,8 +15,11 @@ vi.mock('../lib/api', () => ({
       if (url.includes('/cloud-accounts')) {
         return Promise.resolve({
           data: {
+            can_create: true,
             data: [
               { id: 'acct-1', name: 'AWS Prod', provider: 'aws', is_active: true, currency: 'USD', resource_count: 5, last_sync_at: null, has_credentials: true },
+              { id: 'acct-pre', name: 'Alibaba pre', provider: 'alibaba', is_active: true, currency: 'CNY', resource_count: 5, last_sync_at: null, has_credentials: true,
+                config: { region_id: 'cn-hangzhou', regions: ['cn-hangzhou', 'cn-hongkong'], external_id: 'pre', custom: { retained: true } } },
               { id: 'acct-2', name: 'Demo', provider: 'other', is_active: true, currency: 'USD', resource_count: 0, last_sync_at: null, has_credentials: false },
             ],
           },
@@ -63,14 +66,36 @@ describe('Cloud Accounts credentials', () => {
     expect(api.post).not.toHaveBeenCalled()
   })
 
-  it('opens a blank Alibaba account form in the selected environment', async () => {
+  it('opens a workspace Alibaba connection form independent of environment', async () => {
     renderPage({ ...org, workspace: { id: 'shared', name: 'Business', environment: 'prod' } })
     await screen.findByText('AWS Prod')
     await userEvent.click(screen.getByRole('button', { name: /add account/i }))
-    expect(screen.getByText(/tagged env=prod/i)).toBeInTheDocument()
+    expect(screen.queryByText(/tagged env=prod/i)).not.toBeInTheDocument()
     expect(screen.getByLabelText(/accesskey id/i)).toHaveValue('')
     expect(screen.getByLabelText(/accesskey secret/i)).toHaveValue('')
+    expect(screen.getByRole('checkbox', { name: /discover mse/i })).not.toBeChecked()
     expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('enables Alibaba extended discovery without replacing other config or credentials', async () => {
+    renderPage()
+    const row = (await screen.findByText('Alibaba pre')).closest('tr')!
+    await userEvent.click(within(row).getByRole('button', { name: /edit/i }))
+    const extended = screen.getByRole('checkbox', { name: /discover mse/i })
+    expect(extended).not.toBeChecked()
+    await userEvent.click(extended)
+    vi.mocked(api.put).mockRejectedValueOnce(new Error('Unavailable'))
+    await userEvent.click(screen.getByRole('button', { name: /save/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not save/i)
+    expect(extended).toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: /save/i }))
+    expect(api.put).toHaveBeenCalledWith('/orgs/org-001/cloud-accounts/acct-pre', {
+      name: 'Alibaba pre', currency: 'CNY',
+      config: {
+        region_id: 'cn-hangzhou', regions: ['cn-hangzhou', 'cn-hongkong'], external_id: 'pre',
+        custom: { retained: true }, extended_inventory: true,
+      },
+    })
   })
 
   it('sends typed credentials for aws on submit', async () => {

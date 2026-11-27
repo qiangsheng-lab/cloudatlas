@@ -3,7 +3,7 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Input, InputArea } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api from '../lib/api'
@@ -52,6 +52,8 @@ export default function Settings() {
   const [inviteSuccess, setInviteSuccess] = useState(false)
 
   const orgId = currentOrg?.id
+  const activeTarget=useRef(orgId)
+  useEffect(()=>{activeTarget.current=orgId;return ()=>{activeTarget.current=undefined}},[orgId])
 
   const { data: members, isLoading } = useQuery<Member[]>({
     queryKey: ['org-members', orgId],
@@ -90,14 +92,15 @@ export default function Settings() {
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['org-details', orgId] })
       const state = useOrgStore.getState()
-      if (!state.currentOrg || state.currentOrg.id !== orgId) return
+      const target=state.organizations.find(o=>o.id===orgId) ?? (state.currentOrg?.id===orgId ? state.currentOrg : undefined)
+      if (!target || activeTarget.current!==orgId) return
       const saved = res.data.data
       const currency = (saved.settings as { currency?: string } | undefined)?.currency ?? orgForm.currency
       const updated = {
-        ...state.currentOrg,
+        ...target,
         name: saved.name,
-        slug: saved.slug ?? state.currentOrg.slug,
-        settings: { ...state.currentOrg.settings, currency },
+        slug: saved.slug ?? target.slug,
+        settings: { ...target.settings, currency },
       }
       setOrgCurrency(currency)
       if (state.organizations.some(org => org.id === updated.id)) {
@@ -344,6 +347,8 @@ function FxRatesSection() {
   const { t } = useTranslation()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
+  const activeTarget=useRef(orgId)
+  useEffect(()=>{activeTarget.current=orgId;return ()=>{activeTarget.current=undefined}},[orgId])
   const [rates, setRates] = useState<FxRateDraft[]>([])
   const orgCurrency = useOrgCurrency()
   const [message, setMessage] = useState('')
@@ -449,6 +454,8 @@ function ApiKeysSection() {
   const { t } = useTranslation()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
+  const activeTarget=useRef(orgId)
+  useEffect(()=>{activeTarget.current=orgId;return ()=>{activeTarget.current=undefined}},[orgId])
   const [name, setName] = useState('')
   const [keys, setKeys] = useState<ApiKeyRow[]>([])
   const [revealed, setRevealed] = useState<{ key: string; name: string } | null>(null)

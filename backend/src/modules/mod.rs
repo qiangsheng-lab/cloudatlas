@@ -23,3 +23,4 @@ pub mod scheduler;
 pub mod shared_env;
 pub mod tagging;
 pub mod webhook;
+pub mod workspace;
