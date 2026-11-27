@@ -22,6 +22,7 @@ pub async fn visibility(
     let mut tx = transaction(&s, w, u, false).await?;
     let data:Value=sqlx::query_scalar("SELECT jsonb_build_object('access_admin',workspace_access_admin($1,$2),'revision',md5(jsonb_build_array(
        workspace_access_admin($1,$2),(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.account_id) FROM workspace_accounts($1,$2) a),
+       (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM workspace_expense_accounts($1,$2) f),
        (SELECT jsonb_agg(to_jsonb(p) ORDER BY service_id) FROM workspace_catalog_access($1,$2) p),
        (SELECT jsonb_agg(to_jsonb(d) ORDER BY deployment_id) FROM workspace_deployment_access($1,$2) d),
        (SELECT jsonb_agg(product_id ORDER BY product_id) FROM workspace_product_readers WHERE workspace_id=$1 AND user_id=$2)
@@ -44,6 +45,7 @@ pub async fn directory(
       'grants',coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY kind,resource_id,user_id) FROM (
         SELECT 'account' AS kind,account_id AS resource_id,user_id FROM workspace_account_readers WHERE workspace_id=$1
         UNION SELECT 'account',account_id,user_id FROM workspace_imported_account_readers WHERE workspace_id=$1
+        UNION SELECT 'expense',account_id,user_id FROM workspace_expense_readers WHERE workspace_id=$1
         UNION SELECT 'product',product_id,user_id FROM workspace_product_readers WHERE workspace_id=$1) g),'[]'),
       'history',coalesce((SELECT jsonb_agg(to_jsonb(h) ORDER BY created_at DESC,id DESC) FROM (
         SELECT l.id,l.action,l.kind,l.resource_id,l.subject_id,l.created_at,coalesce(u.display_name,l.source) actor FROM workspace_access_audit l
@@ -61,7 +63,7 @@ async fn change(
     let actor = c.user_id()?;
     let mut tx = transaction(&s, w, actor, true).await?;
     administrator(&mut tx, w, actor).await?;
-    let changed: bool = sqlx::query_scalar("SELECT workspace_set_reader($1,$2,$3,$4,$5,$6)")
+    let changed: bool = sqlx::query_scalar("SELECT CASE WHEN $3='expense' THEN workspace_set_expense_reader($1,$2,$4,$5,$6) ELSE workspace_set_reader($1,$2,$3,$4,$5,$6) END")
         .bind(w)
         .bind(actor)
         .bind(&kind)

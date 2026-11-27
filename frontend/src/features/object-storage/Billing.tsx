@@ -30,13 +30,17 @@ export function Pager({ meta, change }: { meta: PageMeta; change: (n: number) =>
   )
 }
 export function Bills({
-  org,
+  scopeId,
+  workspace,
+  currency,
   period,
   bucket,
   account,
   allocation,
 }: {
-  org: string
+  scopeId: string
+  workspace?: boolean
+  currency?: string
   period: Period
   bucket?: string
   account?: string
@@ -45,12 +49,13 @@ export function Bills({
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
   const result = useQuery({
-    queryKey: ['storage-bills', org, period, bucket, account, allocation, page],
+    queryKey: [workspace ? 'ws-storage-bills' : 'storage-bills', scopeId, currency, period, bucket, account, allocation, page],
     queryFn: async ({ signal }) =>
       (
-        await api.get<Envelope<Bill[]>>(`/orgs/${org}/object-storage/bills`, {
+        await api.get<Envelope<Bill[]>>(`/${workspace ? 'workspaces' : 'orgs'}/${scopeId}/object-storage/bills`, {
           params: {
             ...period,
+            currency: workspace ? currency : undefined,
             bucket_id: bucket,
             account_id: account || undefined,
             allocation,

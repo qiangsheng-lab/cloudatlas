@@ -6,10 +6,10 @@ import { CLOUD_RESOURCE_TYPES } from '../lib/resourceTypes'
 import { cloudServiceLabel } from '../lib/objectStorage'
 import { NativeDialog } from '../components/shared/NativeDialog'
 import { chartColors, chartPalette, chartAxis, chartGrid, chartTooltipStyle } from '../lib/chartTheme'
-import { useState, useMemo, useCallback } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useState, useMemo } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import api, { paginatedGet } from '../lib/api'
-import { fmtMoney, fmtMoneyShort, useOrgCurrency } from '../lib/format'
+import { fmtMoney as formatMoney, fmtMoneyShort as formatMoneyShort, useOrgCurrency } from '../lib/format'
 import { billingDateRange } from '../lib/billingDates'
 import { usePagination } from '../lib/hooks/usePagination'
 import PaginationBar from '../components/PaginationBar'
@@ -33,7 +33,9 @@ import {
 } from 'recharts'
 import { useOrgStore } from '../store/orgStore'
 import { useTranslation } from 'react-i18next'
-import type { Expense, CloudAccount } from '../types'
+import type { Expense } from '../types'
+import { reportingCurrency, useFinancialAccounts, useFinancialContext, type FinancialAccount } from '../features/workspace/financialAccounts'
+import { ReportQueryState } from '../components/shared/ReportQueryState'
 
 const DATE_RANGES = [
   { label: '7d', days: 7 },
@@ -52,6 +54,7 @@ const PIE_COLORS = chartPalette
 interface AggItem { name: string; total_cost: number }
 interface TrendPoint { date: string; cost: number }
 interface TopResource {
+  cloud_account_id?: string
   cloud_resource_id: string
   resource_name?: string
   resource_type: string
@@ -59,6 +62,7 @@ interface TopResource {
   pool_name?: string
 }
 interface AnomalyEntry {
+  cloud_account_id?: string
   date: string
   cloud_resource_id: string
   resource_name?: string
@@ -140,20 +144,22 @@ const ANALYSIS_TAB_KEYS: Record<string, string> = {
 // ─── Resource Drill-Down Panel ─────────────────────────────────────────────────
 
 function ResourceHistoryPanel({
-  orgId,
+  base, scopeId, accountId, currency, typeFilter, regionFilter,
   resourceId,
   startDate,
   endDate,
   onClose,
 }: {
-  orgId: string
+  base: string; scopeId: string; accountId?: string; currency: string; typeFilter: string; regionFilter: string
   resourceId: string
   startDate: string
   endDate: string
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const { data, isLoading } = useQuery<{
+  const fmtMoney = (value: number) => formatMoney(value, currency)
+  const fmtMoneyShort = (value: number) => formatMoneyShort(value, currency)
+  const { data, isLoading, isError } = useQuery<{
     resource?: {
       resource_name?: string
       resource_type?: string
@@ -165,11 +171,11 @@ function ResourceHistoryPanel({
     daily: ResourceHistoryPoint[]
     summary: { current_cost: number; prev_cost: number; delta_pct: number; period_days: number }
   }>({
-    queryKey: ['resource-history', orgId, resourceId, startDate, endDate],
+    queryKey: ['ws-expense-history', scopeId, base, accountId, currency, typeFilter, regionFilter, resourceId, startDate, endDate],
     queryFn: async () => {
       const { data: res } = await api.get(
-        `/orgs/${orgId}/expenses/resources/${encodeURIComponent(resourceId)}/history`,
-        { params: { start_date: startDate, end_date: endDate } },
+        `${base}/resources/${encodeURIComponent(resourceId)}/history`,
+        { params: { start_date: startDate, end_date: endDate, cloud_account_id: accountId, currency, cloud_region: regionFilter || undefined, resource_type: typeFilter || undefined } },
       )
       return res
     },
@@ -189,7 +195,7 @@ function ResourceHistoryPanel({
           <Button variant="ghost" shape="square" onClick={onClose} aria-label={t('common.close')}>×</Button>
         </div>
 
-        {isLoading ? (
+        {isError ? <p role="alert">{t('expenses.loadFailed')}</p> : isLoading ? (
           <div className="flex-1 flex items-center justify-center text-muted text-sm">{t('common.loading')}</div>
         ) : !data ? (
           <div className="flex-1 flex items-center justify-center text-muted text-sm">{t('expenses.noData')}</div>
@@ -269,70 +275,81 @@ function ResourceHistoryPanel({
 // ─── Main Component ────────────────────────────────────────────────────────────
 
 export default function Expenses() {
-  useOrgCurrency()
-  const { currentOrg } = useOrgStore()
-  const orgId = currentOrg?.id
+  const orgId = useOrgStore(s => s.currentOrg?.id)
+  const workspace = useFinancialContext()
+  const directory = useFinancialAccounts(workspace?.id, orgId)
   const { t } = useTranslation()
+  if (!workspace && !orgId) return <p className="empty-state">{t('dashboard.selectWorkspace')}</p>
+  return <ReportQueryState query={directory}>
+    {workspace && !directory.data?.length ? <p className="empty-state">{t('ws.noExpenses')}</p> :
+      <ExpenseExplorer key={workspace?.id ?? orgId} workspace={workspace?.id} orgId={orgId} cloudAccounts={directory.data ?? []} />}
+  </ReportQueryState>
+}
 
+function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: string; orgId?: string; cloudAccounts: FinancialAccount[] }) {
+  const preferred = useOrgCurrency()
+  const { t } = useTranslation()
+  const scopeId = (workspace ?? orgId)!
+  const base = workspace ? `/workspaces/${workspace}/expenses` : `/orgs/${orgId}/expenses`
+  const [chosenCurrency, chooseCurrency] = useState('')
   const [activeRange, setActiveRange] = useState(1)
   const [accountFilter, setAccountFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
   const [regionFilter, setRegionFilter] = useState('')
   const [activeTab, setActiveTab] = useState('Overview')
   const [granularity, setGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
-  const [selectedResource, setSelectedResource] = useState<string | null>(null)
+  const [selectedResource, setSelectedResource] = useState<{ id: string; account?: string } | null>(null)
   const [expandedTagKey, setExpandedTagKey] = useState<string | null>(null)
 
   const { startDate, endDate } = billingDateRange(DATE_RANGES[activeRange].days)
   const { prevStartDate, prevEndDate } = previousPeriod(startDate, endDate)
 
-  const { data: cloudAccounts = [] } = useQuery<CloudAccount[]>({
-    queryKey: ['cloud-accounts', orgId],
-    enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: CloudAccount[] }>(`/orgs/${orgId}/cloud-accounts`)
-      return res.data ?? []
-    },
-  })
-
+  const { currency, currencies } = reportingCurrency(workspace ? cloudAccounts : [], accountFilter, chosenCurrency, preferred)
+  const fmtMoney = (value: number, unit = currency) => formatMoney(value, unit)
+  const fmtMoneyShort = (value: number) => formatMoneyShort(value, currency)
+  const filterParams = useMemo(() => ({
+    ...(workspace ? { currency } : {}),
+    ...(accountFilter ? { cloud_account_id: accountFilter } : {}),
+    ...(typeFilter ? { resource_type: typeFilter } : {}),
+    ...(regionFilter ? { cloud_region: regionFilter } : {}),
+  }), [workspace, currency, accountFilter, typeFilter, regionFilter])
+  const key = (part: string, ...args: unknown[]) => [workspace ? 'ws-expenses-' + part : 'expenses-' + part, scopeId, filterParams, ...args]
+  function selectAccount(id: string) { setAccountFilter(id); setRegionFilter(''); setSelectedResource(null) }
   // Line items — server-paginated; every filter is part of the query key so a
   // filter change resets to page 1 (see usePagination).
   const { query: expensesQuery, rows, page, perPage, totalPages, setPage, setPerPage } =
     usePagination<Expense>(
-      ['expenses', orgId, startDate, endDate, accountFilter, typeFilter, regionFilter],
+      key('lines', startDate, endDate),
       (p, pp) =>
-        paginatedGet<Expense>(`/orgs/${orgId}/expenses`, {
+        paginatedGet<Expense>(base, {
           page: p,
           per_page: pp,
           start_date: startDate,
           end_date: endDate,
-          ...(accountFilter ? { cloud_account_id: accountFilter } : {}),
-          ...(typeFilter ? { resource_type: typeFilter } : {}),
-          ...(regionFilter ? { cloud_region: regionFilter } : {}),
+          ...filterParams,
         }),
-      { defaultPerPage: 50, enabled: !!orgId },
+      { defaultPerPage: 50, enabled: !!scopeId },
     )
   const { isLoading, isError } = expensesQuery
 
-  // Period totals for the KPI — unfiltered, matching the previous-period
-  // summary so the comparison stays apples-to-apples when the table is filtered.
-  const { data: currentSummary } = useQuery<{ total_cost: number }>({
-    queryKey: ['expenses-summary-current', orgId, startDate, endDate],
-    enabled: !!orgId,
+  // Apply the same account and reporting currency to both comparison periods.
+  const { data: currentSummary, isError: currentSummaryFailed } = useQuery<{ total_cost: number }>({
+    queryKey: key('summary-current', startDate, endDate),
+    enabled: !!scopeId,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: { total_cost: number } }>(
-        `/orgs/${orgId}/expenses/summary?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/summary?start_date=${startDate}&end_date=${endDate}`, { params: filterParams },
       )
       return res.data ?? { total_cost: 0 }
     },
   })
 
-  const { data: serviceRows = [], isLoading: byServiceLoading } = useQuery<AggItem[]>({
-    queryKey: ['expenses-by-service', orgId, startDate, endDate],
-    enabled: !!orgId && activeTab === 'By Service',
+  const { data: serviceRows = [], isLoading: byServiceLoading, isError: serviceRowsFailed } = useQuery<AggItem[]>({
+    queryKey: key('by-service', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'By Service',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
-        `/orgs/${orgId}/expenses/by-service?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/by-service?start_date=${startDate}&end_date=${endDate}`, { params: filterParams },
       )
       return (res.data ?? []).map((row) => normalizeAgg(row as unknown as Record<string, unknown>))
     },
@@ -342,45 +359,45 @@ export default function Expenses() {
 
   // Region breakdown drives both the By Region tab and the region filter
   // options (the line-items list no longer loads every row to derive them).
-  const { data: byRegion = [], isLoading: byRegionLoading } = useQuery<AggItem[]>({
-    queryKey: ['expenses-by-region', orgId, startDate, endDate],
-    enabled: !!orgId,
+  const { data: byRegion = [], isLoading: byRegionLoading, isError: byRegionFailed } = useQuery<AggItem[]>({
+    queryKey: key('by-region', startDate, endDate),
+    enabled: !!scopeId,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
-        `/orgs/${orgId}/expenses/by-region?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/by-region?start_date=${startDate}&end_date=${endDate}`, { params: { ...filterParams, cloud_region: undefined } },
       )
       return (res.data ?? []).map((row) => normalizeAgg(row as unknown as Record<string, unknown>))
     },
   })
 
-  const { data: byCloud = [], isLoading: byCloudLoading } = useQuery<AggItem[]>({
-    queryKey: ['expenses-by-cloud', orgId, startDate, endDate],
-    enabled: !!orgId && activeTab === 'By Cloud',
+  const { data: byCloud = [], isLoading: byCloudLoading, isError: byCloudFailed } = useQuery<AggItem[]>({
+    queryKey: key('by-cloud', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'By Cloud',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
-        `/orgs/${orgId}/expenses/by-cloud?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/by-cloud?start_date=${startDate}&end_date=${endDate}`, { params: filterParams },
       )
       return (res.data ?? []).map((row) => normalizeAgg(row as unknown as Record<string, unknown>))
     },
   })
 
-  const { data: byPool = [], isLoading: byPoolLoading } = useQuery<AggItem[]>({
-    queryKey: ['expenses-by-pool', orgId, startDate, endDate],
-    enabled: !!orgId && activeTab === 'By Pool',
+  const { data: byPool = [], isLoading: byPoolLoading, isError: byPoolFailed } = useQuery<AggItem[]>({
+    queryKey: key('by-pool', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'By Pool',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
-        `/orgs/${orgId}/expenses/by-pool?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/by-pool?start_date=${startDate}&end_date=${endDate}`, { params: filterParams },
       )
       return (res.data ?? []).map((row) => normalizeAgg(row as unknown as Record<string, unknown>))
     },
   })
 
-  const { data: previousSummary } = useQuery<{ total_cost: number }>({
-    queryKey: ['expenses-summary-previous', orgId, prevStartDate, prevEndDate],
-    enabled: !!orgId,
+  const { data: previousSummary, isError: previousSummaryFailed } = useQuery<{ total_cost: number }>({
+    queryKey: key('summary-previous', prevStartDate, prevEndDate),
+    enabled: !!scopeId,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: { total_cost: number } }>(
-        `/orgs/${orgId}/expenses/summary?start_date=${prevStartDate}&end_date=${prevEndDate}`,
+        `${base}/summary?start_date=${prevStartDate}&end_date=${prevEndDate}`, { params: filterParams },
       )
       return res.data ?? { total_cost: 0 }
     },
@@ -388,75 +405,81 @@ export default function Expenses() {
 
   // Daily trend (server aggregate) — feeds the Overview chart and the Trend
   // tab; the paged line-items list must never back a chart.
-  const { data: trendData = [], isLoading: trendLoading } = useQuery<TrendPoint[]>({
-    queryKey: ['expenses-trend', orgId, startDate, endDate],
-    enabled: !!orgId,
+  const { data: trendData = [], isLoading: trendLoading, isError: trendDataFailed } = useQuery<TrendPoint[]>({
+    queryKey: key('trend', startDate, endDate),
+    enabled: !!scopeId,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: TrendPoint[] }>(
-        `/orgs/${orgId}/expenses/trend?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/trend?start_date=${startDate}&end_date=${endDate}`, { params: filterParams },
       )
       return res.data ?? []
     },
   })
 
   // ── Top Resources ──────────────────────────────────────────────────────────
-  const { data: topResources = [], isLoading: topResourcesLoading } = useQuery<TopResource[]>({
-    queryKey: ['expenses-top-resources', orgId, startDate, endDate],
-    enabled: !!orgId && activeTab === 'Top Resources',
+  const { data: topResources = [], isLoading: topResourcesLoading, isError: topResourcesFailed } = useQuery<TopResource[]>({
+    queryKey: key('top-resources', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'Top Resources',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: TopResource[] }>(
-        `/orgs/${orgId}/expenses/top-resources?start_date=${startDate}&end_date=${endDate}`,
+        `${base}/top-resources?start_date=${startDate}&end_date=${endDate}`, { params: filterParams },
       )
       return res.data ?? []
     },
   })
 
   // ── Forecast ──────────────────────────────────────────────────────────────
-  const { data: forecastData, isLoading: forecastLoading } = useQuery<{
+  const { data: forecastData, isLoading: forecastLoading, isError: forecastDataFailed } = useQuery<{
     history: TrendPoint[]
     forecast: Array<{ date: string; predicted_cost: number; lower: number; upper: number }>
     summary: { projected_monthly: number; trend_direction: string; change_percent: number }
   }>({
-    queryKey: ['expenses-forecast', orgId],
-    enabled: !!orgId && activeTab === 'Forecast',
+    queryKey: key('forecast', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'Forecast',
     queryFn: async () => {
-      const { data: res } = await api.get(`/orgs/${orgId}/expenses/forecast?days=30`)
+      const { data: res } = await api.get(`${base}/forecast?days=30`, { params: { ...filterParams, start_date: startDate, end_date: endDate } })
       return res
     },
   })
 
   // ── Anomalies ─────────────────────────────────────────────────────────────
-  const { data: anomaliesData, isLoading: anomaliesLoading } = useQuery<{ anomalies: AnomalyEntry[] }>({
-    queryKey: ['expenses-anomalies', orgId],
-    enabled: !!orgId && activeTab === 'Anomalies',
+  const { data: anomaliesData, isLoading: anomaliesLoading, isError: anomaliesDataFailed } = useQuery<{ anomalies: AnomalyEntry[] }>({
+    queryKey: key('anomalies', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'Anomalies',
     queryFn: async () => {
-      const { data: res } = await api.get(`/orgs/${orgId}/expenses/anomalies?days=14`)
+      const { data: res } = await api.get(`${base}/anomalies?days=14`, { params: { ...filterParams, start_date: startDate, end_date: endDate } })
       return res
     },
   })
 
   // ── RI Coverage ───────────────────────────────────────────────────────────
-  const { data: riData, isLoading: riLoading } = useQuery<{ data: RiCoverage }>({
-    queryKey: ['ri-coverage', orgId],
-    enabled: !!orgId && activeTab === 'RI Coverage',
+  const { data: riData, isLoading: riLoading, isError: riDataFailed } = useQuery<{ data: RiCoverage }>({
+    queryKey: key('coverage', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'RI Coverage',
     queryFn: async () => {
-      const { data: res } = await api.get(`/orgs/${orgId}/ri-coverage`)
+      const { data: res } = await api.get(workspace ? `${base}/ri-coverage` : `/orgs/${orgId}/ri-coverage`, { params: { ...filterParams, start_date: startDate, end_date: endDate } })
       return res
     },
   })
 
   // ── By Tag ────────────────────────────────────────────────────────────────
-  const { data: tagBreakdown = [], isLoading: tagLoading } = useQuery<TagKey[]>({
-    queryKey: ['expenses-by-tag-breakdown', orgId, startDate, endDate],
-    enabled: !!orgId && activeTab === 'By Tag',
+  const { data: tagBreakdown = [], isLoading: tagLoading, isError: tagBreakdownFailed } = useQuery<TagKey[]>({
+    queryKey: key('by-tag-breakdown', startDate, endDate),
+    enabled: !!scopeId && activeTab === 'By Tag',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: TagKey[] }>(
-        `/orgs/${orgId}/expenses/by-tag-breakdown?start_date=${startDate}&end_date=${endDate}&limit=30`,
+        `${base}/by-tag-breakdown?start_date=${startDate}&end_date=${endDate}&limit=30`, { params: filterParams },
       )
       return res.data ?? []
     },
   })
 
+  const tabErrors: Record<string, boolean> = {
+    Overview: isError || trendDataFailed, 'By Service': serviceRowsFailed, 'By Region': byRegionFailed,
+    'By Cloud': byCloudFailed, 'By Pool': byPoolFailed, Trend: trendDataFailed, 'Top Resources': topResourcesFailed,
+    Forecast: forecastDataFailed, Anomalies: anomaliesDataFailed, 'RI Coverage': riDataFailed, 'By Tag': tagBreakdownFailed,
+  }
+  const reportFailed = currentSummaryFailed || previousSummaryFailed || tabErrors[activeTab]
   const chartData = aggregateByGranularity(trendData, granularity)
   const regions = useMemo(() => byRegion.map((r) => r.name).filter(Boolean), [byRegion])
   const totalCost = currentSummary?.total_cost ?? 0
@@ -465,16 +488,15 @@ export default function Expenses() {
   const deltaPct = previousTotal > 0 ? (delta / previousTotal) * 100 : 0
   const hasFilters = accountFilter || typeFilter || regionFilter
 
-  const handleExport = useCallback(async () => {
-    if (!orgId) return
-    const params = new URLSearchParams({ start_date: startDate, end_date: endDate })
-    const response = await api.get(`/orgs/${orgId}/expenses/export`, { responseType: 'blob', params })
+  const exportCsv = useMutation({ mutationFn: async () => {
+    const params = { ...filterParams, start_date: startDate, end_date: endDate }
+    const response = await api.get(`${base}/export`, { responseType: 'blob', params })
     const blob = response.data as Blob
     const url = window.URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url; a.download = 'expenses.csv'; a.click()
     window.URL.revokeObjectURL(url)
-  }, [orgId, startDate, endDate])
+  } })
 
   const clearFilters = () => { setAccountFilter(''); setTypeFilter(''); setRegionFilter('') }
 
@@ -488,10 +510,11 @@ export default function Expenses() {
 
   return (
     <div>
-      {selectedResource && orgId && (
+      {selectedResource && (
         <ResourceHistoryPanel
-          orgId={orgId}
-          resourceId={selectedResource}
+          base={base} scopeId={scopeId} accountId={selectedResource.account} currency={currency}
+          typeFilter={typeFilter} regionFilter={regionFilter}
+          resourceId={selectedResource.id}
           startDate={startDate}
           endDate={endDate}
           onClose={() => setSelectedResource(null)}
@@ -502,14 +525,15 @@ export default function Expenses() {
       <div className="page-header">
         <h1 className="page-title">{t('expenses.title')}</h1>
         <Button
-          onClick={handleExport}
+          onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending}
         >
           {t('expenses.exportCsv')}
         </Button>
       </div>
 
-      {isError && (
-        <div className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
+      {exportCsv.isError && <p role="alert" className="text-warning">{t('ws.expenseExportFailed')}</p>}
+      {reportFailed && (
+        <div role="alert" className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
           {t('expenses.loadFailed')}
         </div>
       )}
@@ -535,7 +559,7 @@ export default function Expenses() {
         </p>
       </div>
 
-      <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
+      {!reportFailed && currentSummary && previousSummary && <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
         <div>
           <p className="text-xs text-muted">{t('expenses.periodComparison')}</p>
           <p className="text-sm text-secondary">{t('expenses.previousPeriod')} <span className="text-primary font-semibold">{fmtMoney(previousTotal)}</span></p>
@@ -546,14 +570,16 @@ export default function Expenses() {
           </p>
           <p className="text-xs text-muted">{t('expenses.vsPreviousPeriod', { pct: Math.abs(deltaPct).toFixed(1) })}</p>
         </div>
-      </div>
+      </div>}
 
       {/* Filter bar */}
       <div className="filter-bar">
+        {workspace && !accountFilter && currencies.length > 1 && <SelectField label={t('ws.reportingCurrency')} value={currency}
+          onValueChange={chooseCurrency} items={currencies.map(c => ({ value: c, label: c }))} />}
         <SelectField
           aria-label={t('expenses.allCloudAccounts')}
           value={accountFilter}
-          onValueChange={setAccountFilter}
+          onValueChange={selectAccount}
           items={[
             { value: "", label: t('expenses.allCloudAccounts') },
             ...cloudAccounts.map((a) => ({ value: a.id, label: a.name })),
@@ -581,7 +607,7 @@ export default function Expenses() {
           <Button variant="ghost" onClick={clearFilters}>{t('expenses.clearFilters')}</Button>
         )}
         <div className="ml-auto text-sm text-secondary">
-          {t('expenses.total')} <span className="text-primary font-semibold">{fmtMoney(totalCost)}</span>
+          {t('expenses.total')} <span className="text-primary font-semibold">{currentSummary && !currentSummaryFailed ? fmtMoney(totalCost) : '—'}</span>
         </div>
       </div>
 
@@ -594,7 +620,7 @@ export default function Expenses() {
       />
 
       {/* ── Overview ─────────────────────────────────────────────────────── */}
-      {activeTab === 'Overview' && (
+      {!reportFailed && activeTab === 'Overview' && (
         <>
           <div className="bg-surface border border-edge rounded-xl p-5 mb-6">
             <div className="flex items-center justify-between mb-4">
@@ -637,6 +663,7 @@ export default function Expenses() {
               <Table.Header variant="compact">
                 <Table.Row className="border-b border-edge text-secondary text-left">
                   <Table.Head className="px-4 py-3 font-medium">{t('expenses.colDate')}</Table.Head>
+                  {workspace && !accountFilter && <Table.Head className="px-4 py-3 font-medium">{t('storage.account')}</Table.Head>}
                   <Table.Head className="px-4 py-3 font-medium">{t('expenses.colResource')}</Table.Head>
                   <Table.Head className="px-4 py-3 font-medium">{t('resources.metaService')}</Table.Head>
                   <Table.Head className="px-4 py-3 font-medium">{t('cmdb.region')}</Table.Head>
@@ -645,15 +672,16 @@ export default function Expenses() {
               </Table.Header>
               <Table.Body>
                 {isLoading ? (
-                  <Table.Row><Table.Cell colSpan={5} className="px-4 py-8 text-center text-muted">{t('common.loading')}</Table.Cell></Table.Row>
+                  <Table.Row><Table.Cell colSpan={workspace && !accountFilter ? 6 : 5} className="px-4 py-8 text-center text-muted">{t('common.loading')}</Table.Cell></Table.Row>
                 ) : rows.length === 0 ? (
-                  <Table.Row><Table.Cell colSpan={5} className="px-4 py-8 text-center text-muted">{t('expenses.noExpenses')}</Table.Cell></Table.Row>
+                  <Table.Row><Table.Cell colSpan={workspace && !accountFilter ? 6 : 5} className="px-4 py-8 text-center text-muted">{t('expenses.noExpenses')}</Table.Cell></Table.Row>
                 ) : (
                   rows.map((e) => (
                     <Table.Row key={e.id} className="border-b border-edge hover:bg-subtle/50 transition-colors cursor-pointer"
-                      onClick={() => setSelectedResource(e.cloud_resource_id)}>
+                      onClick={() => setSelectedResource({ id: e.cloud_resource_id, account: e.cloud_account_id })}>
                       <Table.Cell className="px-4 py-3 text-secondary">{e.date}</Table.Cell>
-                      <Table.Cell className="px-4 py-3 text-primary hover:text-accent">{e.resource_name ?? e.cloud_resource_id}</Table.Cell>
+                      {workspace && !accountFilter && <Table.Cell className="px-4 py-3 text-secondary">{e.account_name}</Table.Cell>}
+                      <Table.Cell className="px-4 py-3 text-primary hover:text-accent"><button type="button" className="text-left">{e.resource_name ?? e.cloud_resource_id}</button></Table.Cell>
                       <Table.Cell className="px-4 py-3 text-secondary">{cloudServiceLabel(e.service_name)}</Table.Cell>
                       <Table.Cell className="px-4 py-3 text-secondary">{e.cloud_region}</Table.Cell>
                       <Table.Cell className="px-4 py-3 text-right font-mono text-success">{fmtMoney(e.cost, e.currency)}</Table.Cell>
@@ -675,7 +703,7 @@ export default function Expenses() {
       )}
 
       {/* ── By Service ───────────────────────────────────────────────────── */}
-      {activeTab === 'By Service' && (
+      {!reportFailed && activeTab === 'By Service' && (
         <div className="bg-surface border border-edge rounded-xl p-5">
           <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByService')}</h3>
           {byServiceLoading ? (
@@ -717,7 +745,7 @@ export default function Expenses() {
       )}
 
       {/* ── By Region ────────────────────────────────────────────────────── */}
-      {activeTab === 'By Region' && (
+      {!reportFailed && activeTab === 'By Region' && (
         <div className="bg-surface border border-edge rounded-xl p-5">
           <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByRegion')}</h3>
           {byRegionLoading ? (
@@ -726,7 +754,7 @@ export default function Expenses() {
             <div className="h-[300px] flex items-center justify-center text-muted text-sm">{t('expenses.noData')}</div>
           ) : (
             <ResponsiveContainer width="100%" height={Math.max(300, byRegion.length * 45)}>
-              <BarChart data={byRegion} layout="vertical">
+              <BarChart data={regionFilter ? byRegion.filter(r => r.name === regionFilter) : byRegion} layout="vertical">
                 <CartesianGrid {...chartGrid} horizontal={false} />
                 <XAxis {...chartAxis} type="number" tick={axisTickStyle} tickFormatter={(v: unknown) => fmtMoney(v as number)} />
                 <YAxis {...chartAxis} type="category" dataKey="name" tick={axisTickStyle} width={130} />
@@ -739,7 +767,7 @@ export default function Expenses() {
       )}
 
       {/* ── By Cloud ─────────────────────────────────────────────────────── */}
-      {activeTab === 'By Cloud' && (
+      {!reportFailed && activeTab === 'By Cloud' && (
         <div className="bg-surface border border-edge rounded-xl p-5">
           <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByCloudAccount')}</h3>
           {byCloudLoading ? (
@@ -761,7 +789,7 @@ export default function Expenses() {
       )}
 
       {/* ── By Pool ──────────────────────────────────────────────────────── */}
-      {activeTab === 'By Pool' && (
+      {!reportFailed && activeTab === 'By Pool' && (
         <div className="bg-surface border border-edge rounded-xl p-5">
           <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByPool')}</h3>
           {byPoolLoading ? (
@@ -783,7 +811,7 @@ export default function Expenses() {
       )}
 
       {/* ── Trend ────────────────────────────────────────────────────────── */}
-      {activeTab === 'Trend' && (
+      {!reportFailed && activeTab === 'Trend' && (
         <div className="bg-surface border border-edge rounded-xl p-5">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-medium text-secondary">Cost Trend</h3>
@@ -823,7 +851,7 @@ export default function Expenses() {
       )}
 
       {/* ── Top Resources ────────────────────────────────────────────────── */}
-      {activeTab === 'Top Resources' && (
+      {!reportFailed && activeTab === 'Top Resources' && (
         <div className="space-y-4">
           <div className="bg-surface border border-edge rounded-xl p-5">
             <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.topSpendingResources')}</h3>
@@ -835,13 +863,13 @@ export default function Expenses() {
             ) : (
               <>
                 <ResponsiveContainer width="100%" height={260}>
-                  <BarChart data={topResources.map((r) => ({ name: r.resource_name ?? r.cloud_resource_id.slice(-12), cost: r.total_cost, resource_id: r.cloud_resource_id }))}>
+                  <BarChart data={topResources.map((r) => ({ name: r.resource_name ?? r.cloud_resource_id.slice(-12), cost: r.total_cost, resource_id: r.cloud_resource_id, account: r.cloud_account_id }))}>
                     <CartesianGrid {...chartGrid}  vertical={false} />
                     <XAxis {...chartAxis} dataKey="name" tick={axisTickStyle} interval={0} angle={-25} textAnchor="end" height={55} />
                     <YAxis {...chartAxis} width={76} tick={axisTickStyle} tickFormatter={(v: unknown) => fmtMoneyShort(v as number)} />
                     <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), t('resources.colTotalCost')]} contentStyle={tooltipStyle} />
                     <Bar isAnimationActive={false} maxBarSize={32} dataKey="cost" fill={chartColors.orange} radius={[4, 4, 0, 0]}
-                      onClick={(d) => setSelectedResource((d as { resource_id: string }).resource_id)}
+                      onClick={(d) => setSelectedResource({ id: d.resource_id, account: d.account })}
                       style={{ cursor: 'pointer' }} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -857,9 +885,9 @@ export default function Expenses() {
                   </Table.Header>
                   <Table.Body>
                     {topResources.map((r) => (
-                      <Table.Row key={r.cloud_resource_id}
+                      <Table.Row key={JSON.stringify([r.cloud_account_id, r.cloud_resource_id])}
                         className="border-b border-edge/50 hover:bg-subtle/40 cursor-pointer transition-colors"
-                        onClick={() => setSelectedResource(r.cloud_resource_id)}>
+                        onClick={() => setSelectedResource({ id: r.cloud_resource_id, account: r.cloud_account_id })}>
                         <Table.Cell className="px-3 py-2.5 text-primary">
                           <div>{r.resource_name ?? '—'}</div>
                           <div className="text-xs text-muted font-mono truncate max-w-[200px]">{r.cloud_resource_id}</div>
@@ -878,7 +906,7 @@ export default function Expenses() {
       )}
 
       {/* ── Forecast ─────────────────────────────────────────────────────── */}
-      {activeTab === 'Forecast' && (
+      {!reportFailed && activeTab === 'Forecast' && (
         <div className="space-y-4">
           {forecastLoading ? (
             <div className="h-[340px] animate-pulse bg-subtle rounded-xl" />
@@ -961,7 +989,7 @@ export default function Expenses() {
       )}
 
       {/* ── Anomalies ────────────────────────────────────────────────────── */}
-      {activeTab === 'Anomalies' && (
+      {!reportFailed && activeTab === 'Anomalies' && (
         <div className="space-y-4">
           <div className="bg-warning/10 border border-warning/25 rounded-xl p-4">
             <p className="text-sm text-warning font-medium">{t('expenses.anomalyDetection')}</p>
@@ -982,7 +1010,7 @@ export default function Expenses() {
                   <BarChart data={anomaliesData.anomalies.slice(0, 10).map((a) => ({
                     name: a.resource_name ?? a.cloud_resource_id.slice(-10),
                     z_score: +a.z_score.toFixed(2),
-                    resource_id: a.cloud_resource_id,
+                    resource_id: a.cloud_resource_id, account: a.cloud_account_id,
                   }))}>
                     <CartesianGrid {...chartGrid}  vertical={false} />
                     <XAxis {...chartAxis} dataKey="name" tick={axisTickStyle} interval={0} angle={-20} textAnchor="end" height={50} />
@@ -990,7 +1018,7 @@ export default function Expenses() {
                     <Tooltip formatter={(v: unknown) => [(v as number).toFixed(2), t('expenses.zScore')]} contentStyle={tooltipStyle} />
                     <ReferenceLine y={2.5} stroke={chartColors.danger} strokeDasharray="4 2" />
                     <Bar isAnimationActive={false} maxBarSize={32} dataKey="z_score" fill={chartColors.danger} radius={[4, 4, 0, 0]}
-                      onClick={(d) => setSelectedResource((d as { resource_id: string }).resource_id)}
+                      onClick={(d) => setSelectedResource({ id: d.resource_id, account: d.account })}
                       style={{ cursor: 'pointer' }} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -1013,7 +1041,7 @@ export default function Expenses() {
                     {anomaliesData.anomalies.map((a, i) => (
                       <Table.Row key={`${a.cloud_resource_id}-${a.date}-${i}`}
                         className="border-b border-edge/50 hover:bg-subtle/40 cursor-pointer transition-colors"
-                        onClick={() => setSelectedResource(a.cloud_resource_id)}>
+                        onClick={() => setSelectedResource({ id: a.cloud_resource_id, account: a.cloud_account_id })}>
                         <Table.Cell className="px-4 py-2.5 text-secondary">{a.date}</Table.Cell>
                         <Table.Cell className="px-4 py-2.5 text-primary">
                           <div>{a.resource_name ?? '—'}</div>
@@ -1041,7 +1069,7 @@ export default function Expenses() {
       )}
 
       {/* ── RI Coverage ──────────────────────────────────────────────────── */}
-      {activeTab === 'RI Coverage' && (
+      {!reportFailed && activeTab === 'RI Coverage' && (
         <div className="space-y-4">
           {riLoading ? (
             <div className="h-[300px] animate-pulse bg-subtle rounded-xl" />
@@ -1131,7 +1159,7 @@ export default function Expenses() {
       )}
 
       {/* ── By Tag ───────────────────────────────────────────────────────── */}
-      {activeTab === 'By Tag' && (
+      {!reportFailed && activeTab === 'By Tag' && (
         <div className="space-y-3">
           <p className="text-xs text-muted">{t('expenses.tagHint')}</p>
           {tagLoading ? (

@@ -12,6 +12,8 @@ use utoipa::OpenApi;
         description = "Unified FinOps + CMDB Platform API — combining cloud cost optimization (FinOps) and configuration management (CMDB) in a single modular monolith."
     ),
     paths(
+        workspace::finance::accounts,workspace::finance::list,workspace::finance::report,workspace::finance::history,workspace::finance::export,workspace::finance::data_flow,
+        workspace::storage::overview,workspace::storage::bills,workspace::storage::detail,
         workspace::collection::import,workspace::collection::history,workspace::collection::list_jobs,workspace::collection::get_job,workspace::collection::cancel_job,
         workspace::inventory::search,workspace::inventory::management_scopes,workspace::inventory::inventory,workspace::inventory::relationships,workspace::inventory::pairs,
         workspace::list,workspace::context,workspace::access::visibility,workspace::access::directory,workspace::access::grant,workspace::access::revoke,workspace::access::add_member,

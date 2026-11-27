@@ -8,6 +8,8 @@
 
 #[path = "support/workspace_directory.rs"]
 mod workspace_directory;
+#[path = "support/workspace_expenses.rs"]
+mod workspace_expenses;
 #[path = "support/service_ownership.rs"]
 mod service_ownership;
 #[path = "support/network_evidence.rs"]

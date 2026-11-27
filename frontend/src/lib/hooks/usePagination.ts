@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import type { Paginated } from '../../types'
 
 interface UsePaginationOptions {
@@ -25,8 +25,7 @@ interface UsePaginationResult<T> {
 /**
  * Shared server-pagination state. Owns `page`/`perPage`, resets `page` to 1
  * when the base query key changes (i.e. when filters change), and wires
- * TanStack Query with `placeholderData: keepPreviousData` so page flips
- * don't blank the table.
+ * TanStack Query to keep previous rows only while paging the same result set.
  *
  * @param queryKey base key WITHOUT page/perPage — include org id and every
  *   active filter so key changes reset the page (e.g. `['cis', orgId, search]`).
@@ -54,7 +53,7 @@ export function usePagination<T>(
   const query = useQuery<Paginated<T>, Error>({
     queryKey: [...queryKey, 'page', page, perPage],
     queryFn: () => fetchPage(page, perPage),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) => JSON.stringify(query?.queryKey.slice(0, -3)) === keyStr ? previous : undefined,
     enabled: options.enabled ?? true,
   })
 

@@ -12,7 +12,7 @@ use axum::{
 use chrono::{Days, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 pub mod inventory;
@@ -21,9 +21,10 @@ pub mod inventory;
 pub struct StorageQuery {
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
-    account_id: Option<Uuid>,
+    pub(crate) account_id: Option<Uuid>,
+    pub(crate) currency: Option<String>,
     service_id: Option<Uuid>,
-    bucket_id: Option<Uuid>,
+    pub(crate) bucket_id: Option<Uuid>,
     #[serde(default)]
     search: String,
     #[serde(default)]
@@ -58,7 +59,7 @@ async fn currency(db: &PgPool, org: Uuid) -> AppResult<String> {
     .fetch_one(db)
     .await?)
 }
-async fn allowed(db: &PgPool, org: Uuid, user: Uuid, p: Permission) -> AppResult<bool> {
+pub(crate) async fn allowed(db: &PgPool, org: Uuid, user: Uuid, p: Permission) -> AppResult<bool> {
     match require_permission(db, user, org, p).await {
         Ok(()) => Ok(true),
         Err(AppError::Forbidden(_)) => Ok(false),
@@ -84,17 +85,41 @@ pub async fn overview(
 ) -> AppResult<Json<Value>> {
     let user = c.user_id()?;
     ensure_member(&s.db, org, user).await?;
-    let (start, end) = q.period()?;
     let cur = currency(&s.db, org).await?;
+    let mut db = s.db.acquire().await?;
+    let ids = local_accounts(&mut db, org).await?;
+    let mut result = overview_read(&mut db, &ids, &cur, q).await?;
+    drop(db);
+    let v = &mut result["data"];
+    v["can_bind"] = json!(allowed(&s.db, org, user, Permission::ManageCmdb).await?);
+    v["can_import"] = json!(allowed(&s.db, org, user, Permission::ManageCloudAccounts).await?);
+    v["can_allocate"] = json!(allowed(&s.db, org, user, Permission::ManagePools).await?);
+    Ok(Json(result))
+}
+async fn local_accounts(db: &mut PgConnection, org: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM cloud_accounts WHERE organization_id=$1")
+            .bind(org)
+            .fetch_all(db)
+            .await?,
+    )
+}
+pub(crate) async fn overview_read(
+    db: &mut PgConnection,
+    ids: &[Uuid],
+    cur: &str,
+    q: StorageQuery,
+) -> AppResult<Value> {
+    let (start, end) = q.period()?;
     let page = q.page.resolve(20, 100);
     if !matches!(q.ownership.as_str(), "" | "shared" | "unclaimed" | "owned") {
         return Err(AppError::Validation("Unknown ownership filter".into()));
     }
     let mut v: Value = sqlx::query_scalar(include_str!("overview.sql"))
-        .bind(org)
+        .bind(ids)
         .bind(start)
         .bind(end)
-        .bind(&cur)
+        .bind(cur)
         .bind(q.account_id)
         .bind(q.search.trim())
         .bind(q.ownership)
@@ -102,16 +127,13 @@ pub async fn overview(
         .bind(page.limit)
         .bind(page.offset)
         .bind(q.service_id)
-        .fetch_one(&s.db)
+        .fetch_one(db)
         .await?;
     let total = v["filtered_count"].as_i64().unwrap_or_default();
     v["currency"] = json!(cur);
     v["start_date"] = json!(start);
     v["end_date"] = json!(end);
-    v["can_bind"] = json!(allowed(&s.db, org, user, Permission::ManageCmdb).await?);
-    v["can_import"] = json!(allowed(&s.db, org, user, Permission::ManageCloudAccounts).await?);
-    v["can_allocate"] = json!(allowed(&s.db, org, user, Permission::ManagePools).await?);
-    Ok(Json(json!({"data":v,"meta":page_meta_json(total,&page)})))
+    Ok(json!({"data":v,"meta":page_meta_json(total,&page)}))
 }
 #[utoipa::path(get,path="/api/v1/orgs/{org_id}/object-storage/buckets/{id}",tag="object-storage",security(("bearer_auth"=[])),responses((status=200,description="Bucket ownership, coverage and cost trend")))]
 pub async fn detail(
@@ -121,20 +143,28 @@ pub async fn detail(
     Query(q): Query<StorageQuery>,
 ) -> AppResult<Json<Value>> {
     ensure_member(&s.db, org, c.user_id()?).await?;
-    let (start, end) = q.period()?;
     let cur = currency(&s.db, org).await?;
+    let mut db = s.db.acquire().await?;
+    Ok(Json(detail_read(&mut db, org, id, &cur, q).await?))
+}
+pub(crate) async fn detail_read(
+    db: &mut PgConnection,
+    org: Uuid,
+    id: Uuid,
+    cur: &str,
+    q: StorageQuery,
+) -> AppResult<Value> {
+    let (start, end) = q.period()?;
     let data: Value = sqlx::query_scalar(include_str!("detail.sql"))
         .bind(org)
         .bind(id)
         .bind(start)
         .bind(end)
-        .bind(&cur)
-        .fetch_optional(&s.db)
+        .bind(cur)
+        .fetch_optional(db)
         .await?
         .ok_or_else(|| AppError::NotFound("Bucket not found".into()))?;
-    Ok(Json(
-        json!({"data":data,"currency":cur,"start_date":start,"end_date":end}),
-    ))
+    Ok(json!({"data":data,"currency":cur,"start_date":start,"end_date":end}))
 }
 #[utoipa::path(get,path="/api/v1/orgs/{org_id}/object-storage/bills",tag="object-storage",security(("bearer_auth"=[])),responses((status=200,description="Attributed and pending bill evidence")))]
 pub async fn bills(
@@ -147,11 +177,21 @@ pub async fn bills(
     if let Some(id) = q.bucket_id {
         bucket_name(&s.db, org, id).await?;
     }
+    let cur = currency(&s.db, org).await?;
+    let mut db = s.db.acquire().await?;
+    let ids = local_accounts(&mut db, org).await?;
+    Ok(Json(bills_read(&mut db, &ids, &cur, q).await?))
+}
+pub(crate) async fn bills_read(
+    db: &mut PgConnection,
+    ids: &[Uuid],
+    cur: &str,
+    q: StorageQuery,
+) -> AppResult<Value> {
     let (start, end) = q.period()?;
     let page = q.page.resolve(20, 100);
-    let cur = currency(&s.db, org).await?;
     let v: Value = sqlx::query_scalar(include_str!("bills.sql"))
-        .bind(org)
+        .bind(ids)
         .bind(start)
         .bind(end)
         .bind(cur)
@@ -160,11 +200,11 @@ pub async fn bills(
         .bind(q.allocation)
         .bind(page.limit)
         .bind(page.offset)
-        .fetch_one(&s.db)
+        .fetch_one(db)
         .await?;
-    Ok(Json(
+    Ok(
         json!({"data":v["items"],"meta":page_meta_json(v["total"].as_i64().unwrap_or_default(),&page)}),
-    ))
+    )
 }
 #[derive(Deserialize)]
 pub struct OpportunityQuery {

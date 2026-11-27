@@ -10,23 +10,23 @@ export interface ProductRoute {
   component: LazyExoticComponent<ComponentType>
   help: string
   searchTerms?: string[]
-  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing'
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow'
   navigation?: false
 }
 
 export const productRoutes: ProductRoute[] = [
   { path: '/dashboard', workspaceView:'home', labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
   { path: '/dashboard/operations', navigation:false, labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
-  { path: '/data-flow', labelKey: 'nav.dataFlow', section: 'nav.section.overview', icon: Activity, component: lazy(() => import('../pages/DataFlow')), help: 'data-flow' },
+  { path: '/data-flow', workspaceView:'data-flow', labelKey: 'nav.dataFlow', section: 'nav.section.overview', icon: Activity, component: lazy(() => import('../pages/DataFlow')), help: 'data-flow' },
   { path: '/recommendations', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Lightbulb, component: lazy(() => import('../pages/Recommendations')), help: 'finops' },
   { path: '/checklist', labelKey: 'nav.checklist', section: 'nav.section.overview', icon: ListChecks, component: lazy(() => import('../pages/Checklist')), help: 'start' },
   { path: '/ai-center', labelKey: 'nav.aiCenter', section: 'nav.section.overview', icon: Sparkles, component: lazy(() => import('../pages/AICenter')), help: 'start' },
-  { path: '/expenses', labelKey: 'nav.expenses', section: 'nav.section.costManagement', icon: DollarSign, component: lazy(() => import('../pages/Expenses')), help: 'finops' },
+  { path: '/expenses', workspaceView:'expenses', labelKey: 'nav.expenses', section: 'nav.section.costManagement', icon: DollarSign, component: lazy(() => import('../pages/Expenses')), help: 'finops' },
   { path: '/cost-map', labelKey: 'nav.costMap', section: 'nav.section.costManagement', icon: Map, component: lazy(() => import('../pages/CostMap')), help: 'finops' },
   { path: '/showback', labelKey: 'nav.showback', section: 'nav.section.costManagement', icon: ArrowLeftRight, component: lazy(() => import('../pages/Showback')), help: 'allocation' },
   { path: '/quotas-budgets', labelKey: 'nav.budgetsQuotas', section: 'nav.section.costManagement', icon: Wallet, component: lazy(() => import('../pages/QuotasBudgets')), help: 'finops' },
   { path: '/cost-comparison', labelKey: 'nav.costComparison', section: 'nav.section.costManagement', icon: Scale, component: lazy(() => import('../pages/CostComparison')), help: 'finops' },
-  { path: '/object-storage', labelKey: 'nav.objectStorage', searchTerms: ['S3', 'OSS', 'bucket', 'duplicates', '存储桶', '重复检测'], section: 'nav.section.costManagement', icon: Database, component: lazy(() => import('../pages/ObjectStorage')), help: 'finops' },
+  { path: '/object-storage', workspaceView:'storage', labelKey: 'nav.objectStorage', searchTerms: ['S3', 'OSS', 'bucket', 'duplicates', '存储桶', '重复检测'], section: 'nav.section.costManagement', icon: Database, component: lazy(() => import('../pages/ObjectStorage')), help: 'finops' },
   { path: '/bi-export', labelKey: 'nav.biExport', section: 'nav.section.costManagement', icon: FileSpreadsheet, component: lazy(() => import('../pages/BIExport')), help: 'finops' },
   { path: '/resources', labelKey: 'nav.resources', section: 'nav.section.resourceManagement', icon: Boxes, component: lazy(() => import('../pages/Resources')), help: 'start' },
   { path: '/pools', labelKey: 'nav.pools', section: 'nav.section.resourceManagement', icon: Layers, component: lazy(() => import('../pages/Pools')), help: 'allocation' },

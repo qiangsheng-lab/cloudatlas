@@ -45,6 +45,8 @@ export interface CloudAccount {
 }
 
 export interface Expense {
+  cloud_account_id?: string
+  account_name?: string
   id: string
   date: string
   cloud_resource_id: string
@@ -234,6 +236,7 @@ export interface DataFlowJob {
 
 export interface DataFlowAccount {
   id: string
+  currency?: string
   name: string
   provider: string
   is_active: boolean
@@ -244,18 +247,18 @@ export interface DataFlowAccount {
   expense_rows: number
   last_import_at: string | null
   latest_expense_date: string | null
-  currency_mismatch_rows: number
-  unmatched_rows: number
-  total_cost: number
-  unmatched_cost: number
-  unallocated_cost: number
+  currency_mismatch_rows: number | null
+  unmatched_rows: number | null
+  total_cost: number | null
+  unmatched_cost: number | null
+  unallocated_cost: number | null
   discovery_job: DataFlowJob | null
   billing_job: DataFlowJob | null
 }
 
 export interface DataFlowReport {
   accounts: DataFlowAccount[]
-  currency: string
+  currency?: string
   period_days: number
   as_of: string
 }

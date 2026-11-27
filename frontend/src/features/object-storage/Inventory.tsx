@@ -130,11 +130,13 @@ function InventoryForm({ url, currency, done }: { url: string; currency: string;
 export function InventoryPanel({
   detail,
   org,
+  workspace,
   currency,
   canImport,
 }: {
   detail: Detail
   org: string
+  workspace?: string
   currency: string
   canImport: boolean
 }) {
@@ -158,6 +160,7 @@ export function InventoryPanel({
           done={() => {
             setOpen(false)
             void client.invalidateQueries({ queryKey: ['storage-detail', org, detail.id] })
+            if (workspace) void client.invalidateQueries({ queryKey: ['ws-storage-detail', workspace, detail.id] })
           }}
         />
       )}
@@ -217,11 +220,13 @@ function Members({ group }: { group: Opportunity }) {
 export function FindingsPanel({
   detail,
   org,
+  workspace,
   currency,
   canImport,
 }: {
   detail: Detail
   org: string
+  workspace?: string
   currency: string
   canImport: boolean
 }) {
@@ -248,7 +253,7 @@ export function FindingsPanel({
   }
   return (
     <div className="storage-detail-stack">
-      <InventoryPanel detail={detail} org={org} currency={currency} canImport={canImport} />
+      <InventoryPanel detail={detail} org={org} workspace={workspace} currency={currency} canImport={canImport} />
       <section>
         <div className="storage-row">
           <h4>{t('storage.objectFindings')}</h4>

@@ -104,7 +104,7 @@ export default function Dashboard() {
   const coreQueries = [expense, recommendations, pools]
   const isError = coreQueries.some((query) => query.isError)
   const showOnboarding = !!orgId && dismissedOrg !== orgId && expense.isSuccess && accounts.isSuccess
-    && expense.data.total_cost === 0 && expense.data.resource_count === 0 && accounts.data.length === 0
+    && expense.data.total_cost === 0 && expense.data.resource_count === 0 && accounts.data === 0
   const trendData = queries.trend.data ?? []
   const forecastData = queries.forecast.data
   const anomalies = queries.anomalies.data ?? []

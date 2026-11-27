@@ -1,3 +1,4 @@
+import { FinancialWorkspaceContext } from './financialAccounts'
 import { lazy, type ReactNode } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -121,6 +122,9 @@ export default function WorkspaceRoute({
         {children}
       </Operation>
     )
+  if (view === 'expenses' || view === 'storage' || view === 'data-flow') return (
+    <ReportQueryState query={visibility}><FinancialWorkspaceContext.Provider key={workspace.id + visibility.data?.revision} value={workspace}>{children}</FinancialWorkspaceContext.Provider></ReportQueryState>
+  )
   if (view === 'accounts' || view === 'business' || view === 'billing') return <>{children}</>
   return (
     <ReportQueryState query={visibility}>

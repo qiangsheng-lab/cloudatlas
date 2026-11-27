@@ -30,3 +30,15 @@ export function useWorkspaceAccounts(ws: string | undefined, enabled = true) {
     },
   })
 }
+
+/** The org tools keep local permissions but selectors must include every available page. */
+export async function listOrgCloudAccounts<T>(org: string, signal?: AbortSignal): Promise<T[]> {
+  const rows: T[] = []
+  for (let page = 1; ; page++) {
+    const { data } = await api.get<{ data: T[]; meta?: { total_pages: number } }>(
+      `/orgs/${org}/cloud-accounts`, { params: { page, per_page: 200 }, signal },
+    )
+    rows.push(...data.data)
+    if (page >= (data.meta?.total_pages ?? 1)) return rows
+  }
+}

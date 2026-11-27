@@ -14,7 +14,7 @@ interface Entry {
   email?: string
 }
 interface Grant {
-  kind: 'account' | 'product'
+  kind: 'account' | 'product' | 'expense'
   resource_id: string
   user_id: string
 }
@@ -37,7 +37,7 @@ export function ReadGrants({ ws }: { ws: string }) {
   const { t, i18n } = useTranslation(),
     client = useQueryClient(),
     [open, setOpen] = useState(false)
-  const [kind, setKind] = useState<'account' | 'product'>('account'),
+  const [kind, setKind] = useState<Grant['kind']>('account'),
     [id, select] = useState(''),
     [user, setUser] = useState('')
   const [email, setEmail] = useState('')
@@ -64,7 +64,7 @@ export function ReadGrants({ ws }: { ws: string }) {
     onSuccess: () => client.invalidateQueries({ predicate: (q) => q.queryKey[1] === ws }),
   })
   const resource = (g: Grant) =>
-    (g.kind === 'account' ? q.data?.accounts : q.data?.products)?.find((i) => i.id === g.resource_id)?.name ||
+    (g.kind === 'product' ? q.data?.products : q.data?.accounts)?.find((i) => i.id === g.resource_id)?.name ||
     g.resource_id
   return (
     <details className="panel p-4 mb-4" onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -107,7 +107,7 @@ export function ReadGrants({ ws }: { ws: string }) {
                     setKind(k as Grant['kind'])
                     select('')
                   }}
-                  items={(['account', 'product'] as const).map((value) => ({
+                  items={(['account', 'expense', 'product'] as const).map((value) => ({
                     value,
                     label: t('ws.read.' + value),
                   }))}
@@ -118,7 +118,7 @@ export function ReadGrants({ ws }: { ws: string }) {
                   onValueChange={select}
                   items={[
                     { value: '', label: t('ws.choose') },
-                    ...(kind === 'account' ? q.data.accounts : q.data.products).map((i) => ({
+                    ...(kind === 'product' ? q.data.products : q.data.accounts).map((i) => ({
                       value: i.id,
                       label: i.name,
                     })),
@@ -178,7 +178,7 @@ export function ReadGrants({ ws }: { ws: string }) {
                         {t('ws.audit.' + h.action)} ·{' '}
                         {h.kind === 'workspace'
                           ? t('ws.workspace')
-                          : (h.kind === 'account' ? q.data!.accounts : q.data!.products).find(
+                          : (h.kind === 'product' ? q.data!.products : q.data!.accounts).find(
                               (r) => r.id === h.resource_id,
                             )?.name || h.resource_id}{' '}
                         · {q.data!.members.find((m) => m.id === h.subject_id)?.email || h.subject_id}

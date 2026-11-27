@@ -107,8 +107,8 @@ export function useDashboardData(orgId?: string) {
     queryKey: ['dashboard', orgId, 'accounts'],
     enabled,
     queryFn: async ({ signal }) => {
-      const { data } = await api.get<{ data: { id: string }[] }>(`${base}/cloud-accounts`, { signal })
-      return requireList(data.data)
+      const { data } = await api.get<{ data: { id: string }[]; meta?: { total: number } }>(`${base}/cloud-accounts`, { params: { per_page: 1 }, signal })
+      return data.meta?.total ?? requireList(data.data).length
     },
   })
   const trend = useQuery({

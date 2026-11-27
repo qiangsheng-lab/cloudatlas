@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import api from '../../lib/api'
+import { listOrgCloudAccounts } from '../workspace/collectionAccounts'
 import { SelectField } from '../../components/shared/SelectField'
 import { ReportQueryState } from '../../components/shared/ReportQueryState'
 import PaginationBar from '../../components/PaginationBar'
@@ -50,9 +51,7 @@ export function QualityQueues({ orgId, grouped }: { orgId: string; grouped: bool
   })
   const accounts = useQuery({
     queryKey: ['governance', orgId, 'accounts'],
-    queryFn: async ({ signal }) =>
-      (await api.get<{ data: { id: string; name: string }[] }>(`/orgs/${orgId}/cloud-accounts`, { signal })).data
-        .data,
+    queryFn: ({ signal }) => listOrgCloudAccounts<{ id: string; name: string }>(orgId, signal),
   })
   const list = useQuery({
     queryKey: ['governance', orgId, 'rows', metric, status, filters, page, size],

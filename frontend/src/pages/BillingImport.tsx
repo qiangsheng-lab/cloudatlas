@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 import api, { cancelJob, listJobs, cancelWorkspaceJob, listWorkspaceJobs } from '../lib/api'
 import { useSearchParams } from 'react-router-dom'
 import { useDirectoryWorkspace, useWorkspaceRevision, type Workspace } from '../features/workspace/directory'
-import { supportsBilling, useWorkspaceAccounts } from '../features/workspace/collectionAccounts'
+import { listOrgCloudAccounts, supportsBilling, useWorkspaceAccounts } from '../features/workspace/collectionAccounts'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
 import { useActiveJobs, useJob } from '../lib/hooks/useJobs'
 import { isJobTerminal, type AccountJob, type CloudAccount } from '../types'
@@ -79,7 +79,7 @@ function ImportPanel({scope:orgId,workspace,initialAccount=''}:{scope?:string;wo
   const directory=useWorkspaceAccounts(ws)
   const legacy=useQuery<CloudAccount[]>({
     queryKey:['cloud-accounts',orgId],enabled:!!orgId&&!ws,
-    queryFn: async ({signal})=>(await api.get<{data:CloudAccount[]}>('/orgs/'+orgId+'/cloud-accounts',{signal})).data.data,
+    queryFn: ({signal}) => listOrgCloudAccounts<CloudAccount>(orgId!, signal),
   })
   const accountsQuery=ws?directory:legacy
   const accounts=accountsQuery.data || []

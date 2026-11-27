@@ -644,6 +644,10 @@ pub async fn forecast_expenses(
         })
         .collect();
 
+    Ok(Json(forecast_series(history, forecast_days)))
+}
+
+pub(crate) fn forecast_series(history: Vec<(String, f64)>, forecast_days: i64) -> Value {
     // Linear regression on the last 14 data points for trend projection
     let reg_pts: Vec<f64> = history.iter().rev().take(14).map(|(_, c)| *c).collect();
     let reg_pts: Vec<f64> = reg_pts.into_iter().rev().collect();
@@ -711,7 +715,7 @@ pub async fn forecast_expenses(
         .map(|(d, c)| json!({ "date": d, "cost": c }))
         .collect();
 
-    Ok(Json(json!({
+    json!({
         "history": history_json,
         "forecast": forecast,
         "summary": {
@@ -719,7 +723,7 @@ pub async fn forecast_expenses(
             "trend_direction": trend_direction,
             "change_percent": (change_percent * 100.0).round() / 100.0,
         }
-    })))
+    })
 }
 
 // ─── expense_anomalies ────────────────────────────────────────────────────────
