@@ -84,8 +84,222 @@ async fn rightsizing_uses_the_same_granted_clusters_for_lists_totals_and_workloa
     assert_eq!(summary["workload_count"],workloads["meta"]["total"]);
     assert_eq!(summary["total_savings"],3.0);
     assert_eq!(workloads["data"][0]["workload_name"],"prod-api");
+
+    sqlx::query("UPDATE organizations SET settings=jsonb_build_object('currency','CNY') WHERE id IN ($1,$2)")
+        .bind(pre).bind(prod).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO exchange_rates(organization_id,from_currency,to_currency,rate) VALUES($1,'USD','CNY',7.25)")
+        .bind(pre).execute(&db).await.unwrap();
+    let report = format!("{root}/summary?reporting_currency=true");
+    let rows = format!("{root}/workloads?reporting_currency=true");
+    let missing = get(&app, &token, &report, ok).await;
+    assert_eq!(missing["currency"], "USD");
+    assert_eq!(missing["currency_fallback"], "missing_exchange_rate");
+    assert_eq!(missing["total_savings"], 5.0);
+    let missing = get(&app, &token, &rows, ok).await;
+    assert_eq!(missing["meta"]["currency"], "USD");
+    assert_eq!(
+        missing["meta"]["currency_fallback"],
+        "missing_exchange_rate"
+    );
+
+    let organization_report = format!("{root}/summary?currency_mode=organization");
+    let organization_rows = format!("{root}/workloads?currency_mode=organization");
+    let partial = get(&app, &token, &organization_report, ok).await;
+    assert!(partial.get("currency").is_none());
+    assert!(partial.get("total_savings").is_none());
+    assert_eq!(partial["evaluated_workload_count"], 2);
+    assert_eq!(
+        partial["currency_totals"],
+        json!([{"currency":"CNY","total_cost":null,"total_savings":14.50,"missing_rate_count":1}])
+    );
+    assert_eq!(
+        partial["cluster_totals"][west.to_string()]["currency"],
+        "CNY"
+    );
+    assert_eq!(
+        partial["cluster_totals"][west.to_string()]["missing_rate_count"],
+        1
+    );
+    assert!(partial["cluster_totals"][west.to_string()]["total_savings"].is_null());
+    assert_eq!(partial["top_namespaces"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["top_namespaces"][0]["currency"], "CNY");
+    let west_only = get(
+        &app,
+        &token,
+        &format!("{organization_report}&cluster_id={west}"),
+        ok,
+    )
+    .await;
+    assert_eq!(
+        west_only["currency_totals"],
+        json!([{"currency":"CNY","total_cost":null,"total_savings":null,"missing_rate_count":1}])
+    );
+    let priced = get(&app, &token, &format!("{organization_rows}&per_page=1"), ok).await;
+    assert!(priced["meta"].get("currency").is_none());
+    assert_eq!(priced["meta"]["total"], 2);
+    assert_eq!(priced["data"][0]["workload_name"], "pre-api");
+    assert_eq!(priced["data"][0]["currency"], "CNY");
+    assert_eq!(priced["data"][0]["currency_unavailable"], false);
+    assert_eq!(priced["data"][0]["potential_savings"], 14.50);
+    let unpriced = get(
+        &app,
+        &token,
+        &format!("{organization_rows}&per_page=1&page=2"),
+        ok,
+    )
+    .await;
+    assert_eq!(unpriced["data"][0]["workload_name"], "prod-api");
+    assert_eq!(unpriced["data"][0]["currency"], "CNY");
+    assert_eq!(unpriced["data"][0]["currency_unavailable"], true);
+    assert!(unpriced["data"][0]["potential_savings"].is_null());
+
+    sqlx::query("UPDATE k8s_workload_metrics SET potential_savings=NULL WHERE organization_id=$1 AND cluster_id=$2")
+        .bind(prod).bind(west).execute(&db).await.unwrap();
+    let measured_only = get(&app, &token, &report, ok).await;
+    assert_eq!(measured_only["currency"], "CNY");
+    assert!(measured_only["currency_fallback"].is_null());
+    assert_eq!(measured_only["total_savings"], 14.50);
+    assert_eq!(measured_only["top_namespaces"][1]["potential_savings"], 0.0);
+
+    sqlx::query(
+        "UPDATE k8s_workload_metrics SET monthly_cost=4 WHERE organization_id=$1 AND cluster_id=$2",
+    )
+    .bind(prod)
+    .bind(west)
+    .execute(&db)
+    .await
+    .unwrap();
+    let cost_only = get(&app, &token, &report, ok).await;
+    assert_eq!(cost_only["currency"], "USD");
+    assert_eq!(cost_only["currency_fallback"], "missing_exchange_rate");
+
+    sqlx::query("INSERT INTO exchange_rates(organization_id,from_currency,to_currency,rate) VALUES($1,'USD','CNY',4)")
+        .bind(prod).execute(&db).await.unwrap();
+    sqlx::query("UPDATE k8s_workload_metrics SET potential_savings=3 WHERE organization_id=$1 AND cluster_id=$2")
+        .bind(prod).bind(west).execute(&db).await.unwrap();
+    let converted = get(&app, &token, &format!("{report}&namespace=common"), ok).await;
+    assert_eq!(converted["currency"], "CNY");
+    assert_eq!(converted["total_savings"], 26.50);
+    assert_eq!(converted["total_cost"], 16.0);
+    assert_eq!(
+        converted["cluster_totals"][west.to_string()]["total_savings"],
+        12.0
+    );
+    assert_eq!(converted["top_namespaces"][0]["potential_savings"], 14.50);
+    let ranked = get(
+        &app,
+        &token,
+        &format!("{rows}&namespace=common&per_page=1"),
+        ok,
+    )
+    .await;
+    assert_eq!(ranked["meta"]["currency"], "CNY");
+    assert_eq!(ranked["data"][0]["workload_name"], "pre-api");
+    assert_eq!(ranked["data"][0]["potential_savings"], 14.50);
+    let west_only = get(
+        &app,
+        &token,
+        &format!("{rows}&cluster_id={west}&namespace=common"),
+        ok,
+    )
+    .await;
+    assert_eq!(west_only["meta"]["currency"], "CNY");
+    assert_eq!(west_only["data"][0]["monthly_cost"], 16.0);
+    assert_eq!(west_only["data"][0]["potential_savings"], 12.0);
+    let legacy = get(&app, &token, &format!("{root}/summary"), ok).await;
+    assert_eq!(legacy["currency"], "USD");
+    assert_eq!(legacy["total_savings"], 5.0);
+    let legacy = get(&app, &token, &format!("{root}/workloads{filter}"), ok).await;
+    assert_eq!(legacy["meta"]["currency"], "USD");
+    assert_eq!(legacy["data"][0]["potential_savings"], 3.0);
+
+    sqlx::query("UPDATE exchange_rates SET rate=7.25 WHERE organization_id=$1 AND from_currency='USD' AND to_currency='CNY'")
+        .bind(prod).execute(&db).await.unwrap();
+    let all_cny = get(&app, &token, &organization_report, ok).await;
+    assert_eq!(
+        all_cny["currency_totals"],
+        json!([{"currency":"CNY","total_cost":29,"total_savings":36.25,"missing_rate_count":0}])
+    );
+    let prod_cny = get(
+        &app,
+        &token,
+        &format!("{organization_report}&cluster_id={west}"),
+        ok,
+    )
+    .await;
+    assert_eq!(
+        prod_cny["currency_totals"],
+        json!([{"currency":"CNY","total_cost":29,"total_savings":21.75,"missing_rate_count":0}])
+    );
+    let prod_org = get(
+        &app,
+        &other,
+        &format!("/api/v1/orgs/{prod}/k8s/summary?currency_mode=organization&cluster_id={west}"),
+        ok,
+    )
+    .await;
+    assert_eq!(prod_org["currency_totals"], prod_cny["currency_totals"]);
+
+    sqlx::query(
+        "UPDATE organizations SET settings=jsonb_build_object('currency','EUR') WHERE id=$1",
+    )
+    .bind(prod)
+    .execute(&db)
+    .await
+    .unwrap();
+    let mixed = get(&app, &token, &report, ok).await;
+    assert_eq!(mixed["currency"], "USD");
+    assert_eq!(mixed["currency_fallback"], "mixed_currencies");
+    assert_eq!(mixed["total_savings"], 5.0);
+
+    sqlx::query("INSERT INTO exchange_rates(organization_id,from_currency,to_currency,rate) VALUES($1,'USD','EUR',20)")
+        .bind(prod).execute(&db).await.unwrap();
+    let mixed = get(&app, &token, &organization_report, ok).await;
+    assert_eq!(
+        mixed["currency_totals"],
+        json!([
+            {"currency":"CNY","total_cost":null,"total_savings":14.50,"missing_rate_count":0},
+            {"currency":"EUR","total_cost":80,"total_savings":60,"missing_rate_count":0}
+        ])
+    );
+    assert_eq!(mixed["top_namespaces"][0]["currency"], "CNY");
+    assert_eq!(mixed["top_namespaces"][1]["currency"], "EUR");
+    let ordered = get(&app, &token, &format!("{organization_rows}&per_page=1"), ok).await;
+    assert_eq!(ordered["data"][0]["workload_name"], "pre-api");
+    let ordered = get(
+        &app,
+        &token,
+        &format!("{organization_rows}&per_page=1&page=2"),
+        ok,
+    )
+    .await;
+    assert_eq!(ordered["data"][0]["currency"], "EUR");
+    assert_eq!(ordered["data"][0]["monthly_cost"], 80.0);
+    assert_eq!(ordered["data"][0]["potential_savings"], 60.0);
+    assert_eq!(ordered["data"][0]["currency_unavailable"], false);
+
+    sqlx::query(
+        "UPDATE organizations SET settings=jsonb_build_object('currency','USD') WHERE id=$1",
+    )
+    .bind(prod)
+    .execute(&db)
+    .await
+    .unwrap();
+    let identity = get(
+        &app,
+        &token,
+        &format!("{organization_report}&cluster_id={west}"),
+        ok,
+    )
+    .await;
+    assert_eq!(
+        identity["currency_totals"],
+        json!([{"currency":"USD","total_cost":4,"total_savings":3,"missing_rate_count":0}])
+    );
+
     for endpoint in ["summary","workloads"] {
         get(&app,&token,&format!("{root}/{endpoint}?cluster_id={private}"),StatusCode::NOT_FOUND).await;
+        get(&app,&token,&format!("{root}/{endpoint}?currency_mode=organization&cluster_id={private}"),StatusCode::NOT_FOUND).await;
     }
     sqlx::query("DELETE FROM workspace_expense_readers WHERE workspace_id=$1 AND user_id=$2 AND account_id=$3")
         .bind(ws).bind(user).bind(b).execute(&db).await.unwrap();

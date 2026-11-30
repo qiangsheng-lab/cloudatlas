@@ -31,17 +31,32 @@ interface Workload {
   mem_p95_mi?: number
   cpu_rec_m?: number
   mem_rec_mi?: number
-  monthly_cost?: number
-  potential_savings?: number
+  currency?: string
+  currency_unavailable?: boolean
+  potential_savings?: number | null
   observation_days: number
 }
+
+interface CurrencyTotal {
+  currency: string
+  total_cost: number | null
+  total_savings: number | null
+  missing_rate_count: number
+}
+
 interface Summary {
   cluster_count: number
   workload_count: number
-  total_savings: number
-  total_cost: number
-  cluster_totals: Record<string, { workload_count: number; total_savings: number }>
-  top_namespaces: { namespace: string; cluster_id: string; potential_savings: number }[]
+  evaluated_workload_count?: number
+  currency_totals?: CurrencyTotal[]
+  cluster_totals: Record<string, {
+    currency?: string
+    workload_count: number
+    evaluated_workload_count?: number
+    total_savings: number | null
+    missing_rate_count?: number
+  }>
+  top_namespaces: { currency: string; namespace: string; cluster_id: string; potential_savings: number }[]
 }
 
 async function loadClusters(base: string, signal: AbortSignal) {
@@ -57,10 +72,6 @@ async function loadClusters(base: string, signal: AbortSignal) {
   return clusters.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 }
 
-function formatEstimate(amount: number) {
-  return fmtMoney(amount, 'USD')
-}
-
 function pct(rec?: number, req?: number) {
   if (!rec || !req || req === 0) return null
   const p = Math.round((1 - rec / req) * 100)
@@ -68,6 +79,45 @@ function pct(rec?: number, req?: number) {
 }
 
 const COLORS = chartPalette
+
+function EstimateAmount({ amount, currency, missingRate, empty = '—' }: {
+  amount?: number | null
+  currency?: string
+  missingRate?: boolean
+  empty?: string
+}) {
+  const { t } = useTranslation()
+  if (missingRate && currency) return <span className="text-secondary">{t('k8sRightsizing.currencyUnavailable', { currency })}</span>
+  if (amount == null) return <span className="text-muted">{empty}</span>
+  if (!currency) return <span className="text-muted">{t('k8sRightsizing.currencyAmountsUnavailable')}</span>
+  return <>{fmtMoney(amount, currency)} <small className="font-normal text-muted">{currency}</small></>
+}
+
+function CurrencySavings({ total }: { total: CurrencyTotal }) {
+  const { t } = useTranslation()
+  const { currency, total_cost: cost, total_savings: savings, missing_rate_count: missing } = total
+  return (
+    <div className="col-span-2 rounded-xl border border-strong bg-surface p-5">
+      <h3 className="text-xs font-medium text-secondary">
+        {t(missing > 0 && savings != null ? 'k8sRightsizing.convertedSavingsPerMo' : 'k8sRightsizing.potentialSavingsPerMo')} · {currency}
+      </h3>
+      <p className="mt-1 text-lg font-semibold">
+        {savings != null ? fmtMoney(savings, currency)
+          : missing > 0 ? t('k8sRightsizing.currencyUnavailable', { currency })
+          : '—'}
+      </p>
+      {missing > 0 && <p className="mt-1 text-xs text-secondary">{t('k8sRightsizing.currencyMissingCount', { count: missing })}</p>}
+      {cost != null && (
+        <p className="mt-1 text-xs text-muted">
+          {missing === 0 && cost > 0 && savings != null && (
+            <span className="me-2 font-semibold text-accent">{t('k8sRightsizing.savingsOpportunity')} {Math.round(savings / cost * 100)}%</span>
+          )}
+          {t(missing > 0 ? 'k8sRightsizing.ofConvertedCostPerMo' : 'k8sRightsizing.ofTotalPerMo', { amount: fmtMoney(cost, currency) })}
+        </p>
+      )}
+    </div>
+  )
+}
 
 const K8S_COLUMN_KEYS: Record<string, string> = {
   Workload: 'k8sRightsizing.colWorkload',
@@ -105,8 +155,8 @@ function WorkspaceRightsizing({ base, revision }: { base: string; revision: stri
   const namespaces = Array.from(new Set(scopeClusters.flatMap(c => c.namespaces))).sort()
   const namespace = namespaces.includes(namespaceChoice) ? namespaceChoice : ''
   const visibleClusters = scopeClusters.filter(c => !namespace || c.namespaces.includes(namespace))
-  const filters = { cluster_id: cluster?.id, namespace: namespace || undefined }
-  const summaryQuery = useQuery({
+  const filters = { cluster_id: cluster?.id, namespace: namespace || undefined, currency_mode: 'organization' }
+  const summaryQuery = useQuery<Summary>({
     queryKey: ['k8s-summary', base, revision, cluster?.id, namespace],
     queryFn: ({ signal }) => api.get<Summary>(base + '/summary', { params: filters, signal }).then(r => r.data),
     enabled: !!base,
@@ -117,13 +167,20 @@ function WorkspaceRightsizing({ base, revision }: { base: string; revision: stri
     { enabled: !!base && view === 'table' },
   )
   const sum = summaryQuery.data
-  const savingsPct = sum && sum.total_cost > 0 ? Math.round((sum.total_savings / sum.total_cost) * 100) : 0
+  const currencyTotals = sum?.currency_totals ?? []
+  const estimatesAvailable = (sum?.evaluated_workload_count ?? 0) > 0
+  const pending = t('k8sRightsizing.pendingEvaluation')
 
-  const nsChartData = (sum?.top_namespaces ?? []).map((n, i) => ({
-    name: n.namespace.length > 16 ? n.namespace.slice(0, 16) + '…' : n.namespace,
-    savings: parseFloat(n.potential_savings.toFixed(2)),
-    color: COLORS[i % COLORS.length],
-  }))
+  const chartGroups = currencyTotals.map(({ currency }) => ({
+    currency,
+    namespaces: sum?.top_namespaces.filter(entry => entry.currency === currency) ?? [],
+  })).filter(group => group.namespaces.length > 0)
+  const hasConvertedAmounts = currencyTotals.some(total => total.total_savings != null)
+  const missingRates = currencyTotals.some(total => total.missing_rate_count > 0)
+  const chartEmptyMessage = !sum?.workload_count ? 'k8sRightsizing.noData'
+    : !estimatesAvailable ? 'k8sRightsizing.waitingSamples'
+    : !hasConvertedAmounts ? 'k8sRightsizing.noConvertedAmounts'
+    : missingRates ? 'k8sRightsizing.noConvertedSavings' : 'k8sRightsizing.noSavings'
 
   return (
     <div className="space-y-6">
@@ -189,16 +246,12 @@ function WorkspaceRightsizing({ base, revision }: { base: string; revision: stri
             <div className="bg-surface rounded-xl border border-strong p-5">
               <p className="text-xs text-secondary uppercase tracking-wider">{t('k8sRightsizing.workloads')}</p>
               <p className="text-2xl font-semibold text-primary mt-1">{sum.workload_count}</p>
+              {sum.evaluated_workload_count != null && <p className="text-xs text-muted">{t('k8sRightsizing.evaluated', { count: sum.evaluated_workload_count })}</p>}
             </div>
-            <div className="bg-surface rounded-xl border border-strong p-5">
-              <p className="text-xs text-secondary uppercase tracking-wider">{t('k8sRightsizing.potentialSavingsPerMo')}</p>
-              <p className="text-2xl font-semibold text-success mt-1">{formatEstimate(sum.total_savings)}</p>
-            </div>
-            <div className="bg-surface rounded-xl border border-strong p-5">
-              <p className="text-xs text-secondary uppercase tracking-wider">{t('k8sRightsizing.savingsOpportunity')}</p>
-              <p className="text-2xl font-semibold text-accent mt-1">{savingsPct}%</p>
-              <p className="text-xs text-muted mt-1">{t('k8sRightsizing.ofTotalPerMo', { amount: formatEstimate(sum.total_cost) })}</p>
-            </div>
+            {currencyTotals.map(total => <CurrencySavings key={total.currency} total={total} />)}
+            {estimatesAvailable && !sum.currency_totals && (
+              <p role="status" className="col-span-2 text-sm text-secondary">{t('k8sRightsizing.currencyAmountsUnavailable')}</p>
+            )}
           </div>
         )}
       </ReportQueryState>
@@ -208,23 +261,30 @@ function WorkspaceRightsizing({ base, revision }: { base: string; revision: stri
           {/* Top over-allocated namespaces */}
           <div className="bg-surface rounded-xl border border-strong p-5">
             <h3 className="text-sm font-semibold text-secondary mb-4">{t('k8sRightsizing.topNamespaces')}</h3>
-            {nsChartData.length === 0 ? (
-              <p className="text-center py-10 text-muted text-sm">{t('k8sRightsizing.noData')}</p>
-            ) : (
-              <ResponsiveContainer width="100%" height={280}>
-                <BarChart data={nsChartData} layout="vertical" margin={{ left: 8, right: 16 }}>
-                  <XAxis {...chartAxis} type="number" tickFormatter={formatEstimate} tick={{ fill: 'rgb(var(--text-muted))', fontSize: 11 }} />
-                  <YAxis {...chartAxis} type="category" dataKey="name" width={100} tick={{ fill: 'rgb(var(--text-secondary))', fontSize: 11 }} />
-                  <Tooltip
-                    contentStyle={chartTooltipStyle}
-                    formatter={(v: number) => [formatEstimate(v), t('k8sRightsizing.potentialSavings')]}
-                  />
-                  <Bar isAnimationActive={false} maxBarSize={32} dataKey="savings" radius={[0, 4, 4, 0]}>
-                    {nsChartData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            )}
+            {chartGroups.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted">{t(chartEmptyMessage)}</p>
+            ) : chartGroups.map(({ currency, namespaces }) => (
+              <figure key={currency}>
+                <figcaption className="text-xs font-medium text-secondary">{t('k8sRightsizing.estimateCurrency', { currency })}</figcaption>
+                <ResponsiveContainer width="100%" height={280}>
+                  <BarChart data={namespaces} layout="vertical" margin={{ left: 8, right: 16 }}>
+                    <XAxis {...chartAxis} type="number" tickFormatter={(amount: number) => fmtMoney(amount, currency)} tick={{ fill: 'rgb(var(--text-muted))', fontSize: 11 }} />
+                    <YAxis {...chartAxis} type="category" dataKey="namespace" width={100}
+                      tickFormatter={(name: string) => name.length > 16 ? name.slice(0, 16) + '…' : name}
+                      tick={{ fill: 'rgb(var(--text-secondary))', fontSize: 11 }} />
+                    <Tooltip
+                      contentStyle={chartTooltipStyle}
+                      formatter={(amount: number) => [fmtMoney(amount, currency), t('k8sRightsizing.potentialSavings')]}
+                    />
+                    <Bar isAnimationActive={false} maxBarSize={32} dataKey="potential_savings" radius={[0, 4, 4, 0]}>
+                      {namespaces.map(({ cluster_id, namespace }, index) => (
+                        <Cell key={cluster_id + '/' + namespace} fill={COLORS[index % COLORS.length]} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </figure>
+            ))}
           </div>
 
           {/* Cluster cards */}
@@ -234,19 +294,28 @@ function WorkspaceRightsizing({ base, revision }: { base: string; revision: stri
               <div className="skeleton h-20" />
             ) : visibleClusters.length === 0 && !clustersQuery.isError ? (
               <p className="text-muted text-sm">{t('k8sRightsizing.noClusters')}</p>
-            ) : visibleClusters.map(c => (
-              <div key={c.id} className="bg-subtle rounded-xl border border-strong p-4 flex items-center justify-between">
-                <div>
-                  <p className="font-medium text-primary">{c.name}</p>
-                  <p className="text-xs text-secondary mt-0.5">{[c.account_name, t('k8sRightsizing.clusterMeta', { provider: providerLabel(c.provider), region: c.region ?? '?', nodes: c.node_count ?? 0 })].filter(Boolean).join(' · ')}</p>
-                  <p className="text-xs text-muted">{t('k8sRightsizing.workloadsTracked', { count: sum.cluster_totals[c.id]?.workload_count ?? 0 })}</p>
+            ) : visibleClusters.map(c => {
+              const totals = sum.cluster_totals[c.id]
+              return (
+                <div key={c.id} className="bg-subtle rounded-xl border border-strong p-4 flex items-center justify-between">
+                  <div>
+                    <p className="font-medium text-primary">{c.name}</p>
+                    <p className="text-xs text-secondary mt-0.5">{[c.account_name, t('k8sRightsizing.clusterMeta', { provider: providerLabel(c.provider), region: c.region ?? '?', nodes: c.node_count ?? 0 })].filter(Boolean).join(' · ')}</p>
+                    <p className="text-xs text-muted">{t('k8sRightsizing.workloadsTracked', { count: totals?.workload_count ?? 0 })}
+                      {totals?.evaluated_workload_count != null && ' · ' + t('k8sRightsizing.evaluated', { count: totals.evaluated_workload_count })}</p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="font-semibold text-sm"><EstimateAmount
+                      amount={totals?.total_savings}
+                      currency={totals?.currency}
+                      missingRate={!!totals?.missing_rate_count}
+                      empty={totals?.workload_count ? pending : '—'}
+                    /></p>
+                    <p className="text-xs text-muted">{t('k8sRightsizing.savingsOpportunityHint')}</p>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <p className="text-success font-semibold text-sm">{formatEstimate(sum.cluster_totals[c.id]?.total_savings ?? 0)}</p>
-                  <p className="text-xs text-muted">{t('k8sRightsizing.savingsOpportunityHint')}</p>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}
@@ -294,9 +363,9 @@ function WorkspaceRightsizing({ base, revision }: { base: string; revision: stri
                       ) : '—'}
                     </Table.Cell>
                     <Table.Cell className="px-4 py-3">
-                      {w.potential_savings != null && w.potential_savings > 0
-                        ? <span className="text-success font-semibold">{formatEstimate(w.potential_savings)}</span>
-                        : <span className="text-muted">—</span>}
+                      <span className="text-success font-semibold">
+                        <EstimateAmount amount={w.potential_savings} currency={w.currency} missingRate={w.currency_unavailable} />
+                      </span>
                     </Table.Cell>
                     <Table.Cell className="px-4 py-3 text-secondary text-xs">{w.cpu_p95_m != null ? `${Math.round(w.cpu_p95_m)}m` : '—'}</Table.Cell>
                     <Table.Cell className="px-4 py-3 text-secondary text-xs">{w.mem_p95_mi != null ? `${Math.round(w.mem_p95_mi)}Mi` : '—'}</Table.Cell>
