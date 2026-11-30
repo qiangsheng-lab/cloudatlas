@@ -10,68 +10,7 @@ use crate::{error::AppResult, modules::auth::service::Claims, state::AppState};
 /// Both allocation views reconcile independently to the same 30-day total.
 /// Ambiguous ownership stays unallocated rather than charging every owner.
 pub async fn showback(db: &sqlx::PgPool, org_id: Uuid) -> AppResult<Value> {
-    let currency = crate::modules::billing::fx::org_currency(db, org_id).await;
-    let report: Value = sqlx::query_scalar(
-        r#"WITH period AS MATERIALIZED (
-               SELECT * FROM expenses WHERE organization_id = $1
-                   AND date BETWEEN CURRENT_DATE - 29 AND CURRENT_DATE
-           ), spend AS MATERIALIZED (SELECT * FROM period WHERE currency = $2),
-           owners AS (
-               SELECT DISTINCT c.cloud_account_id, c.cloud_resource_id, cc.id AS cost_center_id
-               FROM ci_finops_resource_ids c JOIN service_cis sc ON sc.ci_id = c.ci_id
-               JOIN services s ON s.id = sc.service_id AND s.organization_id = $1 AND s.deleted_at IS NULL
-               JOIN business_capabilities bc ON bc.organization_id = $1 AND bc.name = s.name
-               JOIN cost_centers cc ON cc.id = bc.cost_center_id AND cc.organization_id = $1
-               WHERE c.organization_id = $1 AND c.cloud_account_id IS NOT NULL
-           ), ownership AS (
-               SELECT cloud_account_id, cloud_resource_id, COUNT(*) AS owner_count,
-                      (array_agg(cost_center_id ORDER BY cost_center_id))[1] AS cost_center_id
-               FROM owners GROUP BY cloud_account_id, cloud_resource_id
-           ), attributed AS MATERIALIZED (
-               SELECT e.*, o.owner_count,
-                      CASE WHEN o.owner_count = 1 THEN o.cost_center_id END AS cost_center_id
-               FROM spend e LEFT JOIN ownership o
-                   ON o.cloud_account_id = e.cloud_account_id AND o.cloud_resource_id = e.cloud_resource_id
-           ), pools_report AS (
-               SELECT p.id AS pool_id, p.name AS pool_name, p.description AS pool_description,
-                      COALESCE(SUM(e.cost), 0) AS cost,
-                      COUNT(DISTINCT (e.cloud_account_id, e.cloud_resource_id)) FILTER (WHERE e.id IS NOT NULL) AS resource_count
-               FROM pools p LEFT JOIN spend e ON e.pool_id = p.id
-               WHERE p.organization_id = $1 AND p.deleted_at IS NULL GROUP BY p.id
-           ), centers_report AS (
-               SELECT cc.id AS cost_center_id, cc.name AS cost_center_name, cc.code AS cost_center_code,
-                      COALESCE(SUM(e.cost), 0) AS cost,
-                      COUNT(DISTINCT (e.cloud_account_id, e.cloud_resource_id)) FILTER (WHERE e.id IS NOT NULL) AS resource_count
-               FROM cost_centers cc LEFT JOIN attributed e ON e.cost_center_id = cc.id
-               WHERE cc.organization_id = $1 GROUP BY cc.id
-           ), totals AS (
-               SELECT COALESCE(SUM(cost), 0) AS total_cost,
-                      COALESCE(SUM(cost) FILTER (WHERE cost_center_id IS NULL), 0) AS cc_unallocated,
-                      COALESCE(SUM(cost) FILTER (WHERE owner_count > 1), 0) AS ambiguous_cost,
-                      COUNT(DISTINCT (cloud_account_id, cloud_resource_id)) FILTER (WHERE owner_count > 1) AS ambiguous_resources
-               FROM attributed
-           ), unallocated AS (
-               SELECT COALESCE(SUM(e.cost), 0) AS cost FROM spend e
-               WHERE NOT EXISTS (SELECT 1 FROM pools p WHERE p.id = e.pool_id
-                   AND p.organization_id = $1 AND p.deleted_at IS NULL)
-           )
-           SELECT jsonb_build_object(
-               'period_days', 30, 'start_date', CURRENT_DATE - 29, 'end_date', CURRENT_DATE,
-               'currency', $2::text, 'total_cost', t.total_cost,
-               'unallocated_cost', u.cost,
-               'unallocated_pct', CASE WHEN t.total_cost > 0 THEN u.cost / t.total_cost * 100 ELSE 0 END,
-               'cost_center_unallocated_cost', t.cc_unallocated,
-               'ambiguous_cost', t.ambiguous_cost, 'ambiguous_resources', t.ambiguous_resources,
-               'excluded_currency_rows', (SELECT COUNT(*) FROM period WHERE currency <> $2),
-               'by_pool', COALESCE((SELECT jsonb_agg(to_jsonb(p) || jsonb_build_object(
-                   'allocation_pct', CASE WHEN t.total_cost > 0 THEN p.cost / t.total_cost * 100 ELSE 0 END
-               ) ORDER BY p.cost DESC, p.pool_name) FROM pools_report p), '[]'::jsonb),
-               'by_cost_center', COALESCE((SELECT jsonb_agg(to_jsonb(c) || jsonb_build_object(
-                   'allocation_pct', CASE WHEN t.total_cost > 0 THEN c.cost / t.total_cost * 100 ELSE 0 END
-               ) ORDER BY c.cost DESC, c.cost_center_name) FROM centers_report c), '[]'::jsonb)
-           ) FROM totals t CROSS JOIN unallocated u"#,
-    ).bind(org_id).bind(&currency).fetch_one(db).await?;
-    Ok(report)
+    super::settlement::rolling(db, org_id).await
 }
 
 #[utoipa::path(

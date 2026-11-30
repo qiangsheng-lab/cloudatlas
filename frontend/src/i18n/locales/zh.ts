@@ -1,3 +1,5 @@
+import reconciliation from './zhReconciliation'
+import showback from './zhShowback'
 import shell from './zhShell'
 
 /** Messages loaded when the workspace opens. Shared strings are in the shell catalog. */
@@ -13,6 +15,8 @@ import ownership from './zhOwnership'
 import directory from './zhWorkspaceDirectory'
 
 export const workspace = {
+  ...reconciliation,
+  ...showback,
   ...directory,
   ...ownership,
   "relationEvidence.title_one": "1 份来源证据",
@@ -2463,7 +2467,7 @@ export const workspace = {
   'ciImport.templateHint': '模板包含 {{name}} 的全部属性和示例行。',
   'ciImport.templateHintNoType': '先选择 CI 类型才能下载对应 CSV 模板。',
   'ciImport.uploadAndImport': '上传 CSV 并导入',
-  'ciImport.serverImportHint': '单文件最多 1000 行。前 4 列:name、display_name、cloud_provider、cloud_region — 之后是类型属性列。',
+  'ciImport.serverImportHint': '每个文件最多 1000 行。可用身份标识列和属性列见该类型的导入模板。',
   'ciImport.updated': '更新',
   'ciImport.failed': '失败',
   'ciImport.rowIssues': '行级问题',
@@ -2578,7 +2582,7 @@ export const workspace = {
   'compliance.selectType': '选择 CI 类型',
   'compliance.selectGroup': '选择动态分组',
   'costCenters.capabilities': '业务能力',
-  'costCenters.capabilitiesHint': '成本中心下的财务层级 — showback 经此汇总。',
+  'costCenters.capabilitiesHint': '选择服务和生效日期，可将该服务的费用归入成本中心。',
   'costCenters.addCapability': '+ 添加能力',
   'costCenters.noCapabilities': '暂无业务能力。',
   'costCenters.costCenter': '成本中心',
@@ -2637,7 +2641,7 @@ export const workspace = {
   "help.allocation.pool.title": "分配到资源池",
   "help.allocation.pool.body": "资源池提供一种财务归属视角。通过资源管理或分配规则设置归属；后续导入的费用在没有明确分配时继承资源归属。资源池缺失或已删除的费用仍计为未分配。各资源池金额加“资源池未分配”应与总支出一致。",
   "help.allocation.center.title": "建立业务归属",
-  "help.allocation.center.body": "当前成本中心路径为：成本中心 → 业务能力 → 同名服务 → 已关联 CI → 云账单。在成本中心下创建业务能力，为其服务使用完全相同的名称，再把服务关联到 CI。已删除服务和 CI 不参与分摊；CI 必须具备正确的云账号和云资源 ID。",
+  "help.allocation.center.body": "在成本分摊中打开“维护服务归属”，选择服务、成本中心和生效日期。系统按服务与成本中心的 ID 及费用日期分配，服务改名后归属保持有效。请将服务关联到带有正确云账号和云资源 ID 的 CI。",
   "help.allocation.conflict.title": "处理多重归属",
   "help.allocation.conflict.body": "同一资产通过多个服务路径指向同一个成本中心时，只计算一次。若它指向不同成本中心，该费用在成本中心视角保持未分配，并列为归属冲突，不会自动假定分摊比例。修正服务与业务能力关系后刷新报表。资源池和成本中心是独立视角，不能将两者合计相加。",
   "help.troubleshooting.title": "常见问题与排查",
@@ -2647,7 +2651,7 @@ export const workspace = {
   "help.troubleshooting.failed.title": "任务失败或被取消",
   "help.troubleshooting.failed.body": "在数据链路、云账号或账单导入页面查看最近任务的错误，修正权限、网络或汇率问题后重试。取消或失败的任务可能保留此前成功写入的资源，因此应检查覆盖率，不能认为整个任务全部回滚。账单重试会替换资源日费用分组，不会重复追加。",
   "help.troubleshooting.difference.title": "费用金额不一致",
-  "help.troubleshooting.difference.body": "比较前先统一工作空间、币种与日期。成本分摊和数据链路采用含今天的 30 天窗口，其他页面可能使用不同区间。检查币种不一致记录、无效资源池、缺失 CI 及成本中心归属冲突。历史导入若漏了费用明细，需要重导原账期；新逻辑无法凭空恢复从未保存过的源记录。",
+  "help.troubleshooting.difference.body": "比较前请统一工作空间、币种和日期。数据链路展示最近 30 天，成本分摊还可按自然月查看。月报请核对所选快照、调整单及归属生效日期，并检查排除的币种、缺失资源池或 CI、成本中心归属冲突。历史导入若遗漏费用明细，可重新导入原账期。",
   "flow.title": "数据链路",
   "flow.subtitle": "检查云资源与账单如何进入 CMDB 和 FinOps，及时定位关联与分配缺口。",
   "flow.pipeline": "从数据接入到分析",

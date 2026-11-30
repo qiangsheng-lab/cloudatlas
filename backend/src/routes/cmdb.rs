@@ -48,6 +48,10 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/orgs/{org_id}/catalog/activity", get(cmdb::governance::activity))
         .route("/api/v1/orgs/{org_id}/catalog/costs", get(cmdb::governance::costs))
         .route("/api/v1/orgs/{org_id}/cis/{ci_id}/business-impact", get(cmdb::business_impact::business_impact))
+        .route("/api/v1/orgs/{org_id}/cmdb/reconciliation", get(cmdb::reconciliation::list_reviews))
+        .route("/api/v1/orgs/{org_id}/cmdb/reconciliation/{id}/decision", post(cmdb::reconciliation::decide))
+        .route("/api/v1/orgs/{org_id}/ci-types/{type_id}/field-authorities", get(cmdb::reconciliation::get_authorities).put(cmdb::reconciliation::set_authorities))
+        .route("/api/v1/orgs/{org_id}/cis/{ci_id}/source-evidence", get(cmdb::reconciliation::evidence))
         .route("/api/v1/orgs/{org_id}/catalog", get(cmdb::catalog::get))
         .route(
             "/api/v1/orgs/{org_id}/catalog/teams",

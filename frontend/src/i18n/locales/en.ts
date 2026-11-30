@@ -1,3 +1,5 @@
+import reconciliation from './enReconciliation'
+import showback from './enShowback'
 import shell from './enShell'
 
 /** Messages loaded when the workspace opens. Shared strings are in the shell catalog. */
@@ -13,6 +15,8 @@ import ownership from './enOwnership'
 import directory from './enWorkspaceDirectory'
 
 export const workspace = {
+  ...reconciliation,
+  ...showback,
   ...directory,
   ...ownership,
   "relationEvidence.title_one": "1 evidence source",
@@ -2464,7 +2468,7 @@ export const workspace = {
   'ciImport.templateHint': 'Template lists every {{name}} attribute with an example row.',
   'ciImport.templateHintNoType': 'Pick a CI type to download its CSV template.',
   'ciImport.uploadAndImport': 'Upload CSV & Import',
-  'ciImport.serverImportHint': 'Max 1000 rows per file. First 4 columns: name, display_name, cloud_provider, cloud_region — then the type attributes.',
+  'ciImport.serverImportHint': 'Up to 1,000 rows. Use the template for supported identity and attribute columns.',
   'ciImport.updated': 'Updated',
   'ciImport.failed': 'Failed',
   'ciImport.rowIssues': 'Row issues',
@@ -2579,7 +2583,7 @@ export const workspace = {
   'compliance.selectType': 'Select a CI type',
   'compliance.selectGroup': 'Select a dynamic group',
   'costCenters.capabilities': 'Business Capabilities',
-  'costCenters.capabilitiesHint': 'Financial hierarchy beneath cost centers — showback rolls up through these.',
+  'costCenters.capabilitiesHint': 'Select a service and an effective date to assign its expenses to a cost center.',
   'costCenters.addCapability': '+ Add Capability',
   'costCenters.noCapabilities': 'No business capabilities yet.',
   'costCenters.costCenter': 'Cost Center',
@@ -2638,7 +2642,7 @@ export const workspace = {
   "help.allocation.pool.title": "Allocate to resource pools",
   "help.allocation.pool.body": "Pools provide one financial ownership view. Assign resources through resource management or assignment rules. Bills imported afterward inherit resource ownership when an expense has no explicit assignment. Expenses whose pool is missing or deleted remain unallocated. Pool totals plus pool-unallocated cost reconcile to total spend.",
   "help.allocation.center.title": "Connect business ownership",
-  "help.allocation.center.body": "The current cost-center path is Cost Center → Business Capability → same-named Service → linked CI → cloud bill. Create the capability under the intended cost center, use exactly the same name for its service, then link that service to the CI. Deleted services and CIs do not participate. A CI must carry the correct cloud account and resource ID.",
+  "help.allocation.center.body": "In Showback, open Manage service assignments. Choose the service, its cost center and an effective date. Allocation uses those IDs and the expense date, so renaming the service keeps its assignment. Link the service to a CI with the correct cloud account and resource ID.",
   "help.allocation.conflict.title": "Review ambiguous ownership",
   "help.allocation.conflict.body": "Multiple service paths to the same cost center count once. If one asset maps to different cost centers, its cost remains unallocated for the cost-center view and is shown as ambiguous; no automatic split is assumed. Correct the service/capability links, then refresh Showback. Pool and cost-center views are independent: do not add their totals together.",
   "help.troubleshooting.title": "Troubleshooting",
@@ -2648,7 +2652,7 @@ export const workspace = {
   "help.troubleshooting.failed.title": "A task failed or was cancelled",
   "help.troubleshooting.failed.body": "Open the latest job error in Data Flow, Cloud Accounts or Billing Import. Fix permission, connectivity or exchange-rate issues before retrying. A cancelled or failed task can leave earlier successful resources in place; review coverage rather than assuming all work was undone. A successful retry replaces daily billing groups and does not duplicate them.",
   "help.troubleshooting.difference.title": "Totals do not agree",
-  "help.troubleshooting.difference.body": "Compare the same workspace, currency and dates. Showback and Data Flow use an inclusive 30-day window; other pages may use different ranges. Check excluded currencies, missing pools, missing CIs and ambiguous cost-center ownership. For older imports affected by missing line items, re-import the original billing window. New logic does not reconstruct source lines that were never stored.",
+  "help.troubleshooting.difference.body": "Compare the same workspace, currency and dates. Data Flow uses the last 30 days. Showback offers that window and calendar months. For monthly reports, also check the selected snapshot, adjustments and effective dates. Inspect excluded currencies, missing pools or CIs, and conflicting cost-center assignments. Re-import the original billing period if an older import omitted line items.",
   "flow.title": "Data Flow",
   "flow.subtitle": "See how cloud inventory and billing become trustworthy asset and cost data.",
   "flow.pipeline": "From source to insight",

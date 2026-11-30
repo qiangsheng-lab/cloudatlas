@@ -444,14 +444,11 @@ The **Cost Map** provides four visual views of your cloud spend:
 
 ### 7.3 Showback
 
-The **Showback** page generates allocation reports that attribute costs to internal teams for cross-charge reporting.
+Open **Showback** for a rolling 30-day view, or select a calendar month. The pool and cost-center views each reconcile to the report total. Multiple paths to the same center count once. Spend with conflicting centers stays unallocated.
 
-1. Go to **Showback** in the sidebar.
-2. The report breaks down the last 30 days of spend by:
-   - **Pool allocation** — each pool's share of total spend
-   - **Cost center allocation** — via business capabilities → services → CIs → expenses join
-3. View `allocation_pct` per bucket and unallocated cost summary.
-4. Export to CSV to share with finance.
+In **Showback**, a finance manager can select a service and cost center and set the first billing date for the assignment. Service and cost-center IDs identify the relationship across renames. A later effective date moves subsequent expenses to the new center. At upgrade, a uniquely matching legacy service and capability retain their cutover attribution for existing bills. The assignment history labels this inferred baseline.
+
+Close a completed month to issue a numbered snapshot of the report, applied rules and adjustments. Reopen with a reason to prepare a correction. Prior issued versions remain available in the month selector. To record a later refund, select its posting month, enter a negative adjustment and reference the original month and supporting document. Check that the refund has not already been included in the imported bill.
 
 ### 7.4 Budgets & Quotas
 
@@ -948,23 +945,10 @@ Templates serve as blueprints when creating new services — the template define
 
 **CI Import** allows bulk-importing configuration items into the CMDB using CSV data.
 
-**Import workflow:**
-
-1. Go to **CI Import** in the sidebar.
-2. Set **default values**:
-   - Default CI type (applied to all rows unless overridden)
-   - Default lifecycle state (e.g., `active`)
-3. Provide CSV data:
-   - **Paste** CSV directly into the text area, or
-   - **Upload** a `.csv` file, or
-   - Click **Load example** to see the expected format
-4. Click **Parse** to preview the first 10 rows.
-5. Review the preview table for correctness.
-6. Click **Import** (up to 500 CIs per batch).
-7. Review the import result summary:
-   - **Created** — successfully imported CIs
-   - **Skipped** — duplicates or already-existing CIs
-   - **Errors** — rows that failed validation with per-row error details
+1. Select the target CI type and download its CSV template. The importer accepts up to 1,000 rows per file.
+2. For repeat imports, supply a stable `source_id` column and enter the same **CSV source name** each time. A CloudAtlas `ci_id`, an account/resource ID pair or a complete model unique key can identify an existing CI.
+3. Choose whether to skip or update existing CIs and upload the file. A name-only candidate or conflicting stable matches go to identity review. Inspect the row results and follow the review link.
+4. In **External CMDB → Identity review**, compare the source observation and candidate accounts. Link to an existing CI, create a separate CI when permitted, or ignore the observation. Record a reason. The decisions appear in the review history.
 
 ### 9.9 Inventory Stats
 
@@ -1013,9 +997,11 @@ The **CMDB Audit Log** records every create, update, and delete operation on CIs
    - **Config** — provider-specific JSON (endpoint, credentials, mapping), validated on save
 3. Save.
 
-**Running discovery:**
+**Pulling and reconciling records**
 
-Click **Run Discovery** to scan your active cloud accounts and reconcile discovered CIs against external systems. The result banner reports the discovery status and the number of active accounts processed.
+Preview a pull with **Dry run**, then use **Sync now**. Remote object identifiers are scoped to the connection and CI type. When the remote inventory provides the CloudAtlas cloud-account UUID and a native resource identifier, map both via `field_mapping.cloud_account_id` and `field_mapping.cloud_resource_id`. Otherwise, configure model unique attributes or review a potential match. Legacy identifiers without established source ownership require review. Inspect pending records in **Identity review** and choose the candidate by its stable identifiers.
+
+Under **Field authority by CI type**, select the source for a managed field. The default policy preserves manual corrections across refreshes. Explicitly assigning an external or named CSV source lets that source supply the effective value on its next import. Both the incoming observation and the stored value remain inspectable. Authorized CMDB managers can open **Source evidence and field ownership** in a CI's details to see observations, effective field sources and decision history.
 
 | Provider | Typical use |
 |---|---|
@@ -1299,7 +1285,7 @@ The page displays cost centers in a nested tree with indentation. Each row shows
    - **Description**: Purpose of this cost center
 3. Save.
 
-Cost centers are used in the [Showback](#73-showback) report to allocate costs to business units via the chain: business capabilities → services → CIs → expenses.
+Use [Showback](#73-showback) to assign a service to a cost center from an effective billing date. A business capability can optionally link to a service by ID.
 
 ### 11.4 Alerts
 
@@ -1740,6 +1726,6 @@ Discovery writes the CI and resource projection in one transaction. A failed pro
 
 ### Allocation rules and existing data
 
-Pool and cost-center views reconcile **independently** to total spend; never add the two views together. Cost-center ownership follows **Cost Center → Business Capability → same-named Service → CI → account-scoped bill**. Multiple paths to the same center count once. Conflicting centers leave the resource unallocated and surface its ambiguous cost for review. Deleted services and CIs do not participate.
+Pool and cost-center views reconcile **independently** to total spend; never add the two views together. Cost-center ownership follows the effective-dated service assignment, CI binding and account-scoped billing identity. Multiple paths to one center count once. Conflicting centers remain unallocated. Live reports use active service/CI bindings. Issued monthly snapshots preserve the result even when these bindings subsequently change.
 
 These changes do not automatically modify historical bills or cloud resources. If previous imports discarded additional daily line items, re-import the relevant original billing period after checking the workspace currency and exchange rates. Changing currency alone does not convert historical data. Source data that was never stored cannot be reconstructed locally.

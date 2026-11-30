@@ -1,3 +1,5 @@
+import { Input } from '@cloudflare/kumo/components/input'
+import { Link } from 'react-router-dom'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
 import { useState, useRef } from 'react'
@@ -27,20 +29,25 @@ interface ServerImportResult {
   created: number
   updated: number
   skipped: number
+  pending?: number
   failed: number
   conflict_strategy: string
   results: RowResult[]
 }
 
 export default function CIImport() {
+  const orgId = useOrgStore(state => state.currentOrg?.id)
+  return orgId ? <ImportForOrg key={orgId} orgId={orgId} /> : null
+}
+
+function ImportForOrg({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const { currentOrg } = useOrgStore()
-  const orgId = currentOrg?.id
 
   const [selectedTypeId, setSelectedTypeId] = useState('')
   const [conflictStrategy, setConflictStrategy] = useState<'skip' | 'upsert'>('skip')
   const [result, setResult] = useState<ServerImportResult | null>(null)
+  const [sourceName, setSourceName] = useState('')
   const [uploadError, setUploadError] = useState('')
   const [selectedFileName, setSelectedFileName] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
@@ -57,6 +64,7 @@ export default function CIImport() {
   const importMutation = useMutation({
     mutationFn: async (file: File) => {
       const form = new FormData()
+      if (sourceName.trim()) form.append('source_name', sourceName.trim())
       form.append('file', file)
       form.append('ci_type_id', selectedTypeId)
       form.append('conflict_strategy', conflictStrategy)
@@ -72,6 +80,7 @@ export default function CIImport() {
       setUploadError('')
       queryClient.invalidateQueries({ queryKey: ['cmdb', orgId] })
       queryClient.invalidateQueries({ queryKey: ['cis', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['cmdb-reconciliation', orgId] })
     },
     onError: (err: any) => {
       setUploadError(
@@ -139,6 +148,8 @@ export default function CIImport() {
             />
           </div>
         </div>
+        <Input label={t('reconcile.csvName')} value={sourceName} onChange={e => setSourceName(e.target.value)} maxLength={80} />
+        <p className="text-xs text-muted">{t('reconcile.csvHint')}</p>
         <div className="flex items-center gap-3">
           <Button
             onClick={downloadTemplate}
@@ -162,7 +173,7 @@ export default function CIImport() {
           <Button
             variant="primary"
             onClick={() => fileRef.current?.click()}
-            disabled={!selectedTypeId || importMutation.isPending}
+            disabled={!selectedTypeId || importMutation.isPending || (!!sourceName.trim() && !/^[\w.-]{1,80}$/.test(sourceName.trim()))}
             data-testid="ciimport-upload-button"
           >
             {importMutation.isPending ? t('ciImport.importing') : t('ciImport.uploadAndImport')}
@@ -174,6 +185,7 @@ export default function CIImport() {
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0]
+              e.target.value = ''
               if (f) handleFileUpload(f)
             }}
           />
@@ -206,6 +218,11 @@ export default function CIImport() {
               </div>
             ))}
           </div>
+          {result.results.some(row => row.status === 'pending') && <div role="status" className="space-y-1 text-sm">
+            <p>{t('reconcile.reviewCount', { count: result.results.filter(row => row.status === 'pending').length })}</p>
+            <p className="text-secondary">{result.results.filter(row => row.status === 'pending').map(row => `#${row.row} ${row.name ?? ''}`).join(' · ')}</p>
+            <Link className="text-link" to={`/external-cmdb?org=${orgId}#reconciliation`}>{t('reconcile.title')}</Link>
+          </div>}
           {result.results.some((r) => r.status === 'error' || r.status === 'skipped') && (
             <div className="bg-danger/10 border border-danger/25 rounded-lg p-3 space-y-1 max-h-64 overflow-y-auto">
               <p className="text-xs font-medium text-danger">{t('ciImport.rowIssues')}</p>

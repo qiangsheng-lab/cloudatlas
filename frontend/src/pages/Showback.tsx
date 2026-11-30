@@ -1,12 +1,18 @@
 import { Button } from '@cloudflare/kumo/components/button'
+import { useState } from 'react'
+import { Input } from '@cloudflare/kumo/components/input'
 import { MetricCard } from '../components/shared/MetricCard'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { fmtMoney } from '../lib/format'
 import api from '../lib/api'
 import { useOrgStore } from '../store/orgStore'
-import type { ShowbackReport } from '../types'
+import { billingDateRange } from '../lib/billingDates'
+import { AssignmentRules } from '../features/showback/AssignmentRules'
+import { SettlementPanel } from '../features/showback/SettlementPanel'
+import type { LedgerReport } from '../features/showback/ledger'
+import { ReportQueryState } from '../components/shared/ReportQueryState'
 
 function BucketRow({
   name,
@@ -50,72 +56,81 @@ function BucketRow({
 export default function Showback() {
   const { t } = useTranslation()
   const { currentOrg } = useOrgStore()
-  const orgId = currentOrg?.id
+  if (!currentOrg) return <div className="empty-state">{t('showback.noOrg')}</div>
+  return <OrganizationShowback key={currentOrg.id} orgId={currentOrg.id} />
+}
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery<ShowbackReport>({
-    queryKey: ['showback', orgId],
-    enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: ShowbackReport }>(`/orgs/${orgId}/showback`)
-      return res.data
+function OrganizationShowback({ orgId }: { orgId: string }) {
+  const { t } = useTranslation()
+  const [params, setParams] = useSearchParams()
+  const month = params.get('month') || ''
+  const version = month ? params.get('version') || '' : ''
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const query = useQuery({
+    queryKey: ['showback', orgId, month, version],
+    queryFn: async ({ signal }) => {
+      const result = await api.get<{ data: LedgerReport }>(`/orgs/${orgId}/showback`, {
+        params: { month: month || undefined, version: version || undefined }, signal,
+      })
+      return result.data.data
     },
   })
-
-  if (!orgId) {
-    return <div className="text-center text-muted py-12">{t('showback.noOrg')}</div>
+  function select(period: string, revision = '') {
+    setParams(previous => {
+      const next = new URLSearchParams(previous)
+      if (period) next.set('month', period)
+      else next.delete('month')
+      if (period && revision) next.set('version', revision)
+      else next.delete('version')
+      return next
+    })
   }
+  return <div className="space-y-5">
+    <header className="page-header">
+      <div><h1 className="page-title">{t('showback.title')}</h1><p className="page-description">{t('showbackLedger.description')}</p></div>
+      <Button onClick={() => void query.refetch()} disabled={query.isFetching}>{t(query.isFetching ? 'showback.refreshing' : 'showback.refresh')}</Button>
+    </header>
+    <PeriodPicker key={month} month={month} select={select} />
+    <ReportQueryState query={query} errorMessage={t('showback.loadFailed')}>
+      {query.data && <>
+        {month && <SettlementPanel key={month + '/' + version} orgId={orgId} month={month} version={version}
+          report={query.data} selectVersion={v => select(month, v)} />}
+        <ReportBody report={query.data} />
+        {query.data.can_manage && !version && <div>
+          <Button aria-expanded={rulesOpen} onClick={() => setRulesOpen(!rulesOpen)}>{t('showbackLedger.manageRules')}</Button>
+          {rulesOpen && <div className="mt-3"><AssignmentRules orgId={orgId} /></div>}
+        </div>}
+      </>}
+    </ReportQueryState>
+  </div>
+}
 
-  if (isLoading) return <div className="space-y-4" role="status" aria-label={t('common.loading')}><div className="skeleton h-12" /><div className="skeleton h-48" /></div>
-  if (isError && !data) return <div className="panel p-5" role="alert"><p className="text-danger">{t('showback.loadFailed')}</p><Button className="mt-4" onClick={() => refetch()}>{t('showback.refresh')}</Button></div>
+function PeriodPicker({ month, select }: { month: string; select: (period: string) => void }) {
+  const { t } = useTranslation()
+  const [draft, setDraft] = useState(month || billingDateRange(null).endDate.slice(0, 7))
+  return <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); select(draft) }}>
+    <Input label={t('showbackLedger.month')} type="month" placeholder="YYYY-MM" pattern="[0-9]{4}-(0[1-9]|1[0-2])"
+      required value={draft} onChange={e => setDraft(e.target.value)} />
+    <Button type="submit" disabled={!draft}>{t('showbackLedger.viewMonth')}</Button>
+    <Button type="button" aria-pressed={!month} onClick={() => select('')}>{t('showbackLedger.rolling')}</Button>
+  </form>
+}
 
-  const report = data ?? {
-    period_days: 30,
-    total_cost: 0,
-    currency: 'USD',
-    unallocated_cost: 0,
-    unallocated_pct: 0,
-    by_pool: [],
-    by_cost_center: [],
-    cost_center_unallocated_cost: 0,
-    ambiguous_cost: 0,
-    ambiguous_resources: 0,
-    excluded_currency_rows: 0,
-  }
-
-  const allocated_pct = report.total_cost > 0 ? Math.max(0, 100 - report.unallocated_pct) : 0
+function ReportBody({ report }: { report: LedgerReport }) {
+  const { t } = useTranslation()
+  const allocatedPct = report.total_cost !== 0 ? 100 - report.unallocated_pct : null
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('showback.title')}</h1>
-          <p className="text-sm text-muted mt-1">
-            {t('showback.subtitle')}
-          </p>
-        </div>
-        <Button
-          onClick={() => refetch()}
-          disabled={isFetching}
-        >
-          {isFetching ? t('showback.refreshing') : t('showback.refresh')}
-        </Button>
-      </div>
-
-      {isError && (
-        <div className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
-          {t('showback.loadFailed')}
-        </div>
-      )}
-
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
         <MetricCard
           label={t('showback.totalSpend')}
           value={fmtMoney(report.total_cost, report.currency)}
-          detail={t('showback.periodDays', { days: report.period_days })}
+          detail={report.start_date && report.end_date ? `${report.start_date} – ${report.end_date}` : t('showback.periodDays', { days: report.period_days })}
         />
         <MetricCard
           label={t('showback.allocated')}
-          value={`${allocated_pct.toFixed(1)}%`}
+          value={allocatedPct === null ? '—' : `${allocatedPct.toFixed(1)}%`}
           detail={t('showback.allocatedDetail')}
         />
         <MetricCard
@@ -148,9 +163,7 @@ export default function Showback() {
             <span className="text-xs text-muted">{t('showback.bucketCount', { count: report.by_pool.length })}</span>
           </div>
 
-          {isLoading ? (
-            <div className="text-sm text-muted py-8">{t('common.loading')}</div>
-          ) : report.by_pool.length === 0 ? (
+          {report.by_pool.length === 0 ? (
             <div className="text-sm text-muted py-8">{t('showback.noPoolAllocations')}</div>
           ) : (
             <div>
@@ -180,9 +193,7 @@ export default function Showback() {
             <span className="text-xs text-muted">{t('showback.bucketCount', { count: report.by_cost_center.length })}</span>
           </div>
 
-          {isLoading ? (
-            <div className="text-sm text-muted py-8">{t('common.loading')}</div>
-          ) : report.by_cost_center.length === 0 ? (
+          {report.by_cost_center.length === 0 ? (
             <div className="text-sm text-muted py-8">{t('showback.noCostCenterAllocations')}</div>
           ) : (
             <div>

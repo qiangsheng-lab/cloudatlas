@@ -77,7 +77,23 @@ pub(super) fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/orgs/{org_id}/showback",
-            get(expense::handlers::showback_report),
+            get(expense::settlement::report),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/showback/assignments",
+            get(expense::settlement::assignments).post(expense::settlement::assign),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/showback/periods/{month}/close",
+            post(expense::settlement::close),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/showback/periods/{month}/reopen",
+            post(expense::settlement::reopen),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/showback/periods/{month}/adjustments",
+            post(expense::settlement::adjust),
         )
         .route(
             "/api/v1/orgs/{org_id}/expenses/cost-map",

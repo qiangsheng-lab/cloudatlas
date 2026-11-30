@@ -24,7 +24,9 @@ use crate::{
     state::AppState,
 };
 
+use super::reconciliation::{self, Observation, SourceObject};
 use super::validation::{self, AttrDef};
+use sha2::{Digest, Sha256};
 
 async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
@@ -37,7 +39,16 @@ async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> Ap
 }
 
 /// Fixed leading columns every template carries, before the dynamic attributes.
-const FIXED_COLUMNS: [&str; 4] = ["name", "display_name", "cloud_provider", "cloud_region"];
+const FIXED_COLUMNS: [&str; 8] = [
+    "name",
+    "display_name",
+    "cloud_provider",
+    "cloud_region",
+    "ci_id",
+    "cloud_account_id",
+    "cloud_resource_id",
+    "source_id",
+];
 
 // ─── Import template ─────────────────────────────────────────────────────────
 
@@ -212,6 +223,7 @@ pub async fn cis_import_csv(
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut ci_type_id: Option<Uuid> = None;
     let mut strategy = "skip".to_string();
+    let mut source_name = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -232,6 +244,16 @@ pub async fn cis_import_csv(
                     .await
                     .map_err(|e| AppError::Validation(format!("cannot read ci_type_id: {e}")))?;
                 ci_type_id = Uuid::parse_str(raw.trim()).ok();
+            }
+            "source_name" => {
+                let name = field
+                    .text()
+                    .await
+                    .map_err(|_| AppError::Validation("Invalid source_name".into()))?;
+                if !reconciliation::valid_source_name(&name) {
+                    return Err(AppError::Validation("Invalid CSV source_name".into()));
+                }
+                source_name = Some(name);
             }
             "conflict_strategy" => {
                 let raw = field.text().await.map_err(|e| {
@@ -275,6 +297,7 @@ pub async fn cis_import_csv(
     let mut created = 0usize;
     let mut updated = 0usize;
     let mut skipped = 0usize;
+    let mut pending = 0usize;
     let mut failed = 0usize;
     let mut row_idx = 0usize;
 
@@ -298,6 +321,10 @@ pub async fn cis_import_csv(
         let mut display_name: Option<String> = None;
         let mut cloud_provider: Option<String> = None;
         let mut cloud_region: Option<String> = None;
+        let mut ci_id = None;
+        let mut cloud_account_id = None;
+        let mut cloud_resource_id = None;
+        let mut source_id = None;
         let mut meta = serde_json::Map::new();
         let mut row_error: Option<String> = None;
 
@@ -311,6 +338,13 @@ pub async fn cis_import_csv(
             }
             match header {
                 "name" => name = cell,
+                "id" | "ci_id" | "cloud_account_id" => match cell.parse::<Uuid>() {
+                    Ok(id) if header == "cloud_account_id" => cloud_account_id = Some(id),
+                    Ok(id) => ci_id = Some(id),
+                    Err(_) => row_error = Some(format!("Invalid {header}")),
+                },
+                "cloud_resource_id" => cloud_resource_id = Some(cell),
+                "source_id" => source_id = Some(cell),
                 "display_name" => display_name = Some(cell),
                 "cloud_provider" => cloud_provider = Some(cell),
                 "cloud_region" => cloud_region = Some(cell),
@@ -341,117 +375,67 @@ pub async fn cis_import_csv(
             continue;
         }
 
-        let meta_value = Value::Object(meta);
-
-        // T1 validation.
-        if let Err(errors) = validation::validate_meta(&attr_defs, &meta_value) {
+        if source_id.is_some() && source_name.is_none() {
             failed += 1;
-            let msgs: Vec<Value> = errors.iter().map(|ve| ve.to_json()).collect();
-            results
-                .push(json!({ "row": row_idx, "name": name, "status": "error", "errors": msgs }));
+            results.push(json!({"row":row_idx,"name":name,"status":"error","error":"source_id requires a named CSV source"}));
             continue;
         }
-
-        // T2 unique check (create path; upsert resolves the conflict instead).
-        // Falls back to a same-name match within the CI type when no unique
-        // constraint is configured — a CSV re-run must not double-import.
-        let unique_hit =
-            validation::check_unique_constraints(&state.db, org_id, ci_type_id, &meta_value, None)
-                .await;
-        let existing_id: Option<Uuid> = match unique_hit {
-            Ok(()) => sqlx::query_scalar::<_, Uuid>(
-                r#"SELECT id FROM cis
-                   WHERE organization_id = $1 AND ci_type_id = $2 AND name = $3 AND deleted_at IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(org_id)
-            .bind(ci_type_id)
-            .bind(&name)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None),
-            Err(AppError::Structured(_, code, _, details)) if code == "ERR_DUPLICATE" => {
-                details
-                    .get("existing_ci_id")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| Uuid::parse_str(s).ok())
-            }
-            Err(e) => {
-                failed += 1;
-                results.push(json!({ "row": row_idx, "name": name, "status": "error", "error": e.to_string() }));
-                continue;
-            }
+        let observation = Observation {
+            name: name.clone(),
+            meta: Value::Object(meta),
+            ci_id,
+            cloud_account_id,
+            cloud_resource_id,
+            cloud_provider,
+            cloud_region,
+            display_name,
+            skip_existing: strategy == "skip",
         };
-
-        if let Some(existing) = existing_id {
-            if strategy == "skip" {
-                skipped += 1;
-                results.push(json!({ "row": row_idx, "name": name, "status": "skipped", "reason": "duplicate of existing CI" }));
-                continue;
+        let key = if let Some(key) = source_id {
+            format!("id:{key}")
+        } else if let Some(id) = ci_id {
+            format!("ci:{id}")
+        } else if let (Some(account), Some(resource)) =
+            (cloud_account_id, &observation.cloud_resource_id)
+        {
+            format!("cloud:{account}:{resource}")
+        } else {
+            // An anonymous file has no durable object IDs. Dedupe exact evidence only;
+            // edited namesake rows must be resolved using model keys or a review.
+            let mut content = json!(observation);
+            if let Some(fields) = content.as_object_mut() {
+                fields.remove("skip_existing");
             }
-            // upsert: merge meta + refresh identity fields.
-            let res = sqlx::query(
-                r#"UPDATE cis
-                   SET meta = meta || $3,
-                       display_name = COALESCE($4, display_name),
-                       cloud_region = COALESCE($5, cloud_region),
-                       updated_at = NOW()
-                   WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL"#,
+            format!(
+                "row:{}",
+                hex::encode(Sha256::digest(content.to_string().as_bytes()))
             )
-            .bind(existing)
-            .bind(org_id)
-            .bind(&meta_value)
-            .bind(display_name.as_deref())
-            .bind(cloud_region.as_deref())
-            .execute(&state.db)
-            .await;
-            match res {
-                Ok(_) => {
-                    updated += 1;
-                    results.push(json!({ "row": row_idx, "name": name, "status": "updated", "ci_id": existing }));
+        };
+        let item = SourceObject {
+            org: org_id,
+            model: ci_type_id,
+            source: format!("csv:{}", source_name.as_deref().unwrap_or("manual")),
+            external_id: key,
+            observed: observation,
+        };
+        match reconciliation::ingest(&state.db, &item, false, Some(user_id)).await {
+            Ok(outcome) => {
+                match outcome.status {
+                    "created" => created += 1,
+                    "updated" => updated += 1,
+                    "pending" => pending += 1,
+                    _ => skipped += 1,
                 }
-                Err(e) => {
-                    failed += 1;
-                    results.push(json!({ "row": row_idx, "name": name, "status": "error", "error": e.to_string() }));
-                }
+                results.push(json!({"row":row_idx,"name":name,"status":outcome.status,
+                    "ci_id":outcome.ci_id,"review_id":outcome.review_id,"reason":outcome.reason}));
             }
-            continue;
-        }
-
-        let res = sqlx::query(
-            r#"INSERT INTO cis (organization_id, ci_type_id, name, display_name, cloud_provider, cloud_region, meta, lifecycle_state, discovered_at)
-               VALUES ($1, $2, $3, $4,
-                       CASE WHEN $5::text IS NULL THEN NULL ELSE $5::cloud_provider END,
-                       $6, $7, 'active', NOW())
-               RETURNING id"#,
-        )
-        .bind(org_id)
-        .bind(ci_type_id)
-        .bind(&name)
-        .bind(display_name.as_deref())
-        .bind(cloud_provider.as_deref())
-        .bind(cloud_region.as_deref())
-        .bind(&meta_value)
-        .fetch_optional(&state.db)
-        .await;
-
-        match res {
-            Ok(Some(row)) => {
-                created += 1;
-                let id: Uuid = row.try_get("id").unwrap_or_default();
-                super::handlers::audit_import_row(&state.db, org_id, Some(user_id), id, &name)
-                    .await;
-                results.push(
-                    json!({ "row": row_idx, "name": name, "status": "created", "ci_id": id }),
-                );
-            }
-            Ok(None) => {
-                skipped += 1;
-                results.push(json!({ "row": row_idx, "name": name, "status": "skipped", "reason": "conflict: skipped" }));
-            }
-            Err(e) => {
+            Err(err) => {
                 failed += 1;
-                results.push(json!({ "row": row_idx, "name": name, "status": "error", "error": e.to_string() }));
+                let details = match &err {
+                    AppError::Structured(_, _, _, data) => Some(data),
+                    _ => None,
+                };
+                results.push(json!({"row":row_idx,"name":name,"status":"error","error":err.to_string(),"details":details}));
             }
         }
     }
@@ -462,6 +446,7 @@ pub async fn cis_import_csv(
             "created": created,
             "updated": updated,
             "skipped": skipped,
+            "pending": pending,
             "failed": failed,
             "conflict_strategy": strategy,
             "results": results,
@@ -582,7 +567,7 @@ pub async fn cis_export_csv(
 
     let sql = format!(
         r#"SELECT c.id, c.name, c.display_name, c.cloud_provider::text AS cloud_provider,
-                  c.cloud_region, c.cloud_resource_id, c.lifecycle_state::text AS lifecycle_state,
+                  c.cloud_account_id,c.cloud_region, c.cloud_resource_id, c.lifecycle_state::text AS lifecycle_state,
                   c.tags, c.meta, c.created_at
            FROM cis c WHERE {}
            ORDER BY c.created_at DESC
@@ -617,6 +602,7 @@ pub async fn cis_export_csv(
         "cloud_provider",
         "cloud_region",
         "cloud_resource_id",
+        "cloud_account_id",
         "lifecycle_state",
         "tags",
         "meta",
@@ -643,6 +629,10 @@ pub async fn cis_export_csv(
                 .unwrap_or_default(),
             r.try_get::<Option<String>, _>("cloud_resource_id")
                 .unwrap_or(None)
+                .unwrap_or_default(),
+            r.try_get::<Option<Uuid>, _>("cloud_account_id")
+                .unwrap_or_default()
+                .map(|id| id.to_string())
                 .unwrap_or_default(),
             r.try_get::<String, _>("lifecycle_state")
                 .unwrap_or_default(),

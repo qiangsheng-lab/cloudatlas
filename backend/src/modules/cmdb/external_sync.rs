@@ -2,12 +2,12 @@
 //!
 //! Pulls/pushes CI records between CloudAtlas and an external CMDB
 //! (generic REST / ServiceNow Table API). Records map through
-//! the config's `field_mapping`; the remote id is anchored on
-//! `meta.external_id` so re-runs upsert instead of duplicating.
+//! the config's `field_mapping`; the connector and remote ID identify a source observation.
 //!
 //! The mapping/request-building logic is pure and unit-tested; the HTTP layer
 //! stays thin (30s timeout, bounded pages).
 
+use super::reconciliation::{self, Observation, SourceObject};
 use axum::{
     extract::{Extension, Path, State},
     Json,
@@ -97,7 +97,14 @@ pub fn map_record(mapping: &Value, record: &Value) -> Option<(String, String, Va
             })
     };
 
+    let raw_id = obj.get(mapping.get("external_id")?.as_str()?)?;
+    if !(raw_id.is_string() || raw_id.is_number()) {
+        return None;
+    }
     let external_id = get_mapped("external_id")?;
+    if external_id.trim().is_empty() {
+        return None;
+    }
     let name = get_mapped("name").unwrap_or_else(|| format!("ext-{external_id}"));
     let display_name = get_mapped("display_name");
 
@@ -119,6 +126,32 @@ pub fn map_record(mapping: &Value, record: &Value) -> Option<(String, String, Va
         meta_value["external_display_name"] = json!(dn);
     }
     Some((external_id, name, meta_value))
+}
+
+/// A configured cloud identity must be complete in each source observation. Using
+/// a bare provider resource ID across accounts can match two unrelated assets.
+fn mapped_cloud_identity(
+    mapping: &Value,
+    record: &Value,
+) -> AppResult<(Option<Uuid>, Option<String>)> {
+    if mapping.get("cloud_account_id").is_none() && mapping.get("cloud_resource_id").is_none() {
+        return Ok((None, None));
+    }
+    let field = |key: &str| {
+        mapping
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|name| record.get(name))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let account = field("cloud_account_id")
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(|| AppError::Validation("Missing or invalid mapped cloud account ID".into()))?;
+    let resource = field("cloud_resource_id")
+        .ok_or_else(|| AppError::Validation("Missing mapped cloud resource ID".into()))?;
+    Ok((Some(account), Some(resource.into())))
 }
 
 /// Build the (method, url, body, headers) of one pull page request.
@@ -226,6 +259,7 @@ pub struct PullOutcome {
     pub updated: u64,
     pub unchanged: u64,
     pub failed: u64,
+    pub pending: u64,
     pub samples: Vec<Value>,
 }
 
@@ -248,6 +282,7 @@ pub async fn pull_once(
         updated: 0,
         unchanged: 0,
         failed: 0,
+        pending: 0,
         samples: Vec::new(),
     };
 
@@ -290,80 +325,69 @@ pub async fn pull_once(
                 continue;
             };
 
-            let existing = sqlx::query_as::<_, (Uuid, Value)>(
-                r#"SELECT id, meta FROM cis
-                   WHERE organization_id = $1 AND ci_type_id = $2
-                     AND meta->>'external_id' = $3 AND deleted_at IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(cfg.org_id)
-            .bind(ci_type_id)
-            .bind(&external_id)
-            .fetch_optional(db)
-            .await?;
-
-            match existing {
-                None => {
-                    outcome.created += 1;
+            // The source record owns the external ID; it is never a global meta key.
+            let mut attributes = meta;
+            if let Some(map) = attributes.as_object_mut() {
+                map.remove("external_id");
+            }
+            let display_name = attributes
+                .get("external_display_name")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let (cloud_account_id, cloud_resource_id) = match mapped_cloud_identity(
+                &cfg.field_mapping,
+                record,
+            ) {
+                Ok(ids) => ids,
+                Err(err) => {
+                    outcome.failed += 1;
                     if outcome.samples.len() < 20 {
-                        outcome.samples.push(json!({
-                            "external_id": external_id, "name": name, "action": "create",
-                            "remote": record,
-                        }));
+                        outcome.samples.push(json!({"action":"error","external_id":external_id,"error":err.to_string()}));
                     }
-                    if !dry_run {
-                        let res = sqlx::query(
-                            r#"INSERT INTO cis (organization_id, ci_type_id, name, meta, tags, lifecycle_state, discovered_at)
-                               VALUES ($1, $2, $3, $4, '{}'::jsonb, 'active', NOW())"#,
-                        )
-                        .bind(cfg.org_id)
-                        .bind(ci_type_id)
-                        .bind(&name)
-                        .bind(&meta)
-                        .execute(db)
-                        .await;
-                        if let Err(e) = res {
-                            tracing::warn!(config = %cfg.id, external_id = %external_id, error = %e, "external CMDB pull insert failed");
-                            outcome.created -= 1;
-                            outcome.failed += 1;
-                        }
+                    continue;
+                }
+            };
+            let item = SourceObject {
+                org: cfg.org_id,
+                model: ci_type_id,
+                source: format!("external:{}", cfg.id),
+                external_id: external_id.clone(),
+                observed: Observation {
+                    name: name.clone(),
+                    meta: attributes,
+                    ci_id: None,
+                    cloud_account_id,
+                    cloud_resource_id,
+                    cloud_provider: None,
+                    cloud_region: None,
+                    display_name,
+                    skip_existing: false,
+                },
+            };
+            match reconciliation::ingest(db, &item, dry_run, None).await {
+                Ok(result) => {
+                    match result.status {
+                        "created" => outcome.created += 1,
+                        "updated" => outcome.updated += 1,
+                        "pending" => outcome.pending += 1,
+                        _ => outcome.unchanged += 1,
+                    }
+                    if outcome.samples.len() < 20 && result.status != "unchanged" {
+                        let action = match result.status {
+                            "created" => "create",
+                            "updated" => "update",
+                            other => other,
+                        };
+                        outcome.samples.push(json!({"external_id":external_id,"name":name,"action":action,
+                            "ci_id":result.ci_id,"review_id":result.review_id,"reason":result.reason,"remote":record}));
                     }
                 }
-                Some((ci_id, existing_meta)) => {
-                    // Shallow-merge: incoming keys win; existing extra keys stay.
-                    let mut merged = existing_meta.as_object().cloned().unwrap_or_default();
-                    if let Some(incoming) = meta.as_object() {
-                        for (k, v) in incoming {
-                            merged.insert(k.clone(), v.clone());
-                        }
+                Err(err) => {
+                    outcome.failed += 1;
+                    if outcome.samples.len() < 20 {
+                        outcome.samples.push(json!({"external_id":external_id,"name":name,"action":"error","error":err.to_string()}));
                     }
-                    let merged_value = Value::Object(merged);
-                    if merged_value == existing_meta {
-                        outcome.unchanged += 1;
-                    } else {
-                        outcome.updated += 1;
-                        if outcome.samples.len() < 20 {
-                            outcome.samples.push(json!({
-                                "external_id": external_id, "name": name, "action": "update",
-                                "diff": { "local_meta": existing_meta, "remote_meta": meta },
-                            }));
-                        }
-                        if !dry_run {
-                            let res = sqlx::query(
-                                "UPDATE cis SET meta = $3, updated_at = NOW() WHERE id = $1 AND organization_id = $2",
-                            )
-                            .bind(ci_id)
-                            .bind(cfg.org_id)
-                            .bind(&merged_value)
-                            .execute(db)
-                            .await;
-                            if let Err(e) = res {
-                                tracing::warn!(config = %cfg.id, external_id = %external_id, error = %e, "external CMDB pull update failed");
-                                outcome.updated -= 1;
-                                outcome.failed += 1;
-                            }
-                        }
-                    }
+                    tracing::warn!(config=%cfg.id, external_id, error=%err, "External CI reconciliation failed");
                 }
             }
         }
@@ -380,7 +404,7 @@ pub async fn pull_once(
 
 /// Push locally-changed CIs (updated_at > last_synced_at, cap 200) back to the
 /// external system. The reverse field mapping sends `meta` values out; the
-/// remote record id comes from `meta.external_id`.
+/// remote record ID comes from a verified binding for this connector.
 pub async fn push_once(db: &sqlx::PgPool, cfg: &SyncConfig) -> AppResult<(u64, u64)> {
     let ci_type_id = cfg
         .ci_type_id
@@ -390,14 +414,12 @@ pub async fn push_once(db: &sqlx::PgPool, cfg: &SyncConfig) -> AppResult<(u64, u
         .last_synced_at
         .unwrap_or_else(|| chrono::Utc::now() - chrono::Duration::days(1));
     let rows = sqlx::query(
-        r#"SELECT name, meta FROM cis
-           WHERE organization_id = $1 AND ci_type_id = $2 AND deleted_at IS NULL
-             AND updated_at > $3
-           ORDER BY updated_at DESC LIMIT 200"#,
-    )
-    .bind(cfg.org_id)
-    .bind(ci_type_id)
-    .bind(since)
+        r#"SELECT c.name,c.meta,s.external_id FROM cis c JOIN ci_source_records s ON s.ci_id=c.id
+           AND s.organization_id=c.organization_id AND s.ci_type_id=c.ci_type_id
+           WHERE c.organization_id=$1 AND c.ci_type_id=$2 AND c.deleted_at IS NULL AND (c.updated_at>$3 OR s.decided_at>$3)
+             AND s.source=$4 AND s.state='linked'
+           ORDER BY c.updated_at DESC,c.id,s.external_id LIMIT 200"#,
+    ).bind(cfg.org_id).bind(ci_type_id).bind(since).bind(format!("external:{}",cfg.id))
     .fetch_all(db)
     .await?;
 
@@ -443,13 +465,7 @@ pub async fn push_once(db: &sqlx::PgPool, cfg: &SyncConfig) -> AppResult<(u64, u
     for row in &rows {
         let name: String = row.get("name");
         let meta: Value = row.get("meta");
-        let external_id = meta
-            .get("external_id")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let Some(external_id) = external_id else {
-            continue;
-        };
+        let external_id: String = row.get("external_id");
 
         let mut payload = serde_json::Map::new();
         payload.insert(name_remote.clone(), json!(name));
@@ -467,10 +483,15 @@ pub async fn push_once(db: &sqlx::PgPool, cfg: &SyncConfig) -> AppResult<(u64, u
             }
         }
 
-        let url = format!("{base}{path}/{external_id}");
+        let mut url = reqwest::Url::parse(&format!("{base}{path}"))
+            .map_err(|_| AppError::Validation("Invalid push URL".into()))?;
+        url.path_segments_mut()
+            .map_err(|_| AppError::Validation("Invalid push URL".into()))?
+            .pop_if_empty()
+            .push(&external_id);
         let req = client.request(
             reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::PUT),
-            &url,
+            url,
         );
         let req = apply_auth(req, &cfg.auth_config).json(&Value::Object(payload));
 
@@ -506,30 +527,38 @@ pub async fn run_sync(db: &sqlx::PgPool, cfg: &SyncConfig, trigger: &str) {
     .execute(db)
     .await;
 
-    let result = run_sync_inner(db, cfg).await;
-    let (status, created, updated, pulled, pushed, failed, error) = match result {
-        Ok(r) => ("success", r.0, r.1, r.2, r.3, r.4, None),
-        Err(e) => ("failed", 0u64, 0u64, 0u64, 0u64, 0u64, Some(e.to_string())),
+    let (counts, error) = match run_sync_inner(db, cfg).await {
+        Ok(counts) => (counts, None),
+        Err(e) => (SyncCounts::default(), Some(e.to_string())),
     };
-
+    let status = if error.is_some() {
+        "failed"
+    } else if counts.failed > 0 {
+        "partial"
+    } else if counts.pending > 0 {
+        "review_required"
+    } else {
+        "success"
+    };
     let _ = sqlx::query(
         r#"UPDATE external_cmdb_sync_logs
            SET status = $2, completed_at = NOW(), records_created = $3, records_updated = $4,
-               records_pulled = $5, records_pushed = $6, records_failed = $7, error_message = $8
+               records_pulled = $5, records_pushed = $6, records_failed = $7, error_message = $8, records_pending=$9
            WHERE id = $1"#,
     )
     .bind(log_id)
     .bind(status)
-    .bind(created as i32)
-    .bind(updated as i32)
-    .bind(pulled as i32)
-    .bind(pushed as i32)
-    .bind(failed as i32)
+    .bind(counts.created as i32)
+    .bind(counts.updated as i32)
+    .bind(counts.pulled as i32)
+    .bind(counts.pushed as i32)
+    .bind(counts.failed as i32)
     .bind(error)
+    .bind(counts.pending as i32)
     .execute(db)
     .await;
 
-    if status == "success" {
+    if matches!(status, "success" | "review_required") {
         let _ =
             sqlx::query("UPDATE external_cmdb_configs SET last_synced_at = NOW() WHERE id = $1")
                 .bind(cfg.id)
@@ -539,29 +568,32 @@ pub async fn run_sync(db: &sqlx::PgPool, cfg: &SyncConfig, trigger: &str) {
     tracing::info!(config = %cfg.id, trigger = trigger, status = status, "external CMDB sync finished");
 }
 
-async fn run_sync_inner(
-    db: &sqlx::PgPool,
-    cfg: &SyncConfig,
-) -> AppResult<(u64, u64, u64, u64, u64)> {
-    let mut created = 0u64;
-    let mut updated = 0u64;
-    let mut failed = 0u64;
+#[derive(Default)]
+struct SyncCounts {
+    created: u64,
+    updated: u64,
+    failed: u64,
+    pending: u64,
+    pulled: u64,
+    pushed: u64,
+}
 
+async fn run_sync_inner(db: &sqlx::PgPool, cfg: &SyncConfig) -> AppResult<SyncCounts> {
+    let mut counts = SyncCounts::default();
     if cfg.sync_direction == "pull" || cfg.sync_direction == "bidirectional" {
-        let outcome = pull_once(db, cfg, false, 50).await?;
-        created += outcome.created;
-        updated += outcome.updated;
-        failed += outcome.failed;
+        let r = pull_once(db, cfg, false, 50).await?;
+        counts.created = r.created;
+        counts.updated = r.updated;
+        counts.pending = r.pending;
+        counts.failed = r.failed;
+        counts.pulled = r.created + r.updated + r.unchanged + r.pending + r.failed;
     }
-
-    let mut pushed = 0u64;
     if cfg.sync_direction == "push" || cfg.sync_direction == "bidirectional" {
-        let (p, f) = push_once(db, cfg).await?;
-        pushed = p;
-        failed += f;
+        let (pushed, failed) = push_once(db, cfg).await?;
+        counts.pushed = pushed;
+        counts.failed += failed;
     }
-
-    Ok((created, updated, created + updated, pushed, failed))
+    Ok(counts)
 }
 
 // ─── HTTP handlers ───────────────────────────────────────────────────────────
@@ -611,6 +643,7 @@ pub async fn trigger_external_sync(
                     "dry_run": true,
                     "would_create": outcome.created,
                     "would_update": outcome.updated,
+            "would_review": outcome.pending,
                     "unchanged": outcome.unchanged,
                     "failed": outcome.failed,
                     "samples": outcome.samples,
@@ -675,6 +708,7 @@ pub async fn external_sync_dry_run(
         "data": {
             "would_create": outcome.created,
             "would_update": outcome.updated,
+            "would_review": outcome.pending,
             "unchanged": outcome.unchanged,
             "failed": outcome.failed,
             "samples": outcome.samples,
@@ -712,7 +746,7 @@ pub async fn external_sync_logs(
 
     let rows = sqlx::query(
         r#"SELECT id, started_at, completed_at, status, records_pulled, records_pushed,
-                  records_created, records_updated, records_failed, error_message
+                  records_created, records_updated, records_failed, records_pending, error_message
            FROM external_cmdb_sync_logs
            WHERE config_id = $1 AND organization_id = $2
            ORDER BY started_at DESC
@@ -747,6 +781,7 @@ pub async fn external_sync_logs(
                 "records_created": r.get::<i32, _>("records_created"),
                 "records_updated": r.get::<i32, _>("records_updated"),
                 "records_failed": r.get::<i32, _>("records_failed"),
+                "records_pending":r.get::<i32,_>("records_pending"),
                 "error": r.get::<Option<String>, _>("error_message"),
             })
         })

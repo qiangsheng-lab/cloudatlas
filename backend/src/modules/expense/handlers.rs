@@ -934,24 +934,6 @@ pub async fn ri_coverage(
     })))
 }
 
-/// GET /api/v1/orgs/{org_id}/showback
-///
-/// Showback/Chargeback allocation report.
-/// Returns cost breakdown by pool (with cost-center ownership) and by cost center
-/// over the last 30 days, including each bucket's share of total org spend.
-/// Intended for finance teams doing internal chargeback to business units.
-pub async fn showback_report(
-    State(state): State<AppState>,
-    Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
-
-    let report = super::reporting::showback(&state.db, org_id).await?;
-    Ok(Json(json!({ "data": report })))
-}
-
 // ─── raw_expenses_by_resource ────────────────────────────────────────────────
 
 pub async fn raw_expenses_by_resource(

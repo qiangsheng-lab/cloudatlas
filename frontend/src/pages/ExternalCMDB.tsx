@@ -1,3 +1,6 @@
+import { Reconciliation } from '../features/cmdb/Reconciliation'
+import { FieldAuthorities } from '../features/cmdb/FieldAuthorities'
+import { useReconciliationAccess as useCanManageCmdb } from '../features/cmdb/Reconciliation'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Input, InputArea } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -31,11 +34,13 @@ interface SyncLog {
   records_pushed: number
   records_created: number
   records_updated: number
+  records_pending?: number
   records_failed: number
   error?: string | null
 }
 
 interface DryRunResult {
+  would_review?: number
   would_create: number
   would_update: number
   unchanged: number
@@ -83,9 +88,13 @@ function configTemplate(provider: string): string {
 }
 
 export default function ExternalCMDB() {
+  const orgId = useOrgStore(state => state.currentOrg?.id)
+  return orgId ? <ExternalConnections key={orgId} orgId={orgId} /> : null
+}
+
+function ExternalConnections({ orgId }: { orgId: string }) {
   const queryClient = useQueryClient()
-  const { currentOrg } = useOrgStore()
-  const orgId = currentOrg?.id
+  const canManage = useCanManageCmdb(orgId)
   const { t } = useTranslation()
 
   const [showModal, setShowModal] = useState(false)
@@ -297,6 +306,11 @@ export default function ExternalCMDB() {
         </div>
       )}
 
+      {orgId && canManage && <div key={orgId}>
+        <Reconciliation org={orgId} connections={configs} />
+        <FieldAuthorities org={orgId} connections={configs} />
+      </div>}
+
       {/* Dry-run preview (T13) */}
       {dryRun && (
         <div className="bg-surface border border-edge rounded-xl p-4 mb-6 space-y-2" data-testid="extcmdb-dryrun-result">
@@ -341,6 +355,7 @@ export default function ExternalCMDB() {
                   <Table.Head className="px-4 py-3 font-medium">{t('externalCmdb.createdCol')}</Table.Head>
                   <Table.Head className="px-4 py-3 font-medium">{t('externalCmdb.updatedCol')}</Table.Head>
                   <Table.Head className="px-4 py-3 font-medium">{t('externalCmdb.pushedCol')}</Table.Head>
+                  <Table.Head className="px-4 py-3 font-medium">{t('reconcile.pending')}</Table.Head>
                   <Table.Head className="px-4 py-3 font-medium">{t('externalCmdb.failedCol')}</Table.Head>
                 </Table.Row>
               </Table.Header>
@@ -361,12 +376,13 @@ export default function ExternalCMDB() {
                               : 'bg-warning/10 text-warning'
                         }`}
                       >
-                        {l.status}
+                        {t(`externalCmdb.syncStatus.${l.status}`, { defaultValue: l.status })}
                       </span>
                     </Table.Cell>
                     <Table.Cell className="px-4 py-3 text-sm text-success">+{l.records_created}</Table.Cell>
                     <Table.Cell className="px-4 py-3 text-sm text-warning">~{l.records_updated}</Table.Cell>
                     <Table.Cell className="px-4 py-3 text-sm text-info">↑{l.records_pushed}</Table.Cell>
+                    <Table.Cell className="px-4 py-3 text-sm text-secondary">{l.records_pending ?? 0}</Table.Cell>
                     <Table.Cell className="px-4 py-3 text-sm text-danger">{l.records_failed}</Table.Cell>
                   </Table.Row>
                 ))}
