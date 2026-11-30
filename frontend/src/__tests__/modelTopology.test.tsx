@@ -65,13 +65,18 @@ describe('model topology explorer', () => {
       }
       throw new Error('Unexpected query')
     })
-    show('/model-topology')
+    show('/model-topology?org=pre')
     await screen.findByRole('heading', { name: 'Relationship overview' })
     const map = await screen.findByRole('figure', { name: 'Global topology map' })
     await act(() => vi.dynamicImportSettled())
     expect(await within(map).findByRole('button', { name: 'Source 0' })).toBeInTheDocument()
     await userEvent.click(within(map).getByRole('button', { name: 'Source 9 · Contains · Target 9' }))
-    expect(await screen.findByRole('link', { name: 'payments namespace' })).toHaveAttribute('href', '/model-topology?ci=two&view=3d')
+    expect(await screen.findByRole('link', { name: 'payments namespace' })).toHaveAttribute('href', '/model-topology?ci=two&org=pre')
+    await userEvent.click(screen.getByRole('button', { name: 'All relationships' }))
+    expect(screen.getByRole('heading', { name: 'Relationship index' })).toHaveFocus()
+    screen.getByRole('button', { name: 'View details · Source 9 · Contains · Target 9' }).focus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('heading', { name: 'Connection details' })).toHaveFocus()
     expect(screen.getByText('Types without links (1)')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: 'Model definitions' }))
     const definitions = await screen.findByRole('figure', { name: 'Global topology map' })
@@ -93,7 +98,7 @@ describe('model topology explorer', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('follows a recorded 3D connection and keeps its original source after drilling into the target', async () => {
+  it('opens an old graph URL in 2D and keeps the original source when following a connection', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
     show('/model-topology?type=k8s_cluster&view=3d')
     const figure = await screen.findByRole('figure', { name: 'Recorded connections' })
@@ -104,7 +109,7 @@ describe('model topology explorer', () => {
     const next = await screen.findByRole('figure', { name: 'Recorded connections' })
     expect(await within(next).findByRole('button', { name: 'payments' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(next).getByRole('button', { name: 'Cluster East · Contains · payments' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '3D relationships' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: '3D relationships' })).not.toBeInTheDocument()
   })
 
   it('draws separate connections for duplicate kind labels and only gives a known definition an arrow', async () => {
@@ -119,7 +124,7 @@ describe('model topology explorer', () => {
       ]))
       return serve(url, options)
     })
-    show('/model-topology?type=k8s_cluster&view=3d')
+    show()
     const figure = await screen.findByRole('figure', { name: 'Recorded connections' })
     const buttons = await within(figure).findAllByRole('button', { name: 'Cluster East · Contains · payments' })
     const symmetric = figure.querySelector('[data-direction="symmetric"] path')!

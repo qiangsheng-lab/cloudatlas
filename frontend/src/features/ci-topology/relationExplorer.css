@@ -10,6 +10,7 @@
 .ci-rel-message { padding: .8rem 1.2rem; font-size: .84rem; color: rgb(var(--text-secondary)); }
 .ci-rel-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 24%); min-width: 0; }
 .ci-rel-main { min-width: 0; }
+.ci-rel-main .cmdb-graph-stage { height: clamp(23rem, 51vh, 36rem); }
 .ci-rel-inspector { min-width: 0; padding: 1.25rem; border-inline-start: 1px solid rgb(var(--border)); }
 .ci-rel-inspector-heading { display: flex; align-items: center; gap: .7rem; }
 .ci-rel-inspector-heading p { font-size: .75rem; color: rgb(var(--text-muted)); }
