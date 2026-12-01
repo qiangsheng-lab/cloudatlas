@@ -222,8 +222,8 @@ test('desktop Copilot floats, remembers drag and resize, and stays beneath searc
   await expect.poll(() => dialog.boundingBox()).toEqual(saved);
   await page.setViewportSize({ width: 1024, height: 420 });
   await expect.poll(async () => {
-    const box = (await dialog.boundingBox())!;
-    return box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 420;
+    const box = await dialog.boundingBox();
+    return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 420;
   }).toBe(true);
 });
 

@@ -155,7 +155,7 @@ test.describe('CMDB CRUD @regression', () => {
   });
 
   test('CMDB-03 — create a CI end-to-end', async ({ cmdbPage }) => {
-    await cmdbPage.createCi(E2E_CI_NAME, 'Cloud Instance');
+    await cmdbPage.createCi(E2E_CI_NAME, 'Cloud instance');
     // The new CI should appear in the table
     await expect(
       cmdbPage.page.locator('main').getByText(E2E_CI_NAME).first()
