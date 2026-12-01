@@ -1,3 +1,4 @@
+import { BudgetThresholds, type BudgetRow } from '../features/budgets/BudgetAlertForm'
 import { PageTabs } from '../components/shared/PageTabs'
 import { Table } from '@cloudflare/kumo/components/table'
 import { SelectField } from '../components/shared/SelectField'
@@ -81,17 +82,6 @@ interface CostMapResponse {
   total_cost: number
   nodes: CostMapNode[]
   dims: { primary: string; secondary: string | null }
-}
-
-interface BudgetRow {
-  pool_id: string | null
-  pool_name: string
-  pool_type: string
-  budget: number | null
-  actual: number
-  variance: number | null
-  utilization_pct: number | null
-  status: 'on_track' | 'warning' | 'over_budget' | 'no_budget'
 }
 
 const DIM_OPTIONS = [
@@ -926,16 +916,16 @@ export default function CostMap() {
                 {/* Matrix table */}
                 <div className="bg-surface rounded-xl border border-edge overflow-hidden">
                   <div className="px-5 py-3 border-b border-edge">
-                    <p className="text-sm font-semibold text-secondary">{t('costMap.poolBudgetVsActual')}</p>
+                    <p className="text-sm font-semibold text-secondary">{t('budgetFix.cellHeading')}</p>
                   </div>
                   <div className="overflow-x-auto">
                     <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
                       <Table.Header variant="compact">
                         <Table.Row className="border-b border-edge text-xs text-muted uppercase tracking-wider">
-                          <Table.Head className="px-5 py-3 text-left">{t('costMap.pool')}</Table.Head>
+                          <Table.Head className="px-5 py-3 text-left">{t('budgetFix.definition')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-left">{t('common.type')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-right">{t('costMap.budget')}</Table.Head>
-                          <Table.Head className="px-5 py-3 text-right">{t('costMap.actualMtd')}</Table.Head>
+                          <Table.Head className="px-5 py-3 text-right">{t('budgetFix.periodSpend')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-right">{t('costMap.variance')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-center w-48">{t('costMap.utilisation')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-center">{t('common.status')}</Table.Head>
@@ -943,22 +933,23 @@ export default function CostMap() {
                       </Table.Header>
                       <Table.Body>
                         {budgetMatrix.data.map((row) => (
-                          <Table.Row key={row.pool_id ?? row.pool_name} className="border-b border-edge/50 hover:bg-subtle/30">
-                            <Table.Cell className="px-5 py-3 font-medium text-primary">{row.pool_name}</Table.Cell>
-                            <Table.Cell className="px-5 py-3 text-muted text-xs capitalize">{row.pool_type}</Table.Cell>
+                          <Table.Row key={row.budget_id ?? row.pool_id} className="border-b border-edge/50 hover:bg-subtle/30">
+                            <Table.Cell className="px-5 py-3 font-medium text-primary">{row.budget_name || row.pool_name}
+                              <small className="block text-muted">{row.pool_name || t('alerts.orgLevelOption')} · {t('budgetFix.' + row.period)} · {row.period_start} – {row.period_end}</small><BudgetThresholds row={row} /></Table.Cell>
+                            <Table.Cell className="px-5 py-3 text-muted text-xs capitalize">{row.pool_type ? t(`status.${row.pool_type}`, { defaultValue: row.pool_type }) : '—'}</Table.Cell>
                             <Table.Cell className="px-5 py-3 text-right text-secondary">
-                              {row.budget != null ? formatCost(row.budget) : '—'}
+                              {row.budget != null && row.currency ? fmtMoney(row.budget, row.currency) : '—'}
                             </Table.Cell>
                             <Table.Cell className="px-5 py-3 text-right font-semibold text-primary">
-                              {formatCost(row.actual)}
+                              {row.actual != null && row.currency ? fmtMoney(row.actual, row.currency) : '—'}
                             </Table.Cell>
                             <Table.Cell className={`px-5 py-3 text-right text-sm font-medium ${
                               row.variance == null ? 'text-muted'
                               : row.variance >= 0 ? 'text-success'
                               : 'text-danger'
                             }`}>
-                              {row.variance != null
-                                ? `${row.variance >= 0 ? '+' : ''}${formatCost(row.variance)}`
+                              {row.variance != null && row.currency
+                                ? `${row.variance >= 0 ? '+' : ''}${fmtMoney(row.variance, row.currency)}`
                                 : '—'}
                             </Table.Cell>
                             <Table.Cell className="px-5 py-3">

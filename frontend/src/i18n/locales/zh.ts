@@ -1,3 +1,6 @@
+import budgetFix from './zhBudgetFix'
+import commitments from './zhCommitment'
+import curInvoices from './zhCurInvoices'
 import reconciliation from './zhReconciliation'
 import showback from './zhShowback'
 import shell from './zhShell'
@@ -15,6 +18,9 @@ import ownership from './zhOwnership'
 import directory from './zhWorkspaceDirectory'
 
 export const workspace = {
+  ...budgetFix,
+  ...commitments,
+  ...curInvoices,
   ...reconciliation,
   ...showback,
   ...directory,
@@ -370,7 +376,7 @@ export const workspace = {
   'services.title': '服务',
   'dynamicGroups.title': '动态分组',
   'quotas.title': '预算与配额',
-  'powerSchedules.title': '电源计划',
+  'powerSchedules.title': '电源计划预演',
   'costMap.title': '成本地图',
   'cmdb.title': '配置项',
 
@@ -834,7 +840,17 @@ export const workspace = {
   'powerSchedules.triggerAddFailed': '添加触发器失败。',
   'powerSchedules.newSchedule': '+ 新建计划',
   'powerSchedules.loadFailed': '无法加载计划。',
-  'powerSchedules.noSchedules': '暂无电源计划 — 创建计划即可按 cron 自动启动/停止资源',
+  'powerSchedules.previewDescription': '查看计划启动或停止的操作会匹配哪些活跃资源。预演期间云资源保持当前电源状态。',
+  'powerSchedules.previewNow': '立即预演',
+  'powerSchedules.previewFailed': '预演失败，请检查筛选条件后重试。',
+  'powerSchedules.matchCount_zero': '无匹配资源',
+  'powerSchedules.matchCount_one': '匹配 {{count}} 项资源',
+  'powerSchedules.matchCount_other': '匹配 {{count}} 项资源',
+  'powerSchedules.unrecorded': '此历史记录缺少预演结果',
+  'powerSchedules.failed.invalid_filter': '预演失败 · 资源筛选条件无效',
+  'powerSchedules.failed.invalid_schedule': '预演失败 · 请核对 cron 与时区',
+  'powerSchedules.failed.query_failed': '预演失败 · 资源查询失败',
+  'powerSchedules.noSchedules': '暂无电源计划。创建计划可定时预演资源匹配结果。',
   'powerSchedules.filterSuffix': ' · 过滤器：{{filter}}',
   'powerSchedules.deactivate': '停用',
   'powerSchedules.activate': '启用',
@@ -842,9 +858,9 @@ export const workspace = {
   'powerSchedules.triggersToggle': '触发器 ▼',
   'powerSchedules.triggers': '触发器',
   'powerSchedules.cronExpression': 'Cron 表达式',
-  'powerSchedules.action': '操作',
-  'powerSchedules.lastRun': '上次运行',
-  'powerSchedules.nextRun': '下次运行',
+  'powerSchedules.action': '拟执行操作',
+  'powerSchedules.lastRun': '上次预演',
+  'powerSchedules.nextRun': '下次预演',
   'powerSchedules.noTriggers': '暂无触发器。',
   'powerSchedules.actionStop': '停止',
   'powerSchedules.actionStart': '启动',
@@ -1728,11 +1744,9 @@ export const workspace = {
   'expenses.unitInstances': '个实例',
   'expenses.coverage': '覆盖率',
   'expenses.commitmentCoverage': '承诺覆盖率',
-  'expenses.targetCoverage': '目标：70%+',
   'expenses.onDemandCost30d': '按需成本（30 天）',
   'expenses.commitmentCost30d': '承诺成本（30 天）',
   'expenses.potentialSavings': '潜在节省',
-  'expenses.savingsHint': '未覆盖按需约 35%',
   'expenses.onDemand': '按需',
   'expenses.reservedSp': '预留实例 / 节省计划',
   'expenses.tagHint': '点击标签键展开其取值明细。',
@@ -2623,7 +2637,7 @@ export const workspace = {
   "help.finops.title": "FinOps 成本管理",
   "help.finops.summary": "导入完整费用、统一币种并开展成本分析。",
   "help.finops.import.title": "导入与重导",
-  "help.finops.import.body": "账单导入获取云厂商记录，累加同一资源同一天的全部费用，并保存来源明细。重导会替换该资源当天的金额，支持修正账单且不会追加重复费用；即使没有新的原始分组，也会重试日费用汇总。界面的处理条数代表资源日费用分组数，不是厂商逐条明细数。AWS 导入所选 CUR 对象，实际日期覆盖取决于该文件。",
+  "help.finops.import.body": "账单导入获取云厂商记录，累加同一资源同一天的全部费用，并保存来源明细。重导会替换该资源当天的金额，支持修正账单且不会追加重复费用；即使没有新的原始分组，也会重试日费用汇总。界面的处理条数代表资源日费用分组数，不是厂商逐条明细数。AWS 按所选日期对应的账期读取当前 CUR manifest 和全部分片。刷新不完整时保留上次完整报表。",
   "help.finops.currency.title": "保持报告币种一致",
   "help.finops.currency.body": "导入时按组织配置的汇率换算为工作空间币种。缺失汇率会中止导入，避免将未换算金额标成目标币种；原币金额与币种保留在来源明细中。如果历史数据使用其他币种，“数据链路”和“成本分摊”会提示这些记录，并将其排除在金额合计之外。修正币种与汇率后，重导相应历史区间。",
   "help.finops.analyze.title": "分配、分析与优化",

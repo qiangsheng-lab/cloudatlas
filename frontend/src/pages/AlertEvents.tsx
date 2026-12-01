@@ -13,6 +13,8 @@ interface AlertEvent {
   pool_id: string | null
   alert_type: 'absolute' | 'percentage'
   threshold: number
+  currency?: string | null
+  resolved_at?: string | null
   actual_value: number
   message: string
   acknowledged_at: string | null
@@ -105,16 +107,14 @@ export default function AlertEvents() {
                   <Table.Cell className="px-4 py-3 text-sm font-mono text-secondary">
                     {ev.alert_type === 'percentage'
                       ? `${ev.threshold.toFixed(1)}%`
-                      : formatMoney(ev.threshold)}
+                      : ev.currency ? formatMoney(ev.threshold, ev.currency) : ev.threshold}
                   </Table.Cell>
                   <Table.Cell className="px-4 py-3 text-sm font-mono text-danger">
-                    {ev.alert_type === 'percentage'
-                      ? `${ev.actual_value.toFixed(1)}%`
-                      : formatMoney(ev.actual_value)}
+                    {ev.currency ? formatMoney(ev.actual_value, ev.currency) : ev.actual_value}
                   </Table.Cell>
                   <Table.Cell className="px-4 py-3 text-sm text-secondary max-w-[360px]">{ev.message}</Table.Cell>
                   <Table.Cell className="px-4 py-3">
-                    {ev.acknowledged_at ? (
+                    {ev.resolved_at ? <span className="text-success">{t('budgetFix.recovered')}</span> : ev.acknowledged_at ? (
                       <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-subtle text-secondary">
                         {t('alertEvents.acknowledged')}
                       </span>

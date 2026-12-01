@@ -134,6 +134,10 @@ pub(super) fn router() -> Router<AppState> {
             delete(power_schedule::handlers::delete_schedule),
         )
         .route(
+            "/api/v1/orgs/{org_id}/power-schedules/{id}/preview",
+            get(power_schedule::handlers::preview_schedule),
+        )
+        .route(
             "/api/v1/orgs/{org_id}/power-schedules/{id}/triggers",
             get(power_schedule::handlers::list_triggers),
         )

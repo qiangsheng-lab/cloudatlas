@@ -21,6 +21,7 @@ use utoipa::OpenApi;
         workspace::accounts::test,workspace::accounts::sync,workspace::accounts::profile,workspace::accounts::save_profile,
         workspace::topology::tree,workspace::topology::deployment,workspace::topology::dependencies,workspace::topology::assign_set,
         workspace::topology::unassign_set,workspace::topology::asset_options,workspace::topology::bind_asset,workspace::topology::unbind_asset,
+        crate::modules::power_schedule::handlers::preview_schedule,
         expense::settlement::report,
         expense::settlement::assignments,
         expense::settlement::assign,
@@ -53,6 +54,7 @@ use utoipa::OpenApi;
         cloud::handlers::create_account,
         cloud::handlers::get_account,
         // ── Expenses ─────────────────────────────────────────────────────────
+        crate::modules::billing::handlers::cur_invoices,
         expense::handlers::list_expenses,
         expense::handlers::summary,
         expense::reporting::data_flow,

@@ -182,6 +182,10 @@ pub(super) fn router() -> Router<AppState> {
                 .delete(expense::cost_center_handlers::delete_business_capability),
         )
         .route(
+            "/api/v1/orgs/{org_id}/expenses/explorer/cur-invoices",
+            get(billing::handlers::cur_invoices),
+        )
+        .route(
             "/api/v1/orgs/{org_id}/billing/import",
             post(billing::handlers::trigger_import),
         )

@@ -1,5 +1,5 @@
-use crate::modules::cmdb::scoped_read::ensure_whole_environment;
 use super::settlement::{write_assignment, writer, AssignmentInput};
+use crate::modules::cmdb::scoped_read::ensure_whole_environment;
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,

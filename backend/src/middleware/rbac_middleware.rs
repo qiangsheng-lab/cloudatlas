@@ -69,7 +69,10 @@ pub fn required_permission(method: &Method, segments: &[&str]) -> Option<Permiss
         return Some(AdminOrg);
     }
     if rest.starts_with(&["cmdb", "reconciliation"])
-        || matches!(rest, ["ci-types", _, "field-authorities"] | ["cis", _, "source-evidence"])
+        || matches!(
+            rest,
+            ["ci-types", _, "field-authorities"] | ["cis", _, "source-evidence"]
+        )
     {
         return Some(ManageCmdb);
     }
@@ -343,19 +346,63 @@ mod tests {
     fn settlement_writes_and_source_evidence_require_domain_permissions() {
         for (method, path, expected) in [
             (Method::GET, "showback", None),
-            (Method::GET, "showback/assignments", Some(Permission::ManagePools)),
-            (Method::POST, "showback/assignments", Some(Permission::ManagePools)),
-            (Method::POST, "showback/periods/2026-11/close", Some(Permission::ManagePools)),
-            (Method::POST, "showback/periods/2026-11/reopen", Some(Permission::ManagePools)),
-            (Method::POST, "showback/periods/2026-11/adjustments", Some(Permission::ManagePools)),
-            (Method::GET, "cmdb/reconciliation", Some(Permission::ManageCmdb)),
-            (Method::POST, "cmdb/reconciliation/id/decision", Some(Permission::ManageCmdb)),
-            (Method::GET, "ci-types/type/field-authorities", Some(Permission::ManageCmdb)),
-            (Method::PUT, "ci-types/type/field-authorities", Some(Permission::ManageCmdb)),
-            (Method::GET, "cis/id/source-evidence", Some(Permission::ManageCmdb)),
+            (
+                Method::GET,
+                "showback/assignments",
+                Some(Permission::ManagePools),
+            ),
+            (
+                Method::POST,
+                "showback/assignments",
+                Some(Permission::ManagePools),
+            ),
+            (
+                Method::POST,
+                "showback/periods/2026-11/close",
+                Some(Permission::ManagePools),
+            ),
+            (
+                Method::POST,
+                "showback/periods/2026-11/reopen",
+                Some(Permission::ManagePools),
+            ),
+            (
+                Method::POST,
+                "showback/periods/2026-11/adjustments",
+                Some(Permission::ManagePools),
+            ),
+            (
+                Method::GET,
+                "cmdb/reconciliation",
+                Some(Permission::ManageCmdb),
+            ),
+            (
+                Method::POST,
+                "cmdb/reconciliation/id/decision",
+                Some(Permission::ManageCmdb),
+            ),
+            (
+                Method::GET,
+                "ci-types/type/field-authorities",
+                Some(Permission::ManageCmdb),
+            ),
+            (
+                Method::PUT,
+                "ci-types/type/field-authorities",
+                Some(Permission::ManageCmdb),
+            ),
+            (
+                Method::GET,
+                "cis/id/source-evidence",
+                Some(Permission::ManageCmdb),
+            ),
         ] {
             let uri = format!("/api/v1/orgs/org-1/{path}");
-            assert_eq!(required_permission(&method, &segs(&uri)), expected, "{method} {path}");
+            assert_eq!(
+                required_permission(&method, &segs(&uri)),
+                expected,
+                "{method} {path}"
+            );
         }
     }
 

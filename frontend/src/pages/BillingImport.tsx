@@ -1,3 +1,4 @@
+import { CurInvoices } from '../features/expenses/CurInvoices'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -310,6 +311,9 @@ function ImportPanel({scope:orgId,workspace,initialAccount=''}:{scope?:string;wo
           </div>
         )}
       </div>
+
+      {orgId && accounts.some(a => a.id === accountId && a.provider === 'aws') &&
+        <CurInvoices key={orgId + accountId} scopeId={orgId} accountId={accountId} revision={job?.status} />}
 
       <div className="bg-surface border border-edge rounded-xl overflow-hidden mb-6">
         <div className="px-5 py-4 border-b border-edge">

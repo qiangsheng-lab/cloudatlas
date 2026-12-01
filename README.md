@@ -32,7 +32,7 @@ The UI is fully bilingual — **English / 中文** — with a slate-and-teal des
 
 - **FinOps and CMDB, in one place** — most tools do cost *or* assets. CloudAtlas bridges them: every configuration item carries its live cost, and every cost line maps back to an asset.
 - **One Rust binary, one PostgreSQL** — no Kafka, Redis, or Elasticsearch to operate. `docker compose up` and it runs.
-- **25+ optimization modules out of the box** — idle resources, rightsizing, storage cleanup, RI/savings-plan coverage, security findings, Kubernetes rightsizing — each with estimated savings.
+- **Resource optimization** covers idle resources, rightsizing, storage cleanup and Kubernetes. Cost Explorer also measures RI and Savings Plans coverage and utilization from AWS billing evidence.
 - **Self-hosted, bilingual EN/中文, Apache-2.0** — your billing data stays on your infrastructure.
 
 ---
@@ -62,8 +62,8 @@ The UI is fully bilingual — **English / 中文** — with a slate-and-teal des
 | 📈 **Forecasting** | 14-point linear regression 30-day spend projections |
 | 🏷️ **Tagging Policies** | Tag enforcement and cost allocation by tag |
 | 🧾 **Showback / Chargeback** | Cost allocation reports by pool and business capability |
-| 📅 **Power Schedules** | Automated start/stop schedules for idle resource savings |
-| 🎯 **Recommendations** | 25+ detection modules: idle, orphan, rightsizing, RI/savings-plan coverage, security — with savings estimates |
+| 📅 **Power Schedules** | Scheduled inventory previews for planned start/stop actions, with match counts and failure status |
+| 🎯 **Recommendations** | Idle and orphaned resources, rightsizing, storage cleanup and security findings |
 | ⚠️ **Anomaly Detection** | Rolling-baseline spend anomaly alerts |
 | 🪣 **Object Storage** | Bucket inventory, CMDB ownership, cost reconciliation and evidence-based duplicate analysis. [Inventory formats and allocation](docs/object-storage.md) |
 | 📤 **BI Export** | Recurring CSV/JSON exports of expenses, resources, and recommendations for external BI tools |

@@ -1,3 +1,6 @@
+import budgetFix from './enBudgetFix'
+import commitments from './enCommitment'
+import curInvoices from './enCurInvoices'
 import reconciliation from './enReconciliation'
 import showback from './enShowback'
 import shell from './enShell'
@@ -15,6 +18,9 @@ import ownership from './enOwnership'
 import directory from './enWorkspaceDirectory'
 
 export const workspace = {
+  ...budgetFix,
+  ...commitments,
+  ...curInvoices,
   ...reconciliation,
   ...showback,
   ...directory,
@@ -371,7 +377,7 @@ export const workspace = {
   'services.title': 'Services',
   'dynamicGroups.title': 'Dynamic Groups',
   'quotas.title': 'Budgets & Quotas',
-  'powerSchedules.title': 'Power Schedules',
+  'powerSchedules.title': 'Power schedule previews',
   'costMap.title': 'Cost Map',
   'cmdb.title': 'Configuration Items',
 
@@ -835,7 +841,17 @@ export const workspace = {
   'powerSchedules.triggerAddFailed': 'Failed to add trigger.',
   'powerSchedules.newSchedule': '+ New Schedule',
   'powerSchedules.loadFailed': 'Could not load schedules.',
-  'powerSchedules.noSchedules': 'No power schedules — create one to auto start/stop resources on a cron schedule',
+  'powerSchedules.previewDescription': 'Preview which active inventory resources match a planned start or stop. Cloud resources keep their current power state.',
+  'powerSchedules.previewNow': 'Preview matches',
+  'powerSchedules.previewFailed': 'Preview failed. Check the filter and retry.',
+  'powerSchedules.matchCount_zero': 'No matching resources',
+  'powerSchedules.matchCount_one': '{{count}} matching resource',
+  'powerSchedules.matchCount_other': '{{count}} matching resources',
+  'powerSchedules.unrecorded': 'Outcome unavailable for this earlier preview',
+  'powerSchedules.failed.invalid_filter': 'Preview failed · invalid resource filter',
+  'powerSchedules.failed.invalid_schedule': 'Preview failed · check cron and timezone',
+  'powerSchedules.failed.query_failed': 'Preview failed · inventory query failed',
+  'powerSchedules.noSchedules': 'No power schedules yet. Create a schedule to preview matching inventory.',
   'powerSchedules.filterSuffix': ' · filter: {{filter}}',
   'powerSchedules.deactivate': 'Deactivate',
   'powerSchedules.activate': 'Activate',
@@ -843,9 +859,9 @@ export const workspace = {
   'powerSchedules.triggersToggle': 'Triggers ▼',
   'powerSchedules.triggers': 'Triggers',
   'powerSchedules.cronExpression': 'Cron Expression',
-  'powerSchedules.action': 'Action',
-  'powerSchedules.lastRun': 'Last Run',
-  'powerSchedules.nextRun': 'Next Run',
+  'powerSchedules.action': 'Planned action',
+  'powerSchedules.lastRun': 'Last preview',
+  'powerSchedules.nextRun': 'Next preview',
   'powerSchedules.noTriggers': 'No triggers yet.',
   'powerSchedules.actionStop': 'Stop',
   'powerSchedules.actionStart': 'Start',
@@ -1729,11 +1745,9 @@ export const workspace = {
   'expenses.unitInstances': 'instances',
   'expenses.coverage': 'Coverage',
   'expenses.commitmentCoverage': 'Commitment Coverage',
-  'expenses.targetCoverage': 'Target: 70%+',
   'expenses.onDemandCost30d': 'On-Demand Cost (30d)',
   'expenses.commitmentCost30d': 'Commitment Cost (30d)',
   'expenses.potentialSavings': 'Potential Savings',
-  'expenses.savingsHint': '~35% on uncovered on-demand',
   'expenses.onDemand': 'On-Demand',
   'expenses.reservedSp': 'Reserved / SP',
   'expenses.tagHint': 'Click a tag key to expand its value breakdown.',
@@ -2624,7 +2638,7 @@ export const workspace = {
   "help.finops.title": "FinOps cost management",
   "help.finops.summary": "Import accurate bills, understand currency and analyze spend.",
   "help.finops.import.title": "Import and safely re-run",
-  "help.finops.import.body": "Billing import fetches provider records, sums every line for each resource/day and stores the source details. Re-importing the same resource/day replaces that daily amount, so corrected bills do not add a second charge. Daily aggregation can be retried even if no new raw groups were written. The UI count represents daily resource groups processed, not individual provider line items. AWS imports the selected CUR object; its date coverage depends on that file.",
+  "help.finops.import.body": "Billing import fetches provider records, sums every line for each resource/day and stores the source details. Re-importing the same resource/day replaces that daily amount, so corrected bills do not add a second charge. Daily aggregation can be retried even if no new raw groups were written. The UI count represents daily resource groups processed, not individual provider line items. AWS imports each requested billing month from its current CUR manifest and all listed shards. An incomplete refresh preserves the last complete report.",
   "help.finops.currency.title": "Keep a consistent reporting currency",
   "help.finops.currency.body": "Import converts amounts to the workspace currency using its configured exchange rates. Missing rates now stop the import before writing amounts under an incorrect currency. Source amounts and currencies remain in the billing evidence. If historical data uses another currency, Data Flow and Showback flag those rows and exclude them from monetary totals; re-import the relevant period after correcting currency and rates.",
   "help.finops.analyze.title": "Allocate, analyze and optimize",

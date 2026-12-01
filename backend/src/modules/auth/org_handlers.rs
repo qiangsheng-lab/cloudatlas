@@ -238,6 +238,19 @@ pub async fn update_org(
     let user_id = claims.user_id()?;
     ensure_member(&state.db, org_id, user_id).await?;
 
+    let currency = body
+        .currency
+        .as_deref()
+        .map(|value| {
+            let value = value.trim();
+            if value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return Err(AppError::Validation(
+                    "Currency must be a three-letter code".into(),
+                ));
+            }
+            Ok(value.to_ascii_uppercase())
+        })
+        .transpose()?;
     let now = Utc::now();
 
     // COALESCE preserves the existing value when the caller passes null.
@@ -260,7 +273,7 @@ pub async fn update_org(
     .bind(org_id)
     .bind(body.name.as_deref())
     .bind(body.description.as_deref())
-    .bind(body.currency.as_deref())
+    .bind(currency.as_deref())
     .bind(now)
     .fetch_optional(&state.db)
     .await?

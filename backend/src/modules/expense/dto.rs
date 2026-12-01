@@ -154,7 +154,16 @@ pub struct UpdatePoolRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub owner_id: Option<Uuid>,
-    pub monthly_budget: Option<f64>,
+    /// An omitted value preserves the monthly budget; JSON null clears it.
+    #[serde(default, deserialize_with = "supplied_budget")]
+    #[schema(value_type = Option<f64>)]
+    pub monthly_budget: Option<Option<f64>>,
+}
+
+fn supplied_budget<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<f64>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Serialize, ToSchema)]

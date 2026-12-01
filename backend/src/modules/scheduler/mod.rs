@@ -1,5 +1,4 @@
 use crate::state::AppState;
-use sqlx::Row;
 use std::time::Duration;
 
 pub async fn start(state: AppState) {
@@ -391,70 +390,24 @@ async fn run_alert_checks(state: &AppState) {
     }
     tracing::info!("Scheduler: running budget alert checks");
 
-    let _ = sqlx::query(
-        r#"
-        WITH current_spend AS (
-            SELECT e.pool_id, SUM(e.cost) AS total_cost
-            FROM expenses e
-            WHERE date >= date_trunc('month', CURRENT_DATE) AND pool_id IS NOT NULL
-            GROUP BY e.pool_id
-        ),
-        alert_check AS (
-            SELECT
-                ba.id AS alert_id,
-                ba.budget_id,
-                b.pool_id,
-                b.amount AS budget_amount,
-                ba.alert_type,
-                ba.threshold,
-                COALESCE(cs.total_cost, 0) AS actual_spend,
-                b.organization_id
-            FROM budget_alerts ba
-            JOIN budgets b ON b.id = ba.budget_id
-            LEFT JOIN current_spend cs ON cs.pool_id = b.pool_id
-            WHERE ba.is_active = true
-        )
-        INSERT INTO alert_events (organization_id, budget_alert_id, budget_id, pool_id, alert_type, threshold, actual_value, message)
-        SELECT
-            organization_id, alert_id, budget_id, pool_id,
-            alert_type::budget_alert_type, threshold, actual_spend,
-            format('Budget alert: %s spent of $%s budget', actual_spend::text, budget_amount::text)
-        FROM alert_check
-        WHERE (alert_type::text = 'absolute' AND actual_spend >= threshold)
-           OR (alert_type::text = 'percentage' AND actual_spend >= (budget_amount * threshold / 100))
-        ON CONFLICT DO NOTHING
-        "#
-    )
-    .execute(&state.db)
-    .await;
-
-    // Enqueue webhook events for breaches just written by this run.
-    let breaches = sqlx::query_as::<_, (uuid::Uuid, String)>(
-        r#"SELECT DISTINCT organization_id, message
-           FROM alert_events
-           WHERE created_at >= NOW() - INTERVAL '3 minutes'"#,
+    let orgs = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT DISTINCT organization_id FROM budget_alerts
+         UNION SELECT organization_id FROM alert_events WHERE period_start IS NOT NULL AND resolved_at IS NULL",
     )
     .fetch_all(&state.db)
     .await;
-
-    if let Ok(rows) = breaches {
-        for (org_id, message) in rows {
-            crate::modules::webhook::handlers::enqueue_event(
-                &state.db,
-                org_id,
-                "budget.exceeded",
-                serde_json::json!({ "message": message }),
-            )
-            .await;
-            crate::modules::notifications::handlers::create_notification(
-                &state.db,
-                org_id,
-                None,
-                "budget_alert",
-                "Budget alert fired",
-                &message,
-            )
-            .await;
+    let ids = match orgs {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::error!(%error, "Failed to list budget alert organizations");
+            return;
+        }
+    };
+    for org in ids {
+        if let Err(error) =
+            crate::modules::alert::handlers::evaluate_budget_episodes(&state.db, org).await
+        {
+            tracing::error!(%org, %error, "Budget evaluation failed");
         }
     }
 }
@@ -580,150 +533,12 @@ async fn send_email_notification(
     .map(|_| Some(250))
 }
 
-/// Power schedule execution — evaluates cron triggers every 5 minutes.
-///
-/// A trigger fires when `next_run_at <= now`. Fresh triggers (next_run_at NULL)
-/// are initialized to the next cron occurrence without firing, so creating a
-/// trigger never executes an action immediately.
-///
-/// Execution resolves the resources matching the schedule's `resource_filter`
-/// (whitelisted keys only: pool_id, resource_type, tags) and stamps
-/// `last_run_at` / `next_run_at`. Cron is evaluated in UTC; timezone-aware
-/// scheduling would require chrono-tz and is tracked as a follow-up.
 async fn run_power_schedules(state: &AppState) {
-    if !acquire_job_lock(&state.db, "power_schedules").await {
-        return;
-    }
-    use cron::Schedule;
-    use std::str::FromStr;
-
-    let triggers = sqlx::query_as::<
-        _,
-        (
-            uuid::Uuid,
-            uuid::Uuid,
-            uuid::Uuid,
-            String,
-            String,
-            String,
-            Option<chrono::DateTime<chrono::Utc>>,
-            Option<chrono::DateTime<chrono::Utc>>,
-        ),
-    >(
-        r#"SELECT t.id, t.schedule_id, s.organization_id, t.cron_expression, t.action::text,
-                  s.resource_filter::text, t.last_run_at, t.next_run_at
-           FROM power_schedule_triggers t
-           JOIN power_schedules s ON s.id = t.schedule_id
-           WHERE s.is_active = true
-           AND (t.next_run_at IS NULL OR t.next_run_at <= NOW())"#,
-    )
-    .fetch_all(&state.db)
-    .await;
-
-    let triggers = match triggers {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::error!(error = %e, "Scheduler: power schedule query failed");
-            return;
-        }
-    };
-
-    if triggers.is_empty() {
-        return;
-    }
-
-    for (trigger_id, schedule_id, org_id, cron_expr, action, filter_json, _last_run, _next_run) in
-        triggers
-    {
-        let schedule = match Schedule::from_str(&cron_expr) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(trigger_id = %trigger_id, error = %e, "Scheduler: invalid cron expression");
-                continue;
-            }
-        };
-
-        let now = chrono::Utc::now();
-        let next_at = match schedule.after(&now).next() {
-            Some(t) => t,
-            None => {
-                tracing::warn!(trigger_id = %trigger_id, "Scheduler: cron yields no future occurrences");
-                continue;
-            }
-        };
-
-        let filter: serde_json::Value = serde_json::from_str(&filter_json).unwrap_or_default();
-
-        let matched = execute_power_action(state, org_id, schedule_id, &filter, &action).await;
-
-        let _ = sqlx::query(
-            "UPDATE power_schedule_triggers SET last_run_at = $2, next_run_at = $3 WHERE id = $1",
-        )
-        .bind(trigger_id)
-        .bind(now)
-        .bind(next_at)
-        .execute(&state.db)
-        .await;
-
-        tracing::info!(
-            org_id = %org_id,
-            schedule_id = %schedule_id,
-            action = action,
-            matched_resources = matched,
-            next_run = %next_at,
-            "Scheduler: power schedule executed"
-        );
+    if let Err(error) = crate::modules::power_schedule::preview::run_due(&state.db).await {
+        tracing::error!(%error, "Failed to load due power schedule previews");
     }
 }
 
-/// Resolve resources matching the schedule's resource_filter and "execute" the
-/// action. Filter keys are whitelisted (pool_id, resource_type, tags) and bound
-/// as parameters — never interpolated into SQL.
-async fn execute_power_action(
-    state: &AppState,
-    org_id: uuid::Uuid,
-    _schedule_id: uuid::Uuid,
-    filter: &serde_json::Value,
-    _action: &str,
-) -> i64 {
-    let mut sql =
-        String::from("SELECT COUNT(*) FROM resources WHERE organization_id = $1 AND active = true");
-    // Placeholder for the n-th bound value (0-based) is $2, $3, …
-    let placeholder = |n: usize| format!("${}", n + 2);
-    let mut binds: Vec<serde_json::Value> = Vec::new();
-
-    if let Some(pool) = filter.get("pool_id").and_then(|v| v.as_str()) {
-        if uuid::Uuid::parse_str(pool).is_ok() {
-            sql.push_str(&format!(
-                " AND pool_id = {}::uuid",
-                placeholder(binds.len())
-            ));
-            binds.push(serde_json::Value::String(pool.to_string()));
-        }
-    }
-    if let Some(rt) = filter.get("resource_type").and_then(|v| v.as_str()) {
-        sql.push_str(&format!(
-            " AND resource_type = {}",
-            placeholder(binds.len())
-        ));
-        binds.push(serde_json::Value::String(rt.to_string()));
-    }
-    if let Some(tags) = filter.get("tags").filter(|v| v.is_object()) {
-        sql.push_str(&format!(" AND tags @> {}::jsonb", placeholder(binds.len())));
-        binds.push(tags.clone());
-    }
-
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(&*sql)).bind(org_id);
-    for b in binds {
-        query = query.bind(b);
-    }
-
-    query
-        .fetch_one(&state.db)
-        .await
-        .map(|row| row.try_get::<i64, _>("count").unwrap_or(0))
-        .unwrap_or(0)
-}
 /// Periodic billing import (spec 2026-09-09 §4.6): every 6 h, a rolling
 /// 3-day window per active account. Active-job conflicts are skips, not
 /// errors — routine overlap is not an error. Only providers that can ever

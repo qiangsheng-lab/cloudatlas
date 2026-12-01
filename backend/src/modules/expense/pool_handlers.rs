@@ -68,6 +68,18 @@ pub async fn list_pools(
     ))
 }
 
+fn pool_write_error(error: sqlx::Error) -> AppError {
+    if error
+        .as_database_error()
+        .is_some_and(|error| error.constraint() == Some("pool_budget_currency"))
+    {
+        return AppError::Validation(
+            "Set a valid organization currency before editing a pool budget".into(),
+        );
+    }
+    AppError::Database(error)
+}
+
 // ─── create_pool ──────────────────────────────────────────────────────────────
 
 pub async fn create_pool(
@@ -111,7 +123,7 @@ pub async fn create_pool(
         if e.to_string().contains("unique") || e.to_string().contains("duplicate") {
             AppError::Conflict("A pool with this name already exists".into())
         } else {
-            AppError::Database(e)
+            pool_write_error(e)
         }
     })?;
 
@@ -147,7 +159,7 @@ pub async fn get_pool(
     let cost_row = sqlx::query(
         r#"SELECT COALESCE(SUM(cost), 0)::float8 AS cost
            FROM expenses
-           WHERE pool_id = $1 AND date >= $2 AND organization_id = $3
+           WHERE pool_id = $1 AND date BETWEEN $2 AND (current_timestamp AT TIME ZONE 'UTC')::date AND organization_id = $3
              AND currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id = $3), 'USD')"#,
     )
     .bind(pool_id)
@@ -187,7 +199,7 @@ pub async fn update_pool(
             name           = COALESCE($3, name),
             description    = COALESCE($4, description),
             owner_id       = COALESCE($5, owner_id),
-            monthly_budget = COALESCE($6, monthly_budget),
+            monthly_budget = CASE WHEN $8 THEN $6::numeric ELSE monthly_budget END,
             updated_at     = $7
         WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
         RETURNING {cols}
@@ -200,10 +212,12 @@ pub async fn update_pool(
     .bind(body.name.as_deref())
     .bind(body.description.as_deref())
     .bind(body.owner_id)
-    .bind(body.monthly_budget)
+    .bind(body.monthly_budget.flatten())
     .bind(now)
+    .bind(body.monthly_budget.is_some())
     .fetch_optional(&state.db)
-    .await?
+    .await
+    .map_err(pool_write_error)?
     .ok_or_else(|| AppError::NotFound("Pool not found".into()))?;
 
     let resp: PoolResponse = pool.into();
@@ -271,7 +285,7 @@ pub async fn get_pool_tree(
                       WHERE e.pool_id = pt.id
                         AND e.organization_id = $1
                         AND e.currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id = $1), 'USD')
-                        AND e.date >= DATE_TRUNC('month', CURRENT_DATE)::date
+                        AND e.date BETWEEN date_trunc('month',current_timestamp AT TIME ZONE 'UTC')::date AND (current_timestamp AT TIME ZONE 'UTC')::date
                   ), 0) AS current_month_spend
            FROM pool_tree pt
            ORDER BY depth, name"#,
@@ -420,7 +434,7 @@ pub async fn pool_expense_trend(
     };
     let month_spend: f64 = sqlx::query_scalar(
         r#"SELECT COALESCE(SUM(cost), 0)::float8 FROM expenses
-           WHERE organization_id = $1 AND pool_id = $2 AND date >= $3
+           WHERE organization_id = $1 AND pool_id = $2 AND date BETWEEN $3 AND (current_timestamp AT TIME ZONE 'UTC')::date
              AND currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id = $1), 'USD')"#,
     )
     .bind(org_id)
@@ -692,70 +706,23 @@ pub async fn budget_matrix(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    // Current month start (UTC)
-    let today = chrono::Utc::now().date_naive();
-    let month_start =
-        chrono::NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
-
-    let rows = sqlx::query(
-        r#"
-        SELECT
-            p.id                               AS pool_id,
-            p.name                             AS pool_name,
-            p.pool_type                        AS pool_type,
-            p.monthly_budget::float8           AS budget,
-            COALESCE(SUM(e.cost), 0)::float8   AS actual
-        FROM pools p
-        LEFT JOIN expenses e
-            ON e.pool_id = p.id
-           AND e.organization_id = $1
-           AND e.currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id = $1), 'USD')
-           AND e.date >= $2
-           AND e.date <= $3
-        WHERE p.organization_id = $1
-          AND p.deleted_at IS NULL
-        GROUP BY p.id, p.name, p.pool_type, p.monthly_budget
-        ORDER BY actual DESC
-        "#,
-    )
-    .bind(org_id)
-    .bind(month_start)
-    .bind(today)
-    .fetch_all(&state.db)
-    .await?;
-
-    let data: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| {
-            let budget: Option<f64> = r.try_get("budget").ok();
-            let actual: f64 = r.try_get("actual").unwrap_or(0.0);
-            let (variance, utilization_pct, status) = match budget {
-                Some(b) if b > 0.0 => {
-                    let v = b - actual;
-                    let pct = (actual / b * 1000.0).round() / 10.0;
-                    let s = if pct >= 100.0 {
-                        "over_budget"
-                    } else if pct >= 80.0 {
-                        "warning"
-                    } else {
-                        "on_track"
-                    };
-                    (Some((v * 100.0).round() / 100.0), Some(pct), s)
-                }
-                _ => (None, None, "no_budget"),
-            };
-            json!({
-                "pool_id":         r.try_get::<Uuid, _>("pool_id").ok(),
-                "pool_name":       r.try_get::<String, _>("pool_name").unwrap_or_default(),
-                "pool_type":       r.try_get::<String, _>("pool_type").unwrap_or_default(),
-                "budget":          budget.map(|b| (b * 100.0).round() / 100.0),
-                "actual":          (actual * 100.0).round() / 100.0,
-                "variance":        variance,
-                "utilization_pct": utilization_pct,
-                "status":          status,
-            })
-        })
-        .collect();
-
+    let data = sqlx::query_scalar::<_, Value>(
+        r#"SELECT to_jsonb(s) || jsonb_build_object(
+            'variance',s.budget-s.actual,
+            'utilization_pct',round(s.actual*100/nullif(s.budget,0),1),
+            'thresholds',coalesce(rules.items,'[]'::jsonb),
+            'status',CASE WHEN coalesce(s.budget,0)<=0 THEN 'no_budget' WHEN s.actual>=s.budget THEN 'over_budget'
+                          WHEN s.actual>=coalesce(rules.first_threshold,s.budget*0.8) THEN 'warning' ELSE 'on_track' END)
+           FROM budget_spend_at($1,(current_timestamp AT TIME ZONE 'UTC')::date) s
+           LEFT JOIN LATERAL (
+               SELECT min(rule.amount) first_threshold,jsonb_agg(jsonb_build_object(
+                   'alert_id',rule.id,'alert_type',rule.alert_type,'threshold',rule.threshold,
+                   'threshold_amount',rule.amount,'breached',s.actual>=rule.amount) ORDER BY rule.amount,rule.id) items
+               FROM (SELECT a.id,a.alert_type,a.threshold,budget_threshold_amount(a.alert_type,a.threshold,s.budget) amount
+                     FROM budget_alerts a WHERE a.organization_id=$1 AND a.budget_id=s.budget_id
+                     AND a.is_active AND a.threshold>0) rule
+           ) rules ON true
+           ORDER BY actual DESC NULLS LAST, pool_name, budget_name, budget_id"#,
+    ).bind(org_id).fetch_all(&state.db).await?;
     Ok(Json(json!({ "data": data })))
 }

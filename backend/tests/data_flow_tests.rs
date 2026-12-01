@@ -496,3 +496,9 @@ async fn reports_scope_accounts_deduplicate_ownership_and_reconcile_gaps() {
 
 #[path = "support/showback_settlement.rs"]
 mod showback_settlement;
+
+#[path = "support/commitment_evidence.rs"]
+mod commitment_evidence;
+
+#[path = "support/cur_invoices.rs"]
+mod cur_invoices;

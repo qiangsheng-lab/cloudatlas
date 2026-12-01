@@ -1,3 +1,4 @@
+pub(crate) mod commitments;
 pub mod cost_center_handlers;
 pub mod dto;
 pub mod handlers;

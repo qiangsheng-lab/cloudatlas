@@ -32,11 +32,7 @@ impl RecEngine {
         count += detect_insecure_security_groups(state, org_id).await?;
         count += detect_s3_public_buckets(state, org_id).await?;
         count += detect_inactive_users(state, org_id).await?;
-        // Commitment
-        count += detect_reserved_instance_opportunity(state, org_id).await?;
-        count += detect_savings_plan_opportunity(state, org_id).await?;
         count += detect_inactive_console_users(state, org_id).await?;
-        count += detect_instance_subscriptions(state, org_id).await?;
         count += detect_short_living_instances(state, org_id).await?;
         // Confidence scoring (D4): evidence-based 0-100 per recommendation.
         score_confidence(state, org_id).await;
@@ -268,37 +264,6 @@ async fn detect_inactive_iam_users(state: &AppState, org_id: Uuid) -> AppResult<
     Ok(result.rows_affected() as u32)
 }
 
-async fn detect_reserved_instance_opportunity(state: &AppState, org_id: Uuid) -> AppResult<u32> {
-    // Find instances running consistently for 30+ days → suggest Reserved Instance
-    let result = sqlx::query(
-        r#"WITH consistent_instances AS (
-               SELECT cloud_resource_id, resource_name,
-                      AVG(cost) AS avg_daily_cost,
-                      COUNT(*) AS days_active
-               FROM expenses
-               WHERE organization_id = $1 AND resource_type::text = 'instance'
-               AND date >= CURRENT_DATE - INTERVAL '30 days'
-               GROUP BY cloud_resource_id, resource_name
-               HAVING COUNT(*) >= 28 AND AVG(cost) > 2.0
-           )
-           INSERT INTO recommendations
-           (organization_id, cloud_resource_id, rec_type, status, title, description,
-            current_monthly_cost, potential_savings, savings_percent, details)
-           SELECT $1, cloud_resource_id,
-               'reserved_instance'::recommendation_type, 'active'::recommendation_status,
-               'Reserved Instance opportunity: ' || COALESCE(resource_name, cloud_resource_id),
-               'Instance runs continuously — a 1-year Reserved Instance could save up to 40%',
-               avg_daily_cost * 30, avg_daily_cost * 30 * 0.40, 40.0,
-               jsonb_build_object('avg_daily_cost', avg_daily_cost, 'days_active', days_active)
-           FROM consistent_instances
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(org_id)
-    .execute(&state.db)
-    .await?;
-    Ok(result.rows_affected() as u32)
-}
-
 async fn detect_volumes_not_attached(state: &AppState, org_id: Uuid) -> AppResult<u32> {
     let result = sqlx::query(
         r#"INSERT INTO recommendations
@@ -407,35 +372,6 @@ async fn detect_rightsizing_rds(state: &AppState, org_id: Uuid) -> AppResult<u32
                avg_daily_cost * 30, avg_daily_cost * 30 * 0.25, 25.0,
                jsonb_build_object('avg_daily_cost', avg_daily_cost)
            FROM rds_costs
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(org_id)
-    .execute(&state.db)
-    .await?;
-    Ok(result.rows_affected() as u32)
-}
-
-async fn detect_savings_plan_opportunity(state: &AppState, org_id: Uuid) -> AppResult<u32> {
-    let result = sqlx::query(
-        r#"WITH consistent AS (
-               SELECT cloud_resource_id, resource_name,
-                      AVG(cost) AS avg_daily_cost, COUNT(*) AS days
-               FROM expenses
-               WHERE organization_id = $1 AND resource_type::text = 'instance'
-               AND date >= CURRENT_DATE - INTERVAL '30 days'
-               GROUP BY cloud_resource_id, resource_name
-               HAVING COUNT(*) >= 28 AND AVG(cost) > 1.0
-           )
-           INSERT INTO recommendations
-           (organization_id, cloud_resource_id, rec_type, status, title, description,
-            current_monthly_cost, potential_savings, savings_percent, details)
-           SELECT $1, cloud_resource_id,
-               'savings_plan_opportunity'::recommendation_type, 'active'::recommendation_status,
-               'Savings Plan opportunity: ' || COALESCE(resource_name, cloud_resource_id),
-               'Instance runs consistently — a Compute Savings Plan could save up to 35%',
-               avg_daily_cost * 30, avg_daily_cost * 30 * 0.35, 35.0,
-               jsonb_build_object('avg_daily_cost', avg_daily_cost, 'days_consistent', days)
-           FROM consistent
            ON CONFLICT DO NOTHING"#,
     )
     .bind(org_id)
@@ -736,41 +672,6 @@ async fn detect_inactive_console_users(state: &AppState, org_id: Uuid) -> AppRes
           AND (r.meta->>'iam_user' = 'true' OR r.service_name ILIKE '%iam%')
           AND COALESCE((r.meta->>'console_last_used_days')::int, 999) >= 90
           AND COALESCE(r.meta->>'api_keys_active', 'false') = 'true'
-        ON CONFLICT DO NOTHING
-        "#,
-    )
-    .bind(org_id)
-    .execute(&state.db)
-    .await?;
-    Ok(result.rows_affected() as u32)
-}
-
-/// Aliyun PAYG instances with 90+ days of consistent usage that would be
-/// cheaper under a subscription (spec: instance_subscription).
-async fn detect_instance_subscriptions(state: &AppState, org_id: Uuid) -> AppResult<u32> {
-    let result = sqlx::query(
-        r#"
-        INSERT INTO recommendations
-            (organization_id, cloud_resource_id, rec_type, status, title, description,
-             current_monthly_cost, potential_savings, savings_percent, details)
-        SELECT DISTINCT ON (r.cloud_resource_id)
-            $1, r.cloud_resource_id,
-            'instance_subscription'::recommendation_type, 'active'::recommendation_status,
-            'Subscription Opportunity: ' || COALESCE(r.name, r.cloud_resource_id),
-            'Pay-as-you-go instance with steady usage — a subscription is ~30% cheaper',
-            r.total_cost, ROUND(r.total_cost * 0.30, 2),
-            30,
-            jsonb_build_object('payment_type', r.meta->>'payment_type', 'provider', 'alibaba')
-        FROM resources r
-        WHERE r.organization_id = $1
-          AND r.active = true
-          AND r.resource_type = 'instance'
-          AND r.cloud_account_id IN (
-              SELECT id FROM cloud_accounts
-              WHERE organization_id = $1 AND provider = 'alibaba'
-          )
-          AND COALESCE(r.meta->>'payment_type', 'pay_as_you_go') = 'pay_as_you_go'
-          AND r.first_seen < NOW() - INTERVAL '90 days'
         ON CONFLICT DO NOTHING
         "#,
     )

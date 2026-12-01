@@ -192,7 +192,7 @@ Organization
   ├── Recommendations ◄── Optimization engine
   ├── Budgets         ──► Alerts
   ├── Cost Centers    ──► Business unit allocation
-  ├── Power Schedules ──► Auto start/stop
+  ├── Power Schedules ──► Preview resource matches
   ├── Shared Environments ──► Booking system
   ├── Lifecycle Policies ──► TTL / idle shutdown
   └── Webhooks        ──► External notifications
@@ -208,7 +208,7 @@ Organization
 | **Recommendation** | An actionable cost-optimization finding (e.g., "idle instance — save $40/month"). |
 | **Budget** | A spending limit on a pool with configurable alert thresholds. |
 | **Cost Center** | A business unit in a hierarchical cost allocation tree. |
-| **Power Schedule** | A rule that automatically starts or stops a resource group outside business hours. |
+| **Power Schedule** | A rule that previews which inventory resources match a planned start or stop. |
 | **Shared Environment** | A bookable cloud environment with conflict prevention. |
 | **Lifecycle Policy** | Automated TTL or idle-shutdown rule for cloud resources. |
 
@@ -412,7 +412,7 @@ The **Cost Explorer** (sidebar: "Cost Explorer") is the primary tool for analyzi
 | **Top Resources** | Highest-spending individual resources |
 | **Forecast** | Projected monthly spend based on current trajectory |
 | **Anomalies** | Detected cost spikes with deviation scores |
-| **RI Coverage** | Reserved Instance utilization and coverage gaps |
+| **RI Coverage** | AWS shared Linux EC2 runtime covered by RI/SP at public On-Demand rates, plus separate utilization and unused-commitment measures from complete CUR evidence |
 | **By Tag** | Spend grouped by tag key-value pairs |
 
 **Using filters:**
@@ -451,6 +451,10 @@ In **Showback**, a finance manager can select a service and cost center and set 
 Close a completed month to issue a numbered snapshot of the report, applied rules and adjustments. Reopen with a reason to prepare a correction. Prior issued versions remain available in the month selector. To record a later refund, select its posting month, enter a negative adjustment and reference the original month and supporting document. Check that the refund has not already been included in the imported bill.
 
 ### 7.4 Budgets & Quotas
+
+The matrix and both alert editors use the selected budget ID, original budget currency and inclusive calendar period. Monthly, quarterly and annual budgets start on their calendar boundary. The actual amount stops at the evaluation date. Crossing a configured threshold opens an alert episode. Repeated manual or scheduled evaluations of that breach share one event. Recovery closes the episode and a subsequent breach can open another.
+
+A pool limit with a malformed legacy organization currency stays stored but has no budget total in the matrix. Set the organization currency to a three-letter code, then save the pool limit to activate it. Existing budgets with their own currency keep their original amounts and periods.
 
 The **Budgets & Quotas** page consolidates pool budgets, alert rules, and spending quotas in one place.
 
@@ -1139,27 +1143,11 @@ Click **Evaluate Now** to trigger on-demand evaluation of all active policies. N
 
 ### 10.7 Power Schedules
 
-Power schedules automatically start and stop resource groups on a defined schedule, significantly reducing costs for non-production environments.
+Power schedules preview active inventory for a planned start or stop. The preview records a count. Cloud resources retain their power state.
 
-**Example:** Stop all `dev` EC2 instances at 20:00 on weekdays and start them at 08:00, saving ~60% of their monthly cost.
+Create a schedule, choose its timezone and enter a filter such as `tag:env=dev` or `{"resource_type":"instance","tags":{"env":"dev"}}`. A blank filter includes all active resources in the selected organization. Expand the triggers to preview immediately, or add a five-field cron expression. For example, `0 20 * * 1-5` previews weekday inventory at 20:00 in the selected timezone.
 
-**Creating a power schedule:**
-
-1. Go to **Power Schedules** in the sidebar.
-2. Click **New Schedule**.
-3. Configure:
-   - **Name**: e.g., `Dev Env — Business Hours`
-   - **Timezone**: Your local timezone
-   - **Start time**: `08:00` (weekdays)
-   - **Stop time**: `20:00` (weekdays)
-   - **Days**: Mon–Fri
-4. Add **resources** to the schedule:
-   - Select CIs by CI type, tag, pool, or region
-5. Enable the schedule and save.
-
-CloudAtlas checks schedules every few minutes and triggers start/stop actions via the cloud provider API at the configured times.
-
-> **Note**: Power schedules act on cloud resources via the linked cloud account's credentials. The account must have sufficient IAM permissions to start/stop the targeted resource types.
+Each trigger shows its last preview and next due time. A successful preview reports the number of matches, including zero. Invalid filters and inventory query failures show a failed result. Older timestamps without a recorded count show an unknown outcome.
 
 ### 10.8 Apply Rules
 
@@ -1720,7 +1708,11 @@ flowchart LR
 
 ### Import and retry behavior
 
-Every input billing line contributes to its resource/day group; the provider details remain in `raw_expenses.cloud_specific.line_items`. Re-importing replaces the group's amount rather than appending duplicates, and aggregation retries even when no new source groups arrive. Processed counts represent daily resource groups, not provider line-item counts. Missing exchange rates fail the import before mislabeled costs are stored. AWS coverage depends on the selected CUR object.
+Every input billing line contributes to its resource/day group; the provider details remain in `raw_expenses.cloud_specific.line_items`. Re-importing replaces the group's amount rather than appending duplicates, and aggregation retries even when no new source groups arrive. Processed counts represent daily resource groups, not provider line-item counts. Missing exchange rates fail the import before mislabeled costs are stored. For legacy AWS CUR in S3, the requested days select billing months. Configure the bucket and prefix. When the prefix contains more than one report, select a specific `report_name`. The importer pins the current monthly manifest, reads every listed CSV shard (plain, gzip or zip) and publishes all requested months together. An incomplete import preserves the last published version. A revised report replaces prior rows, including fees, credits, refunds and removed items.
+
+On **Cost Explorer → Overview**, select an AWS account, open **AWS invoice reconciliation** and choose the billing month. The same report is available on **Billing Import** for accounts visible there. A financial reader sees the month’s latest attempt, last complete assembly, shard count and original-currency sums by payer and invoice. The signed total sums `lineItem/UnblendedCost`; usage charges show the subset for Usage, DiscountedUsage and SavingsPlanCoveredUsage. Compare the signed total with the provider invoice. Months imported before manifest tracking need a fresh complete import to supply these figures.
+
+On **Cost Explorer → RI Coverage**, coverage and utilization have different denominators. For eligible shared Linux EC2 BoxUsage, coverage weights covered and eligible charges by their public On-Demand cost. Savings Plans utilization uses purchased and used commitments on recurring fee lines. EC2 RI utilization uses entitlement and unused hours over whole billing months. Check the account, dates, source version and original currency on each result. Missing fields, unsupported sources and incomplete periods show their reason.
 
 Discovery writes the CI and resource projection in one transaction. A failed projection is reported as a failed job, not an update. Re-discovery preserves additional CI metadata and managed lifecycle states. Discovery and billing serialize their cost projections per account using PostgreSQL transaction locks. When observed jobs finish, the UI invalidates affected workspace data, including CMDB, resources, dashboards and allocation reports.
 

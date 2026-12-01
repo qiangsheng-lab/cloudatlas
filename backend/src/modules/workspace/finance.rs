@@ -1,6 +1,7 @@
 //! Account-authorized financial queries. Each report uses one authorization snapshot and one currency.
 use super::*;
-use crate::modules::expense::handlers::forecast_series;
+use crate::modules::billing::aws_cur::invoice_evidence;
+use crate::modules::expense::{commitments, handlers::forecast_series};
 use crate::utils::pagination::{page_meta_json, PageQuery};
 use axum::{
     body::Body,
@@ -16,12 +17,18 @@ use sqlx::{postgres::PgArguments, query::QueryScalar, Row};
 pub(super) struct ExpenseAccount {
     id: Uuid,
     name: String,
+    provider: String,
     currency: String,
+    #[serde(skip)]
+    org_id: Uuid,
 }
 
 async fn readable(db: &mut PgConnection, w: Uuid, user: Uuid) -> AppResult<Vec<ExpenseAccount>> {
     Ok(sqlx::query_as(
-        "SELECT id,name,currency FROM workspace_expense_accounts($1,$2) ORDER BY lower(name),id",
+        "SELECT s.id,s.name,s.currency,s.org_id,a.provider::text
+           FROM workspace_expense_accounts($1,$2) s
+           JOIN cloud_accounts a ON (a.id,a.organization_id)=(s.id,s.org_id)
+           ORDER BY lower(s.name),s.id",
     )
     .bind(w)
     .bind(user)
@@ -120,6 +127,8 @@ pub struct Filter {
     pub cloud_region: Option<String>,
     pub pool_id: Option<Uuid>,
     pub days: Option<i64>,
+    pub basis: Option<String>,
+    pub month: Option<String>,
     #[serde(flatten)]
     pub page: PageQuery,
 }
@@ -221,7 +230,39 @@ pub async fn report(
 ) -> AppResult<Json<Value>> {
     let user = c.user_id()?;
     let mut tx = transaction(&s, w, user, false).await?;
+    if report == "cur-invoices" {
+        let account_id = f
+            .cloud_account_id
+            .ok_or_else(|| AppError::Validation("Select the source AWS account".into()))?;
+        let month = f.month.as_deref().ok_or_else(|| {
+            AppError::Validation("Select a billing month in YYYY-MM format".into())
+        })?;
+        let account = readable(&mut tx, w, user)
+            .await?
+            .into_iter()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| {
+                AppError::Forbidden("Financial read access required for this account".into())
+            })?;
+        let result = invoice_evidence(&mut tx, account.org_id, account.id, month).await?;
+        return Ok(Json(json!({"data":result})));
+    }
     let mut l = Ledger::new(&mut tx, w, user, &f).await?;
+    if report == "ri-coverage" {
+        let dimension_filtered =
+            f.resource_type.is_some() || f.cloud_region.is_some() || f.pool_id.is_some();
+        return Ok(Json(
+            commitments::report(
+                &mut tx,
+                &l.scope.ids,
+                l.start,
+                l.end,
+                dimension_filtered,
+                f.basis.as_deref(),
+            )
+            .await?,
+        ));
+    }
     if report == "anomalies" {
         let baseline = l
             .end
@@ -248,7 +289,6 @@ pub async fn report(
         "top-resources"=>"SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY total_cost DESC,cloud_account_id,cloud_resource_id),'[]') FROM
           (SELECT e.cloud_account_id,e.cloud_resource_id,max(e.resource_name) resource_name,max(e.resource_type::text) resource_type,sum(e.cost) total_cost,max(p.name) pool_name
            FROM ledger e LEFT JOIN pools p ON (p.id,p.organization_id)=(e.pool_id,e.organization_id) GROUP BY 1,2 ORDER BY total_cost DESC,1,2 LIMIT 10) s",
-        "ri-coverage"=> include_str!("expense_ri.sql"),
         "by-tag-breakdown"=> include_str!("expense_tags.sql"),
         _=>return Err(missing()),
     };

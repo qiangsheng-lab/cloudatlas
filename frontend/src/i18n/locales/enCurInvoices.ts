@@ -1,0 +1,22 @@
+export default {
+  'curInvoices.published': 'Complete import',
+  'curInvoices.incomplete': 'This month’s import is incomplete',
+  'curInvoices.running': 'Import in progress for this month',
+
+  'curInvoices.title': 'AWS invoice reconciliation',
+  'curInvoices.month': 'Billing month',
+  'curInvoices.latestAttempt': 'Latest account billing import',
+  'curInvoices.lastComplete': 'Last complete report version for this month',
+  'curInvoices.coverage': '{{shards}} shards · {{lines}} lines · Usage through {{date}}',
+  'curInvoices.payer': 'Payer account',
+  'curInvoices.invoice': 'Invoice ID',
+  'curInvoices.currency': 'Original currency',
+  'curInvoices.billed': 'Billed cost',
+  'curInvoices.usage': 'Usage charges',
+  'curInvoices.rows': 'Lines',
+  'curInvoices.pendingId': 'Awaiting invoice ID',
+  'curInvoices.emptyReport': 'The complete report contains no line items.',
+  'curInvoices.denied': 'Financial read access is required for this account.',
+  'curInvoices.unavailable': 'No complete CUR report has been published for this month.',
+  'curInvoices.basis': 'Billed cost sums CUR lineItem/UnblendedCost, including signed fees, taxes and adjustments. Usage charges cover usage, discounted usage and Savings Plan covered usage. Compare billed cost with the provider invoice in the same currency.',
+}

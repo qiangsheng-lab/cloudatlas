@@ -205,7 +205,7 @@ async fn connector_scoped_ids_model_keys_and_field_provenance_survive_replays() 
         .unwrap()
         .iter()
         .any(|f| f["source"] == source_b && f["observation"]["meta"]["owner"] == "team-B"));
-    let mut cleared_meta=attributes(cache).await;
+    let mut cleared_meta = attributes(cache).await;
     cleared_meta.as_object_mut().unwrap().remove("owner");
     let (status, body) = send(
         &app,

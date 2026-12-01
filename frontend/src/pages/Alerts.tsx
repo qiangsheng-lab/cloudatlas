@@ -1,9 +1,7 @@
-import { Input } from '@cloudflare/kumo/components/input'
+import { BudgetAlertForm } from '../features/budgets/BudgetAlertForm'
 import { Button } from '@cloudflare/kumo/components/button'
-import { SelectField } from '../components/shared/SelectField'
-import { NativeDialog } from '../components/shared/NativeDialog'
-import { useMoneyFormatter, useOrgCurrency } from '../lib/format'
-import { useState, type FormEvent } from 'react'
+import { useMoneyFormatter } from '../lib/format'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api, { paginatedGet } from '../lib/api'
@@ -11,20 +9,6 @@ import { usePagination } from '../lib/hooks/usePagination'
 import PaginationBar from '../components/PaginationBar'
 import { useOrgStore } from '../store/orgStore'
 import type { AlertEvaluationSummary, BudgetAlert, Pool } from '../types'
-
-interface AlertForm {
-  pool_id: string
-  alert_type: 'ABSOLUTE' | 'PERCENTAGE'
-  threshold: string
-  description: string
-}
-
-const DEFAULT_FORM: AlertForm = {
-  pool_id: '',
-  alert_type: 'PERCENTAGE',
-  threshold: '80',
-  description: '',
-}
 
 function AlertCard({
   alert,
@@ -45,18 +29,19 @@ function AlertCard({
           <p className="text-sm text-primary">
             {t('alerts.alertAt', {
               value:
-                alert.alert_type === 'ABSOLUTE'
-                  ? fmt(alert.threshold)
+                alert.alert_type.toLowerCase() === 'absolute'
+                  ? fmt(alert.threshold, alert.currency)
                   : `${alert.threshold}%`,
             })}
           </p>
+          <p className="text-xs text-muted">{alert.budget_name}</p>
           {alert.description && (
             <p className="text-xs text-muted mt-0.5">{alert.description}</p>
           )}
         </div>
         <span
           className={`ml-2 px-2 py-0.5 rounded-full text-xs font-medium ${
-            alert.alert_type === 'ABSOLUTE'
+            alert.alert_type.toLowerCase() === 'absolute'
               ? 'bg-info/10 text-info'
               : 'bg-violet/10 text-violet'
           }`}
@@ -81,7 +66,6 @@ function AlertCard({
 }
 
 export default function Alerts() {
-  const currency = useOrgCurrency()
   const fmt = useMoneyFormatter()
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -89,8 +73,6 @@ export default function Alerts() {
   const orgId = currentOrg?.id
 
   const [showModal, setShowModal] = useState(false)
-  const [form, setForm] = useState<AlertForm>(DEFAULT_FORM)
-  const [formError, setFormError] = useState('')
   const [evaluationSummary, setEvaluationSummary] = useState<AlertEvaluationSummary | null>(null)
 
   const { query: alertsQuery, rows: alerts, page, perPage, totalPages, setPage, setPerPage } =
@@ -110,15 +92,6 @@ export default function Alerts() {
     },
   })
 
-  const createMutation = useMutation({
-    mutationFn: (draft: AlertForm) => api.post(`/orgs/${orgId}/alerts`, { ...draft, threshold: Number(draft.threshold) }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alerts', orgId] })
-      closeModal()
-    },
-    onError: () => setFormError(t('alerts.createFailed')),
-  })
-
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/orgs/${orgId}/alerts/${id}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['alerts', orgId] }),
@@ -128,21 +101,10 @@ export default function Alerts() {
     mutationFn: () => api.post(`/orgs/${orgId}/alerts/evaluate`),
     onSuccess: (response) => {
       setEvaluationSummary(response.data.data ?? null)
+      queryClient.invalidateQueries({ queryKey: ['alert-events', orgId] })
       queryClient.invalidateQueries({ queryKey: ['alerts', orgId] })
     },
   })
-
-  function closeModal() {
-    setShowModal(false)
-    setForm(DEFAULT_FORM)
-    setFormError('')
-  }
-
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault()
-    setFormError('')
-    createMutation.mutate(form)
-  }
 
   // Group alerts by pool
   const alertsByPool: Map<string, BudgetAlert[]> = new Map()
@@ -178,6 +140,7 @@ export default function Alerts() {
         </div>
       </div>
 
+      {evaluateMutation.isError && <p role="alert" className="text-danger">{t('budgetFix.evaluateFailed')}</p>}
       {evaluationSummary && (
         <div className="mb-5 bg-surface border border-edge rounded-xl p-4">
           <div className="flex flex-wrap items-center gap-4 justify-between">
@@ -204,8 +167,8 @@ export default function Alerts() {
                       <p className="text-sm text-primary">{event.message}</p>
                       <p className="text-xs text-muted mt-0.5">
                         {t('alerts.thresholdActual', {
-                          threshold: event.alert_type === 'PERCENTAGE' ? event.threshold.toFixed(2) + '%' : fmt(event.threshold),
-                          actual: event.alert_type === 'PERCENTAGE' ? event.actual.toFixed(2) + '%' : fmt(event.actual),
+                          threshold: fmt(event.threshold, event.currency),
+                          actual: fmt(event.actual, event.currency),
                         })}
                       </p>
                     </div>
@@ -218,7 +181,7 @@ export default function Alerts() {
             </div>
           ) : (
             <p className="mt-3 text-sm text-muted">
-              {t('alerts.noBreaches')}
+              {t('budgetFix.noNewEpisodes', { active: evaluationSummary.breached ?? 0, recovered: evaluationSummary.recovered ?? 0 })}
             </p>
           )}
         </div>
@@ -247,11 +210,6 @@ export default function Alerts() {
                   <h3 className="text-sm font-semibold text-primary">
                     🗂 {pool?.name ?? t('alerts.poolFallback', { id: poolId.slice(0, 8) })}
                   </h3>
-                  {pool?.monthly_budget && (
-                    <span className="text-xs text-muted">
-                      {t('alerts.budgetPerMonth', { amount: fmt(pool.monthly_budget) })}
-                    </span>
-                  )}
                 </div>
                 <div>
                   {poolAlerts.map((alert) => (
@@ -296,94 +254,7 @@ export default function Alerts() {
       />
 
       {/* Create Alert Modal */}
-      {showModal && (
-        <NativeDialog className="items-center justify-center p-4" label={t('alerts.newBudgetAlert')} onClose={closeModal}>
-          <div className="dialog-panel p-6 w-full max-w-lg">
-            <h3 className="text-base font-semibold text-primary mb-4">{t('alerts.newBudgetAlert')}</h3>
-            {formError && (
-              <div className="mb-3 p-2 rounded bg-danger/10 border border-danger/25 text-danger text-sm">
-                {formError}
-              </div>
-            )}
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <SelectField
-                  label={<>{t('alerts.poolLabel')}{' '}
-                  <span className="text-muted">{t('alerts.poolOptionalHint')}</span></>}
-                  value={form.pool_id}
-                  onValueChange={value => setForm({ ...form, pool_id: value })}
-                  className="w-full"
-                  items={[
-                    { value: "", label: t('alerts.orgLevelOption') },
-                    ...pools.map((p) => ({ value: p.id, label: `${p.name}${p.monthly_budget ? t('alerts.optionBudget', { amount: fmt(p.monthly_budget) }) : ''}` })),
-                  ]}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-secondary mb-1">{t('alerts.alertType')}</label>
-                <div className="flex gap-4">
-                  {(['PERCENTAGE', 'ABSOLUTE'] as const).map((type) => (
-                    <label key={type} className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="radio"
-                        name="alert-type"
-                        value={type}
-                        checked={form.alert_type === type}
-                        onChange={() => setForm({ ...form, alert_type: type })}
-                      />
-                      <span className="text-sm text-secondary">
-                        {type === 'PERCENTAGE' ? t('alerts.typePercentage') : t('alerts.typeAbsolute')}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <Input label={`${t('alerts.threshold')} ${form.alert_type === 'PERCENTAGE' ? t('alerts.thresholdPct') : t('alerts.thresholdAmount', { currency })}`}
-                  required
-                  type="number"
-                  min={0}
-                  step={form.alert_type === 'PERCENTAGE' ? 1 : 0.01}
-                  max={form.alert_type === 'PERCENTAGE' ? 100 : undefined}
-                  value={form.threshold}
-                  onChange={e => setForm({ ...form, threshold: e.target.value })}
-                  className="w-full"
-                  placeholder={form.alert_type === 'PERCENTAGE' ? '80' : '5000'}
-                />
-                <p className="text-xs text-muted mt-1">
-                  {form.alert_type === 'PERCENTAGE'
-                    ? t('alerts.helpPercentage')
-                    : t('alerts.helpAbsolute')}
-                </p>
-              </div>
-              <div>
-                <Input label={<>{t('common.description')}{' '}
-                  <span className="text-muted">{t('alerts.optional')}</span></>}
-                  value={form.description}
-                  onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  className="w-full"
-                  placeholder={t('alerts.descriptionPlaceholder')}
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <Button
-                  type="button"
-                  onClick={closeModal}
-                >
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  variant="primary"
-                  type="submit"
-                  disabled={createMutation.isPending}
-                >
-                  {createMutation.isPending ? t('alerts.creating') : t('alerts.createAlert')}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </NativeDialog>
-      )}
+      {showModal && orgId && <BudgetAlertForm orgId={orgId} key={orgId} onClose={() => setShowModal(false)} />}
     </div>
   )
 }

@@ -1,3 +1,4 @@
+use super::preview;
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
@@ -27,6 +28,7 @@ async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> Ap
 
 #[derive(Deserialize)]
 pub struct CreateScheduleRequest {
+    pub is_active: Option<bool>,
     pub name: String,
     pub description: Option<String>,
     pub resource_filter: Option<serde_json::Value>,
@@ -83,6 +85,7 @@ pub async fn list_schedules(
         .map(|r| {
             json!({
                 "id":              r.try_get::<Uuid, _>("id").ok(),
+                "mode":            "preview",
                 "name":            r.try_get::<String, _>("name").unwrap_or_default(),
                 "description":     r.try_get::<Option<String>, _>("description").unwrap_or(None),
                 "resource_filter": r.try_get::<Value, _>("resource_filter").unwrap_or(json!({})),
@@ -113,12 +116,15 @@ pub async fn create_schedule(
     }
 
     let id = Uuid::new_v4();
-    let resource_filter = body.resource_filter.unwrap_or(json!({}));
+    let resource_filter = preview::normalized_filter(&body.resource_filter.unwrap_or(json!({})))?;
+    let active = body.is_active.unwrap_or(true);
     let timezone = body.timezone.unwrap_or_else(|| "UTC".into());
 
+    preview::timezone(&timezone)?;
+
     sqlx::query(
-        r#"INSERT INTO power_schedules (id, organization_id, name, description, resource_filter, timezone, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+        r#"INSERT INTO power_schedules (id, organization_id, name, description, resource_filter, timezone, created_by, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
     )
     .bind(id)
     .bind(org_id)
@@ -127,6 +133,7 @@ pub async fn create_schedule(
     .bind(&resource_filter)
     .bind(&timezone)
     .bind(user_id)
+    .bind(active)
     .execute(&state.db)
     .await?;
 
@@ -137,7 +144,8 @@ pub async fn create_schedule(
                 "id": id,
                 "name": body.name,
                 "timezone": timezone,
-                "is_active": true,
+                "is_active": active,
+                "mode": "preview",
                 "created_at": Utc::now(),
             }
         })),
@@ -153,6 +161,24 @@ pub async fn update_schedule(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    let filter = body
+        .resource_filter
+        .as_ref()
+        .map(preview::normalized_filter)
+        .transpose()?;
+    if let Some(tz) = &body.timezone {
+        preview::timezone(tz)?;
+    }
+    let mut tx = state.db.begin().await?;
+    let existing = sqlx::query_as::<_, (String, bool)>(
+        "SELECT timezone, is_active FROM power_schedules
+        WHERE id=$1 AND organization_id=$2 FOR UPDATE",
+    )
+    .bind(schedule_id)
+    .bind(org_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
     let result = sqlx::query(
         r#"UPDATE power_schedules SET
                name            = COALESCE($3, name),
@@ -167,10 +193,10 @@ pub async fn update_schedule(
     .bind(org_id)
     .bind(body.name.as_deref())
     .bind(body.description.as_deref())
-    .bind(body.resource_filter)
+    .bind(filter)
     .bind(body.timezone.as_deref())
     .bind(body.is_active)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
@@ -178,6 +204,23 @@ pub async fn update_schedule(
             "Schedule {schedule_id} not found"
         )));
     }
+
+    if body.timezone.as_ref().is_some_and(|tz| tz != &existing.0)
+        || (body.is_active == Some(true) && !existing.1)
+    {
+        let tz = preview::timezone(body.timezone.as_deref().unwrap_or(&existing.0))?;
+        let rows = sqlx::query_as::<_,(Uuid,String)>("SELECT id,cron_expression FROM power_schedule_triggers WHERE schedule_id=$1 ORDER BY id FOR UPDATE")
+            .bind(schedule_id).fetch_all(&mut *tx).await?;
+        for (trigger, expr) in rows {
+            let next = preview::next_preview(&expr, tz, Utc::now())?;
+            sqlx::query("UPDATE power_schedule_triggers SET next_run_at=$2 WHERE id=$1")
+                .bind(trigger)
+                .bind(next)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
 
     Ok(Json(
         json!({ "data": { "id": schedule_id, "message": "Updated" } }),
@@ -233,7 +276,7 @@ pub async fn list_triggers(
     let bounds = page.resolve(50, 200);
 
     let rows = sqlx::query(
-        r#"SELECT id, cron_expression, action, last_run_at, next_run_at, created_at
+        r#"SELECT id, cron_expression, action, last_run_at, next_run_at, created_at, preview_status,preview_matched,preview_error
            FROM power_schedule_triggers WHERE schedule_id = $1
            ORDER BY created_at ASC, id ASC
            LIMIT $2 OFFSET $3"#,
@@ -256,6 +299,10 @@ pub async fn list_triggers(
         .map(|r| {
             json!({
                 "id":              r.try_get::<Uuid, _>("id").ok(),
+                "mode": "preview",
+                "preview_status": r.get::<Option<String>,_>("preview_status"),
+                "matched_resources": r.get::<Option<i64>,_>("preview_matched"),
+                "preview_error": r.get::<Option<String>,_>("preview_error"),
                 "cron_expression": r.try_get::<String, _>("cron_expression").unwrap_or_default(),
                 "action":          r.try_get::<String, _>("action").unwrap_or_default(),
                 "last_run_at":     r.try_get::<Option<chrono::DateTime<Utc>>, _>("last_run_at").unwrap_or(None),
@@ -285,37 +332,28 @@ pub async fn create_trigger(
         ));
     }
 
-    let schedule =
-        sqlx::query("SELECT id FROM power_schedules WHERE id = $1 AND organization_id = $2")
-            .bind(schedule_id)
-            .bind(org_id)
-            .fetch_optional(&state.db)
-            .await?;
-
-    if schedule.is_none() {
-        return Err(AppError::NotFound(format!(
-            "Schedule {schedule_id} not found"
-        )));
-    }
-
-    let id = Uuid::new_v4();
-
-    sqlx::query(
-        "INSERT INTO power_schedule_triggers (id, schedule_id, cron_expression, action) VALUES ($1, $2, $3, $4)",
+    let mut tx = state.db.begin().await?;
+    let tz: String = sqlx::query_scalar(
+        "SELECT timezone FROM power_schedules WHERE id=$1 AND organization_id=$2 FOR SHARE",
     )
-    .bind(id)
     .bind(schedule_id)
-    .bind(&body.cron_expression)
-    .bind(&body.action)
-    .execute(&state.db)
-    .await?;
-
+    .bind(org_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
+    let next = preview::next_preview(&body.cron_expression, preview::timezone(&tz)?, Utc::now())?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO power_schedule_triggers (id,schedule_id,cron_expression,action,next_run_at) VALUES ($1,$2,$3,$4,$5)")
+        .bind(id).bind(schedule_id).bind(&body.cron_expression).bind(&body.action).bind(next).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "data": {
                 "id": id,
                 "schedule_id": schedule_id,
+                "mode": "preview",
+                "next_run_at": next,
                 "cron_expression": body.cron_expression,
                 "action": body.action,
                 "created_at": Utc::now(),
@@ -350,4 +388,19 @@ pub async fn delete_trigger(
     }
 
     Ok((StatusCode::NO_CONTENT, Json(json!({}))))
+}
+
+#[utoipa::path(get,path="/api/v1/orgs/{org_id}/power-schedules/{id}/preview",tag="power-schedules",
+    params(("org_id"=Uuid,Path),("id"=Uuid,Path)),
+    responses((status=200,description="Read-only inventory match count"),(status=422,description="Invalid stored filter")),
+    security(("bearer_auth"=[])))]
+pub async fn preview_schedule(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    ensure_org_member(&state.db, org, claims.user_id()?).await?;
+    Ok(Json(
+        json!({"data":preview::on_demand(&state.db,org,id).await?}),
+    ))
 }

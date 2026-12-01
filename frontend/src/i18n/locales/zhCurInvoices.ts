@@ -1,0 +1,22 @@
+export default {
+  'curInvoices.published': '本次账期导入完整',
+  'curInvoices.incomplete': '本次账期导入不完整',
+  'curInvoices.running': '本账期正在导入',
+
+  'curInvoices.title': 'AWS 发票对账',
+  'curInvoices.month': '账期',
+  'curInvoices.latestAttempt': '账号最近一次账单导入',
+  'curInvoices.lastComplete': '本账期最近完整导入的报表版本',
+  'curInvoices.coverage': '{{shards}} 个分片 · {{lines}} 行 · 用量覆盖至 {{date}}',
+  'curInvoices.payer': '付款账号',
+  'curInvoices.invoice': '发票编号',
+  'curInvoices.currency': '原币',
+  'curInvoices.billed': '账单金额',
+  'curInvoices.usage': '用量费用',
+  'curInvoices.rows': '行数',
+  'curInvoices.pendingId': '待出具发票编号',
+  'curInvoices.emptyReport': '完整报表中没有账单明细。',
+  'curInvoices.denied': '需要该账号的费用查看权限。',
+  'curInvoices.unavailable': '本账期尚无完整导入的 CUR 报表。',
+  'curInvoices.basis': '账单金额汇总 CUR 的 lineItem/UnblendedCost，包含有符号的费用、税费及调整项。用量费用汇总普通用量、折扣用量和节省计划覆盖的用量。请按同一原币与云厂商发票核对。',
+}
