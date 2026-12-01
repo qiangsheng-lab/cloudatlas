@@ -112,6 +112,7 @@ export default function Layout() {
   )
   const mainRef = useRef<HTMLElement>(null)
   const currentItem = routeForPath(pathname)
+  const workspaceIndependent = currentItem?.workspaceIndependent
   const currentSection = navSections.find((section) => section.key === currentItem?.section)
 
   useEffect(() => {
@@ -150,6 +151,8 @@ export default function Layout() {
   const [firstWorkspaceId, setFirstWorkspaceId] = useState(workspaceId)
   if (firstWorkspaceId === undefined && workspaceId !== undefined) setFirstWorkspaceId(workspaceId)
   const pageScope = workspaceId === firstWorkspaceId ? 'initial' : workspaceId ?? 'none'
+  const contentKey = workspaceIndependent ? pathname
+    : `${selectedId && !defaultOrg ? selectedId + "/" + pageScope : pageScope}:${visibilityRevision}:${pathname}`
   const workspaceCurrency = currentOrg?.settings?.currency
   useLayoutEffect(() => {
     setOrgCurrency(workspaceCurrency ?? 'USD')
@@ -332,8 +335,8 @@ export default function Layout() {
                 </div>
               }
             >
-              <ErrorBoundary key={`${selectedId && !defaultOrg ? selectedId + "/" + pageScope : pageScope}:${visibilityRevision}:${pathname}`} resetKey={workspaceId} embedded>
-                {membershipError ? <div role="alert" className="panel p-4">{t('ws.scopeError')} <Button onClick={()=>retryMemberships(n=>n+1)}>{t('dashboard.retry')}</Button></div> : <Outlet />}
+              <ErrorBoundary key={contentKey} resetKey={workspaceIndependent ? undefined : workspaceId} embedded>
+                {membershipError && !workspaceIndependent ? <div role="alert" className="panel p-4">{t('ws.scopeError')} <Button onClick={()=>retryMemberships(n=>n+1)}>{t('dashboard.retry')}</Button></div> : <Outlet />}
               </ErrorBoundary>
             </Suspense>
           </div>

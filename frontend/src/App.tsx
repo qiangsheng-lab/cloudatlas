@@ -72,8 +72,8 @@ export default function App() {
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="/s3-duplicates" element={<Navigate replace to={{ pathname: '/object-storage', search, hash }} />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
-            {productRoutes.map(({ path, component: Page, workspaceView }) => (
-              <Route key={path} path={path} element={<WorkspaceRoute view={workspaceView}><Page /></WorkspaceRoute>} />
+            {productRoutes.map(({ path, component: Page, workspaceView, workspaceIndependent }) => (
+              <Route key={path} path={path} element={workspaceIndependent ? <Page /> : <WorkspaceRoute view={workspaceView}><Page /></WorkspaceRoute>} />
             ))}
             <Route path="*" element={<NotFound />} />
           </Route>

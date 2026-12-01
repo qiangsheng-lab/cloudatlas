@@ -10,6 +10,7 @@ export interface ProductRoute {
   component: LazyExoticComponent<ComponentType>
   help: string
   searchTerms?: string[]
+  workspaceIndependent?: boolean
   workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
   navigation?: false
 }
@@ -69,7 +70,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/integrations', labelKey: 'nav.integrations', section: 'nav.section.administration', icon: Puzzle, component: lazy(() => import('../pages/Integrations')), help: 'start' },
   { path: '/rules', labelKey: 'nav.rules', section: 'nav.section.administration', icon: SlidersHorizontal, component: lazy(() => import('../pages/Rules')), help: 'allocation' },
   { path: '/settings', labelKey: 'nav.settings', section: 'nav.section.administration', icon: Settings, component: lazy(() => import('../pages/Settings')), help: 'start' },
-  { path: '/help', labelKey: 'nav.help', section: 'nav.section.administration', icon: CircleHelp, component: lazy(() => import('../pages/HelpCenter')), help: 'start' },
+  { path: '/help', workspaceIndependent: true, labelKey: 'nav.help', section: 'nav.section.administration', icon: CircleHelp, component: lazy(() => import('../pages/HelpCenter')), help: 'start' },
   { path: '/cmdb-audit', labelKey: 'nav.cmdbAudit', section: 'nav.section.assetInventory', icon: History, component: lazy(() => import('../pages/CMDBAuditLog')), help: 'cmdb' },
   { path: '/recommendations/archived', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Archive, component: lazy(() => import('../pages/Recommendations')), help: 'finops', navigation: false },
  ]

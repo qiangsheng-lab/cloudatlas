@@ -45,18 +45,20 @@ test.describe('Workspace design and accessibility', () => {
   });
 
   test('account dialogs preserve autofocus and return focus to their launcher', async ({ page }) => {
-    await page.route('**/api/v1/orgs/*/cloud-accounts', (route) => route.fulfill({
-      json: { data: [{ id: 'focus-account', name: 'Focus test account', provider: 'other', currency: 'USD', is_active: true, resource_count: 0, has_credentials: false, last_sync_at: null }] },
+    const accountName = 'Focus test account';
+    await page.route((url) => /^\/api\/v1\/orgs\/[^/]+\/cloud-accounts$/.test(url.pathname), (route) => route.fulfill({
+      json: { data: [{ id: 'focus-account', name: accountName, provider: 'other', currency: 'USD', is_active: true, resource_count: 0, has_credentials: false, last_sync_at: null }] },
     }));
     await page.goto('/cloud-accounts');
-    const launcher = page.getByRole('button', { name: 'Edit', exact: true });
+    const account = page.getByRole('row').filter({ has: page.getByRole('cell', { name: accountName, exact: true }) });
+    const launcher = account.getByRole('button', { name: 'Edit', exact: true });
     await launcher.click();
     const dialog = page.getByRole('dialog');
     const name = dialog.getByRole('textbox');
     await expect(name).toBeFocused();
     await page.keyboard.press('End');
     await page.keyboard.type(' updated');
-    await expect(name).toHaveValue('Focus test account updated');
+    await expect(name).toHaveValue(`${accountName} updated`);
     const currency = dialog.getByRole('combobox', { name: 'Currency' });
     await chooseOption(currency, 'JPY');
     await expect(currency).toHaveText('JPY');

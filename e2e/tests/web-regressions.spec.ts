@@ -251,9 +251,10 @@ test('mobile Copilot keeps focus in the modal and returns it to the launcher', a
   const launcher = page.getByRole('button', { name: 'Open Copilot' });
   await launcher.click();
   const modal = page.getByRole('dialog', { name: 'Copilot' });
+  const textbox = modal.getByRole('textbox');
   await expect(modal).toBeVisible();
   await expect(page.locator('dialog:modal')).toHaveCount(1);
-  await expect(modal.getByRole('textbox')).toBeFocused();
+  await expect(textbox).toBeFocused();
 
   for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab']) {
     await page.keyboard.press(key);
@@ -261,7 +262,7 @@ test('mobile Copilot keeps focus in the modal and returns it to the launcher', a
     await expect.poll(() => modal.evaluate((dialog) => dialog.contains(document.activeElement)
       || document.activeElement === document.body)).toBe(true);
   }
-  await page.keyboard.press('Escape');
+  await textbox.press('Escape');
   await expect(modal).toHaveCount(0);
   await expect(launcher).toBeFocused();
 });
