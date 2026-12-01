@@ -10,6 +10,7 @@ import { NativeDialog } from '../../components/shared/NativeDialog'
 import api from '../../lib/api'
 import { fmtMoney } from '../../lib/format'
 import type { Organization } from '../../types'
+import { useOrgStore } from '../../store/orgStore'
 import { Bills } from './Billing'
 import { FindingsPanel } from './Inventory'
 import { bytes, failure, type Detail, type Period } from './types'
@@ -23,16 +24,16 @@ interface Deployment extends Choice {
   catalog_service_id: string | null
   is_default: boolean
 }
-function Ownership({ org, bucket, writable }: { org: Organization; bucket: Detail; writable: boolean }) {
+function Ownership({ org, bucket, writable }: { org?: Organization; bucket: Detail; writable: boolean }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [service, setService] = useState('')
   const [deployment, setDeployment] = useState('')
-  const grouped = !!org.workspace
-  const base = `/orgs/${org.id}`
+  const grouped = !!org?.workspace
+  const base = `/orgs/${org?.id}`
   const choices = useQuery({
-    queryKey: ['storage-service-choices', org.id, grouped],
-    enabled: writable && !!bucket.ci_id,
+    queryKey: ['storage-service-choices', org?.id, grouped],
+    enabled: !!org && writable && !!bucket.ci_id,
     queryFn: async ({ signal }) => {
       if (grouped)
         return (
@@ -77,7 +78,9 @@ function Ownership({ org, bucket, writable }: { org: Organization; bucket: Detai
         'service-costs',
         'services',
       ])
-        void client.invalidateQueries({ queryKey: [key, org.id] })
+        void client.invalidateQueries({ queryKey: [key, org?.id] })
+      if (org?.workspace) for (const key of ['ws-storage-detail', 'ws-storage-overview', 'ws-storage-bills'])
+        void client.invalidateQueries({ queryKey: [key, org.workspace.id] })
     },
   })
   return (
@@ -177,12 +180,14 @@ function Ownership({ org, bucket, writable }: { org: Organization; bucket: Detai
 }
 function Allocation({
   org,
+  workspace,
   bucket,
   period,
   currency,
   allowed,
 }: {
-  org: string
+  org?: string
+  workspace?: string
   bucket: Detail
   period: Period
   currency: string
@@ -202,6 +207,8 @@ function Allocation({
       setOpen(false)
       for (const key of ['storage-overview', 'storage-bills', 'storage-detail'])
         void client.invalidateQueries({ queryKey: [key, org] })
+      if (workspace) for (const key of ['ws-storage-overview', 'ws-storage-bills', 'ws-storage-detail'])
+        void client.invalidateQueries({ queryKey: [key, workspace] })
     },
   })
   return (
@@ -267,6 +274,8 @@ function Allocation({
 }
 export function BucketDetails({
   org,
+  workspace,
+  account,
   id,
   period,
   currency,
@@ -275,7 +284,9 @@ export function BucketDetails({
   canAllocate,
   close,
 }: {
-  org: Organization
+  org?: Organization
+  workspace?: string
+  account?: string
   id: string
   period: Period
   currency: string
@@ -286,18 +297,21 @@ export function BucketDetails({
 }) {
   const { t } = useTranslation()
   const [tab, setTab] = useState('asset')
+  const scopeId = (workspace ?? org?.id)!
+  const organizations = useOrgStore(s => s.organizations)
   const query = useQuery({
-    queryKey: ['storage-detail', org.id, id, period],
+    queryKey: [workspace ? 'ws-storage-detail' : 'storage-detail', scopeId, id, period, currency, account],
     queryFn: async ({ signal }) =>
       (
-        await api.get<{ data: Detail }>(`/orgs/${org.id}/object-storage/buckets/${id}`, {
-          params: period,
+        await api.get<{ data: Detail }>(`/${workspace ? 'workspaces' : 'orgs'}/${scopeId}/object-storage/buckets/${id}`, {
+          params: workspace ? { ...period, currency, account_id: account || undefined } : period,
           signal,
         })
       ).data.data,
     refetchInterval: (q) => (q.state.data?.imports.some((i) => i.status === 'pending') ? 1500 : false),
   })
   const b = query.data
+  const localOrg = workspace ? organizations.find(o => o.id === b?.local_org) : org
   const money = (v: number | null) => (v === null ? t('storage.noBillingShort') : fmtMoney(v, currency))
   return (
     <NativeDialog className="justify-end" label={b?.name || t('storage.bucket')} onClose={close}>
@@ -305,7 +319,7 @@ export function BucketDetails({
         <header className="storage-detail-header">
           <div>
             <p className="storage-muted">
-              {t('nav.objectStorage')} · {b?.environment}
+              {t('nav.objectStorage')}
             </p>
             <h2>{b?.name || t('storage.bucket')}</h2>
             <p>
@@ -324,7 +338,7 @@ export function BucketDetails({
           ) : (
             <>
               <div className="storage-tabs" role="group" aria-label={t('storage.bucket')}>
-                {['asset', 'cost', 'opportunities'].map((k) => (
+                {(localOrg ? ['asset', 'cost', 'opportunities'] : ['asset', 'cost']).map((k) => (
                   <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>
                     {t('storage.tab.' + k)}
                   </button>
@@ -332,7 +346,7 @@ export function BucketDetails({
               </div>
               {tab === 'asset' && (
                 <div className="storage-detail-stack">
-                  <Ownership org={org} bucket={b} writable={canBind} />
+                  <Ownership org={localOrg} bucket={b} writable={!!localOrg && (b.can_bind ?? canBind)} />
                   <section>
                     <h4>{t('storage.identifiers')}</h4>
                     <dl className="storage-facts">
@@ -373,11 +387,12 @@ export function BucketDetails({
                     )}
                   </section>
                   <Allocation
-                    org={org.id}
+                    org={localOrg?.id}
+                    workspace={workspace}
                     bucket={b}
                     period={period}
                     currency={currency}
-                    allowed={canAllocate}
+                    allowed={!!localOrg && (b.can_allocate ?? canAllocate)}
                   />
                   <section>
                     <h4>{t('storage.usage')}</h4>
@@ -426,11 +441,11 @@ export function BucketDetails({
                       </ul>
                     </section>
                   )}
-                  <Bills org={org.id} period={period} bucket={id} />
+                  <Bills scopeId={scopeId} workspace={!!workspace} currency={currency} account={b.cloud_account_id} period={period} bucket={id} />
                 </div>
               )}
-              {tab === 'opportunities' && (
-                <FindingsPanel detail={b} org={org.id} currency={currency} canImport={canImport} />
+              {tab === 'opportunities' && localOrg && (
+                <FindingsPanel detail={b} org={localOrg.id} workspace={workspace} currency={currency} canImport={b.can_import ?? canImport} />
               )}
             </>
           )}

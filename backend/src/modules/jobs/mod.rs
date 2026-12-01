@@ -128,8 +128,8 @@ pub async fn get_job_row_any(db: &PgPool, job_id: Uuid) -> AppResult<JobRow> {
 // ─── State machine helpers (§4.2) ─────────────────────────────────────────────
 
 /// Insert a pending job of the given kind.
-pub async fn insert_job(
-    db: &PgPool,
+pub async fn insert_job<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     org_id: Uuid,
     account_id: Uuid,
     job_kind: &str,
@@ -163,8 +163,8 @@ pub async fn insert_job(
 
 /// Mutual exclusion: the active job of this kind for this account, if any.
 /// Backed by `idx_sync_jobs_active_kind`.
-pub async fn find_active_job(
-    db: &PgPool,
+pub async fn find_active_job<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     account_id: Uuid,
     job_kind: &str,
 ) -> AppResult<Option<Uuid>> {
@@ -223,7 +223,15 @@ pub async fn report_progress(
 /// Cancel endpoint write: flips pending/running to terminal `cancelled`.
 /// Rowcount 0 ⇒ already terminal ⇒ the caller answers 409.
 pub async fn cancel_job_row(db: &PgPool, org_id: Uuid, job_id: Uuid) -> bool {
-    sqlx::query(
+    try_cancel_job(db, org_id, job_id).await.unwrap_or(false)
+}
+
+pub(crate) async fn try_cancel_job<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    org_id: Uuid,
+    job_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query(
         r#"UPDATE sync_jobs
            SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
                error_message = 'cancelled by user'
@@ -232,9 +240,9 @@ pub async fn cancel_job_row(db: &PgPool, org_id: Uuid, job_id: Uuid) -> bool {
     .bind(job_id)
     .bind(org_id)
     .execute(db)
-    .await
-    .map(|r| r.rows_affected() > 0)
-    .unwrap_or(false)
+    .await?
+    .rows_affected()
+        > 0)
 }
 
 // ─── Terminal fan-out (§4.7) ──────────────────────────────────────────────────
@@ -274,7 +282,13 @@ pub async fn finalize_job(
     .execute(db)
     .await;
 
-    let won = write.map(|r| r.rows_affected() > 0).unwrap_or(false);
+    let won = match write {
+        Ok(result) => result.rows_affected() > 0,
+        Err(error) => {
+            tracing::error!(job_id = %job.id, status, %error, "could not persist terminal job status");
+            return;
+        }
+    };
     if !won {
         // Cancelled (or reaped) before this write — never resurrect, never fan out.
         tracing::debug!(job_id = %job.id, status, "terminal write skipped — job no longer active");
@@ -293,48 +307,50 @@ pub async fn finalize_job(
         .clone()
         .unwrap_or_else(|| job.cloud_account_id.to_string());
     let user_triggered = job.triggered_by != TRIGGERED_BY_SCHEDULER;
-    let succeeded = status == "succeeded";
+    let (event, title, details) = match (job.job_kind.as_str(), status) {
+        (KIND_DISCOVERY, "succeeded") => (
+            "sync.completed",
+            "资源同步完成",
+            format!("发现 {discovered} · 新建 {created} · 更新 {updated}"),
+        ),
+        (KIND_DISCOVERY, "partial") => {
+            let scopes = job.result["incomplete_sources"]
+                .as_array()
+                .map_or(0, Vec::len);
+            ("sync.partial", "资源同步部分完成", format!(
+                "已保存 {} 项资源（新增 {created}，更新 {updated}），{scopes} 个采集范围未完成。详见云账号同步记录。",
+                created + updated
+            ))
+        }
+        (KIND_DISCOVERY, "failed") => (
+            "sync.failed",
+            "资源同步失败",
+            truncate(error.unwrap_or("unknown error"), 200),
+        ),
+        (KIND_BILLING_IMPORT, "succeeded") => {
+            let rows = job.result["raw_rows_inserted"].as_i64().unwrap_or(0);
+            let days = job.result["days_imported"]
+                .as_i64()
+                .or_else(|| job.params["days"].as_i64())
+                .unwrap_or(0);
+            (
+                "billing.imported",
+                "账单导入完成",
+                format!("{rows} 行 · {days} 天"),
+            )
+        }
+        (KIND_BILLING_IMPORT, "failed") => (
+            "billing.failed",
+            "账单导入失败",
+            truncate(error.unwrap_or("unknown error"), 200),
+        ),
+        _ => return,
+    };
 
-    // In-app notification — anti-flood policy: failures always notify
-    // (cancels never do); successes only for user-triggered runs.
-    if !succeeded || user_triggered {
-        let (title, body) = match (job.job_kind.as_str(), succeeded) {
-            (KIND_DISCOVERY, true) => (
-                "资源同步完成",
-                format!("{account}: 发现 {discovered} · 新建 {created} · 更新 {updated}"),
-            ),
-            (KIND_DISCOVERY, false) => (
-                "资源同步失败",
-                format!(
-                    "{account}: {}",
-                    truncate(error.unwrap_or("unknown error"), 200)
-                ),
-            ),
-            (KIND_BILLING_IMPORT, true) => {
-                let rows = job.result["raw_rows_inserted"].as_i64().unwrap_or(0);
-                let days = job.result["days_imported"]
-                    .as_i64()
-                    .unwrap_or_else(|| job.params["days"].as_i64().unwrap_or(0));
-                ("账单导入完成", format!("{account}: {rows} 行 · {days} 天"))
-            }
-            (KIND_BILLING_IMPORT, false) => (
-                "账单导入失败",
-                format!(
-                    "{account}: {}",
-                    truncate(error.unwrap_or("unknown error"), 200)
-                ),
-            ),
-            _ => return,
-        };
-        crate::modules::notifications::handlers::create_notification(
-            db,
-            job.organization_id,
-            None,
-            "sync",
-            title,
-            &body,
-        )
-        .await;
+    if status != "succeeded" || user_triggered {
+        let body = format!("{account}: {details}");
+        crate::modules::notifications::handlers::create_job_notification(db, &job, title, &body)
+            .await;
     }
 
     // Webhook events — always emitted regardless of trigger source; channels
@@ -348,6 +364,7 @@ pub async fn finalize_job(
         "cloud_account_id": job.cloud_account_id,
         "account_name": account,
         "job_kind": job.job_kind,
+        "status": status,
         "triggered_by": job.triggered_by,
         "resources_discovered": job.resources_discovered,
         "resources_created": job.resources_created,
@@ -359,39 +376,7 @@ pub async fn finalize_job(
         "error_message": job.error_message,
     });
 
-    let (event, message) = match (job.job_kind.as_str(), succeeded) {
-        (KIND_DISCOVERY, true) => (
-            "sync.completed",
-            format!("{account} 资源同步完成：发现 {discovered} · 新建 {created} · 更新 {updated}"),
-        ),
-        (KIND_DISCOVERY, false) => (
-            "sync.failed",
-            format!(
-                "{account} 资源同步失败: {}",
-                truncate(error.unwrap_or("unknown error"), 120)
-            ),
-        ),
-        (KIND_BILLING_IMPORT, true) => {
-            let rows = job.result["raw_rows_inserted"].as_i64().unwrap_or(0);
-            let days = job.result["days_imported"]
-                .as_i64()
-                .or_else(|| job.params["days"].as_i64())
-                .unwrap_or(0);
-            (
-                "billing.imported",
-                format!("{account} 账单导入完成: {rows} 行 · {days} 天"),
-            )
-        }
-        (KIND_BILLING_IMPORT, false) => (
-            "billing.failed",
-            format!(
-                "{account} 账单导入失败: {}",
-                truncate(error.unwrap_or("unknown error"), 120)
-            ),
-        ),
-        _ => return,
-    };
-
+    let message = format!("{account} {title}：{}", truncate(&details, 120));
     crate::modules::webhook::handlers::enqueue_event(
         db,
         job.organization_id,
@@ -445,7 +430,7 @@ pub struct ListJobsQuery {
     params(
         ("org_id" = Uuid, Path, description = "Organization ID"),
         ("kind" = Option<String>, Query, description = "Filter by job kind (discovery | billing_import)"),
-        ("status" = Option<String>, Query, description = "Filter by status (pending | running | succeeded | failed | cancelled)"),
+        ("status" = Option<String>, Query, description = "Filter by status (pending | running | succeeded | partial | failed | cancelled)"),
         ("cloud_account_id" = Option<Uuid>, Query, description = "Filter by cloud account"),
         ("active" = Option<bool>, Query, description = "Only pending + running jobs"),
         ("page" = Option<i64>, Query, description = "1-based page, default 1"),
@@ -743,6 +728,58 @@ mod tests {
         .expect("notif count");
         assert_eq!(notified, 1, "user-triggered success notifies");
 
+        cleanup(&db, org).await;
+    }
+
+    #[tokio::test]
+    async fn incomplete_discovery_emits_partial_event_and_inbox_summary() {
+        let Some(db) = dev_pool().await else { return };
+        let (org, account) = fixture(&db).await;
+        let webhook: Uuid = sqlx::query_scalar(
+            "INSERT INTO webhooks (organization_id,name,url,events) VALUES ($1,'Local test','https://example.invalid',$2) RETURNING id"
+        )
+        .bind(org)
+        .bind(json!(["sync.partial", "sync.failed", "sync.completed"]))
+        .fetch_one(&db).await.unwrap();
+        let job = insert_job(
+            &db,
+            org,
+            account,
+            KIND_DISCOVERY,
+            json!({}),
+            TRIGGERED_BY_SCHEDULER,
+        )
+        .await
+        .unwrap();
+        let result = json!({"resources_failed":0,"incomplete_sources":["EIP (cn-nanjing)"]});
+        finalize_job(
+            &db,
+            &job,
+            "partial",
+            Some("Discovery incomplete"),
+            result,
+            Some((12, 2, 10)),
+        )
+        .await;
+        let notices: Vec<(String, String)> = sqlx::query_as(
+            "SELECT title, body FROM notifications WHERE organization_id=$1 AND kind='sync'",
+        )
+        .bind(org)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "资源同步部分完成");
+        assert!(notices[0].1.contains("已保存 12 项资源"));
+        assert!(notices[0].1.contains("1 个采集范围未完成"));
+        let events: Vec<(String, String)> = sqlx::query_as(
+            "SELECT event_type, payload->'job'->>'status' FROM webhook_events WHERE webhook_id=$1",
+        )
+        .bind(webhook)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(events, vec![("sync.partial".into(), "partial".into())]);
         cleanup(&db, org).await;
     }
 

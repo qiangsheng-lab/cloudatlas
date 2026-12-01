@@ -232,6 +232,17 @@ async fn public_health_metrics_and_openapi_remain_accessible() {
     let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(doc["info"]["title"], "CloudAtlas API");
     assert!(doc["paths"]["/api/v1/orgs/{org_id}/data-flow"]["get"].is_object());
+    let associations = &doc["paths"]["/api/v1/orgs/{org_id}/cis/{id}/associations"]["get"];
+    assert_eq!(
+        associations["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/AssociationListResponse"
+    );
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["AssociationResponse"]["properties"]["src_ci"]["$ref"],
+        "#/components/schemas/AssociationEndpoint"
+    );
+    assert!(schemas["AssociationEndpoint"]["properties"]["ci_type_key"].is_object());
     assert_eq!(
         request(&app, Method::GET, "/not-an-endpoint")
             .await

@@ -8,6 +8,46 @@ use axum::{
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/orgs/{org_id}/ci-types/{type_id}/field-groups",get(cmdb::display_layout::get_groups).put(cmdb::display_layout::put_groups))
+        .route("/api/v1/orgs/{org_id}/ci-types/{type_id}/columns",get(cmdb::display_layout::get_columns).put(cmdb::display_layout::put_columns))
+        .route("/api/v1/orgs/{org_id}/services/{id}/ownership",get(cmdb::service_ownership::get))
+        .route("/api/v1/orgs/{org_id}/services/{id}/ownership/history",get(cmdb::service_ownership::history))
+        .route("/api/v1/orgs/{org_id}/services/{id}/ownership/members",get(cmdb::service_ownership::members))
+        .route("/api/v1/orgs/{org_id}/services/{id}/ownership/decisions",post(cmdb::service_ownership::decide))
+        .route("/api/v1/orgs/{org_id}/cmdb/ownership/reviews",get(cmdb::service_ownership::reviews))
+        .route("/api/v1/orgs/{org_id}/catalog/services/{id}/maintenance-grants",get(cmdb::service_ownership::grants).put(cmdb::service_ownership::set_grants))
+        .route("/api/v1/orgs/{org_id}/catalog/services/{id}/maintenance-members",get(cmdb::service_ownership::catalog_members))
+        .route("/api/v1/orgs/{org_id}/catalog/services/{id}/default-contact",put(cmdb::service_ownership::set_contact))
+        .merge(cmdb::host_pool::router())
+        .merge(cmdb::process_inventory::router())
+        .merge(cmdb::catalog_blueprints::router())
+        .route("/api/v1/orgs/{org_id}/cmdb/network/forwarding",get(cmdb::forwarding_overview::paths))
+        .route("/api/v1/orgs/{org_id}/cmdb/network/edges/{edge_id}/evidence",get(cmdb::network_evidence::edge))
+        .route("/api/v1/orgs/{org_id}/cis/{ci_id}/network-evidence",get(cmdb::network_evidence::lb))
+        .route("/api/v1/orgs/{org_id}/cloud-accounts/{account}/network-evidence",get(cmdb::forwarding_overview::account_coverage))
+        .route("/api/v1/orgs/{org_id}/cloud-accounts/{account}/network-evidence/withdraw",post(cmdb::network_evidence::withdraw))
+        .route("/api/v1/orgs/{org_id}/services/{id}/ingress",get(cmdb::deployment_ingress::get).put(cmdb::deployment_ingress::update))
+        .route("/api/v1/orgs/{org_id}/cmdb/visibility",get(cmdb::business_views::visibility))
+        .route("/api/v1/orgs/{org_id}/service-templates/{id}/revisions",get(cmdb::template_revisions::list).post(cmdb::template_revisions::publish))
+        .route("/api/v1/orgs/{org_id}/service-templates/{id}/revisions/{revision}/deployments/{deployment}/diff",get(cmdb::template_revisions::diff))
+        .route("/api/v1/orgs/{org_id}/service-templates/{id}/revisions/{revision}/deployments/{deployment}/apply",post(cmdb::template_revisions::apply))
+        .route("/api/v1/orgs/{org_id}/cmdb/views",get(cmdb::business_views::views).post(cmdb::business_views::save_view))
+        .route("/api/v1/orgs/{org_id}/cmdb/views/{id}",delete(cmdb::business_views::delete_view))
+        .route("/api/v1/orgs/{org_id}/catalog/enum-fields",get(cmdb::business_enums::list).put(cmdb::business_enums::replace))
+        .route("/api/v1/orgs/{org_id}/cmdb/business-sets/preview",post(cmdb::business_set_members::preview))
+        .route("/api/v1/orgs/{org_id}/cmdb/business-sets/{id}/members",get(cmdb::business_set_members::members))
+        .route("/api/v1/orgs/{org_id}/cmdb/business-sets",get(cmdb::business_views::sets).post(cmdb::business_views::create_set))
+        .route("/api/v1/orgs/{org_id}/cmdb/business-sets/{id}",put(cmdb::business_views::update_set).delete(cmdb::business_views::delete_set))
+        .route("/api/v1/orgs/{org_id}/cmdb/reader-scopes",get(cmdb::business_views::readers))
+        .route("/api/v1/orgs/{org_id}/cmdb/reader-scopes/{id}",put(cmdb::business_views::set_reader))
+        .route("/api/v1/orgs/{org_id}/cmdb/quality", get(cmdb::governance::quality))
+        .route("/api/v1/orgs/{org_id}/cmdb/quality/items", get(cmdb::governance::quality_items))
+        .route("/api/v1/orgs/{org_id}/cmdb/ownership/policies", get(cmdb::governance::policies).put(cmdb::governance::set_policy))
+        .route("/api/v1/orgs/{org_id}/cmdb/ownership/preview", post(cmdb::governance::preview))
+        .route("/api/v1/orgs/{org_id}/cmdb/ownership/apply", post(cmdb::governance::apply))
+        .route("/api/v1/orgs/{org_id}/catalog/activity", get(cmdb::governance::activity))
+        .route("/api/v1/orgs/{org_id}/catalog/costs", get(cmdb::governance::costs))
+        .route("/api/v1/orgs/{org_id}/cis/{ci_id}/business-impact", get(cmdb::business_impact::business_impact))
         .route("/api/v1/orgs/{org_id}/catalog", get(cmdb::catalog::get))
         .route(
             "/api/v1/orgs/{org_id}/catalog/teams",
@@ -16,6 +56,22 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/orgs/{org_id}/catalog/teams/{id}",
             put(cmdb::catalog::update_team).delete(cmdb::catalog::delete_team),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/catalog/products",
+            post(cmdb::catalog::create_product),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/catalog/products/{id}",
+            put(cmdb::catalog::update_product).delete(cmdb::catalog::delete_product),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/catalog/applications",
+            post(cmdb::catalog::create_application),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/catalog/applications/{id}",
+            put(cmdb::catalog::update_application).delete(cmdb::catalog::delete_application),
         )
         .route(
             "/api/v1/orgs/{org_id}/catalog/services",
@@ -360,6 +416,22 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/orgs/{org_id}/cmdb/model-topology",
             get(cmdb::analytics_handlers::model_topology),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/cmdb/relationship-overview",
+            get(cmdb::relationship_overview::overview),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/cmdb/relationship-overview/instances",
+            get(cmdb::relationship_overview::instances),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/cmdb/relationship-overview/subjects",
+            get(cmdb::dependency_perspective::subjects),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/cmdb/relationship-overview/dependencies",
+            get(cmdb::dependency_perspective::dependencies),
         )
         .route(
             "/api/v1/orgs/{org_id}/cis/bulk-import",

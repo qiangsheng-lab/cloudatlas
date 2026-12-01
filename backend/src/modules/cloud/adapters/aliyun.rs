@@ -1,3 +1,10 @@
+mod acs3;
+mod inventory;
+mod lb_inventory;
+mod network_relations;
+use lb_inventory::add_backend_issues;
+use network_relations::Inventory;
+
 use std::collections::BTreeMap;
 
 use anyhow::anyhow;
@@ -65,6 +72,8 @@ fn parse_ecs_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResource>
                 region: Some(region_id.to_string()),
                 tags: tags_from_ecs_tag_list(&inst["Tags"]),
                 meta: serde_json::json!({
+                    "vpc_id": inst.pointer("/VpcAttributes/VpcId").and_then(Value::as_str),
+                    "network_type":inst["InstanceNetworkType"].as_str(),
                     "instance_type": inst["InstanceType"].as_str().unwrap_or("unknown"),
                     "state": inst["Status"].as_str().unwrap_or("unknown"),
                     "vcpus": inst["Cpu"].as_u64().unwrap_or(0),
@@ -100,7 +109,9 @@ fn parse_ecs_disks(body: &Value, region_id: &str) -> Vec<DiscoveredResource> {
                     "category": disk["Category"].as_str().unwrap_or("unknown"),
                     "state": disk["Status"].as_str().unwrap_or("unknown"),
                     "zone_id": disk["ZoneId"].as_str().unwrap_or(""),
-                    "instance_id": disk["InstanceId"].as_str().unwrap_or(""),
+                    "instance_id": disk["InstanceId"].as_str(),
+                    "mount_instances": disk.get("MountInstances"),
+                    "multi_attach": disk.get("MultiAttach"),
                 }),
             }
         })
@@ -125,6 +136,8 @@ fn parse_rds_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResource>
                 region: Some(region_id.to_string()),
                 tags: serde_json::json!({}),
                 meta: serde_json::json!({
+                    "vpc_id":db["VpcId"].as_str(),
+                    "network_type":db["InstanceNetworkType"].as_str(),
                     "instance_class": db["DBInstanceClass"].as_str().unwrap_or("unknown"),
                     "engine": db["Engine"].as_str().unwrap_or("unknown"),
                     "engine_version": db["EngineVersion"].as_str().unwrap_or(""),
@@ -164,6 +177,9 @@ fn parse_slb_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResource>
                     "status": lb["LoadBalancerStatus"].as_str().unwrap_or("unknown"),
                     "address_type": lb["AddressType"].as_str().unwrap_or("unknown"),
                     "address": lb["Address"].as_str().unwrap_or(""),
+                    "lb_type":"clb",
+                    "vpc_id":lb["VpcId"].as_str(),
+                    "network_type":lb["NetworkType"].as_str(),
                     "spec": lb["LoadBalancerSpec"].as_str().unwrap_or(""),
                 }),
             }
@@ -249,11 +265,11 @@ fn parse_eip_addresses(body: &Value, region_id: &str) -> Vec<DiscoveredResource>
 }
 
 fn parse_alb_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResource> {
-    parse_flat_lb_instances(body, region_id)
+    parse_flat_lb_instances(body, region_id, "alb")
 }
 
 fn parse_nlb_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResource> {
-    parse_flat_lb_instances(body, region_id)
+    parse_flat_lb_instances(body, region_id, "nlb")
 }
 
 fn load_balancer_list_params(
@@ -282,11 +298,28 @@ where
     Fut: std::future::Future<Output = AppResult<Value>>,
 {
     let mut resources = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     let mut next_token: Option<String> = None;
     let mut seen_tokens = std::collections::HashSet::new();
     loop {
         let body = fetch_page(next_token).await?;
-        resources.extend(parser(&body, region_id));
+        if !body["LoadBalancers"].is_array()
+            || (!body["NextToken"].is_null() && !body["NextToken"].is_string())
+        {
+            return Err(AppError::Cloud(
+                "Incomplete load balancer list response".into(),
+            ));
+        }
+        for record in parser(&body, region_id) {
+            if record.cloud_resource_id.is_empty()
+                || !seen_ids.insert(record.cloud_resource_id.clone())
+            {
+                return Err(AppError::Cloud(
+                    "Load balancer list contains an invalid or repeated resource ID".into(),
+                ));
+            }
+            resources.push(record);
+        }
         match body["NextToken"].as_str().filter(|token| !token.is_empty()) {
             Some(token) if seen_tokens.insert(token.to_owned()) => {
                 next_token = Some(token.to_owned());
@@ -304,7 +337,11 @@ where
 
 /// ALB and NLB return `"LoadBalancers": [ … ]` (flat array), unlike classic
 /// SLB's `"LoadBalancers": { "LoadBalancer": [ … ] }` wrapper.
-fn parse_flat_lb_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResource> {
+fn parse_flat_lb_instances(
+    body: &Value,
+    region_id: &str,
+    lb_type: &str,
+) -> Vec<DiscoveredResource> {
     let empty = vec![];
     let lbs = body["LoadBalancers"].as_array().unwrap_or(&empty);
     lbs.iter()
@@ -328,7 +365,8 @@ fn parse_flat_lb_instances(body: &Value, region_id: &str) -> Vec<DiscoveredResou
                     "status": lb["LoadBalancerStatus"].as_str().unwrap_or("unknown"),
                     "address_type": lb["AddressType"].as_str().unwrap_or("unknown"),
                     "address": lb["Address"].as_str().unwrap_or(""),
-                    "vpc_id": lb["VpcId"].as_str().unwrap_or(""),
+                    "lb_type":lb_type,"backend_coverage":"unconfirmed_registered_backends",
+                    "vpc_id": lb["VpcId"].as_str(),
                 }),
             }
         })
@@ -427,6 +465,8 @@ pub struct AliyunAdapter {
     default_region: String,
     /// Regions to scan during `discover_resources`. Defaults to `[default_region]`.
     regions: Vec<String>,
+    extended_inventory: bool,
+    lb_backend_discovery: bool,
     http: reqwest::Client,
 }
 
@@ -466,6 +506,7 @@ impl AliyunAdapter {
             .unwrap_or_else(|| vec![default_region.clone()]);
 
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| AppError::Internal(anyhow!("reqwest build: {e}")))?;
@@ -476,6 +517,8 @@ impl AliyunAdapter {
             security_token,
             default_region,
             regions,
+            extended_inventory: config["extended_inventory"].as_bool().unwrap_or(false),
+            lb_backend_discovery: config["lb_backend_discovery"].as_bool().unwrap_or(false),
             http,
         })
     }
@@ -704,12 +747,15 @@ impl AliyunAdapter {
     /// ACK clusters → `k8s_cluster` discovery records (global API, one call).
     async fn discover_ack_clusters(&self) -> AppResult<Vec<DiscoveredResource>> {
         let body = self.fetch_ack_clusters().await?;
-        let clusters = body.as_array().cloned().unwrap_or_default();
+        let clusters = body
+            .as_array()
+            .ok_or_else(|| AppError::Cloud("Malformed ACK cluster list".into()))?;
         let mut out = Vec::with_capacity(clusters.len());
-        for c in &clusters {
-            let Some(cluster_id) = c["cluster_id"].as_str() else {
-                continue;
-            };
+        for c in clusters {
+            let cluster_id = c["cluster_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| AppError::Cloud("ACK cluster missing its native ID".into()))?;
             let name = c["name"].as_str().unwrap_or(cluster_id);
             out.push(DiscoveredResource {
                 cloud_resource_id: format!("ack:{cluster_id}"),
@@ -723,6 +769,7 @@ impl AliyunAdapter {
                 }),
                 meta: json!({
                     "cluster_id": cluster_id,
+                    "vpc_id":c["vpc_id"].as_str(),
                     "cluster_type": c["cluster_type"].as_str().unwrap_or(""),
                     "state": c["state"].as_str().unwrap_or(""),
                     "node_count": c["size"].as_u64().unwrap_or(0),
@@ -793,103 +840,6 @@ impl AliyunAdapter {
     }
 
     // ── Per-region discovery helpers ──────────────────────────────────────────
-
-    async fn discover_ecs_instances(&self, region_id: &str) -> AppResult<Vec<DiscoveredResource>> {
-        let mut resources = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let mut p = BTreeMap::new();
-            p.insert("Action".into(), "DescribeInstances".into());
-            p.insert("Version".into(), ECS_VERSION.into());
-            p.insert("RegionId".into(), region_id.to_string());
-            p.insert("PageSize".into(), "50".into());
-            p.insert("PageNumber".into(), page.to_string());
-
-            let body = self
-                .call(&format!("ecs.{region_id}.aliyuncs.com"), p)
-                .await?;
-            resources.extend(parse_ecs_instances(&body, region_id));
-
-            let total = body["TotalCount"].as_u64().unwrap_or(0);
-            if resources.len() as u64 >= total {
-                break;
-            }
-            page += 1;
-        }
-        Ok(resources)
-    }
-
-    async fn discover_ecs_disks(&self, region_id: &str) -> AppResult<Vec<DiscoveredResource>> {
-        let mut resources = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let mut p = BTreeMap::new();
-            p.insert("Action".into(), "DescribeDisks".into());
-            p.insert("Version".into(), ECS_VERSION.into());
-            p.insert("RegionId".into(), region_id.to_string());
-            p.insert("PageSize".into(), "50".into());
-            p.insert("PageNumber".into(), page.to_string());
-
-            let body = self
-                .call(&format!("ecs.{region_id}.aliyuncs.com"), p)
-                .await?;
-            resources.extend(parse_ecs_disks(&body, region_id));
-
-            let total = body["TotalCount"].as_u64().unwrap_or(0);
-            if resources.len() as u64 >= total {
-                break;
-            }
-            page += 1;
-        }
-        Ok(resources)
-    }
-
-    async fn discover_rds_instances(&self, region_id: &str) -> AppResult<Vec<DiscoveredResource>> {
-        let mut resources = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let mut p = BTreeMap::new();
-            p.insert("Action".into(), "DescribeDBInstances".into());
-            p.insert("Version".into(), RDS_VERSION.into());
-            p.insert("RegionId".into(), region_id.to_string());
-            p.insert("PageSize".into(), "30".into());
-            p.insert("PageNumber".into(), page.to_string());
-
-            let body = self.call(RDS_ENDPOINT, p).await?;
-            resources.extend(parse_rds_instances(&body, region_id));
-
-            // RDS pagination reports TotalRecordCount (not TotalCount).
-            let total = body["TotalRecordCount"].as_u64().unwrap_or(0);
-            if resources.len() as u64 >= total {
-                break;
-            }
-            page += 1;
-        }
-        Ok(resources)
-    }
-
-    async fn discover_slb_instances(&self, region_id: &str) -> AppResult<Vec<DiscoveredResource>> {
-        let mut resources = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let mut p = BTreeMap::new();
-            p.insert("Action".into(), "DescribeLoadBalancers".into());
-            p.insert("Version".into(), SLB_VERSION.into());
-            p.insert("RegionId".into(), region_id.to_string());
-            p.insert("PageSize".into(), "50".into());
-            p.insert("PageNumber".into(), page.to_string());
-
-            let body = self.call(SLB_ENDPOINT, p).await?;
-            resources.extend(parse_slb_instances(&body, region_id));
-
-            let total = body["TotalCount"].as_u64().unwrap_or(0);
-            if resources.len() as u64 >= total {
-                break;
-            }
-            page += 1;
-        }
-        Ok(resources)
-    }
 }
 
 // ── CloudAdapter impl ─────────────────────────────────────────────────────────
@@ -980,13 +930,19 @@ impl AliyunAdapter {
     pub(crate) async fn discover_with_issues(
         &self,
         region: Option<&str>,
-    ) -> (Vec<DiscoveredResource>, Vec<String>) {
+    ) -> (
+        Vec<DiscoveredResource>,
+        Vec<String>,
+        Vec<super::super::relation_sync::RegionCoverage>,
+    ) {
         let regions_to_scan: Vec<String> = if let Some(r) = region {
             vec![r.to_string()]
         } else {
             self.regions.clone()
         };
 
+        let mut coverage = Vec::new();
+        let mut backend_issues = Vec::new();
         let mut all: Vec<DiscoveredResource> = Vec::new();
         let mut issues = Vec::new();
         let alb_endpoints = match self.alb_public_endpoints().await {
@@ -1015,29 +971,35 @@ impl AliyunAdapter {
             tracing::info!(region_id, "Aliyun: scanning region");
 
             let region = Some(region_id.as_str());
-            collect("ECS", region, self.discover_ecs_instances(region_id).await);
-            collect(
-                "ECS disks",
-                region,
-                self.discover_ecs_disks(region_id).await,
-            );
-            collect("RDS", region, self.discover_rds_instances(region_id).await);
-            collect("CLB", region, self.discover_slb_instances(region_id).await);
-
-            // ECS snapshots
-            collect(
-                "ECS snapshots",
-                region,
-                self.discover_rpc_page(
-                    &format!("ecs.{region_id}.aliyuncs.com"),
-                    ECS_VERSION,
-                    "DescribeSnapshots",
-                    region_id,
-                    "50",
-                    parse_ecs_snapshots,
-                )
-                .await,
-            );
+            let (instances, instances_complete) = self
+                .relation_inventory(region_id, Inventory::Instances)
+                .await;
+            collect("ECS", region, Ok(instances));
+            let (disks, disks_complete) =
+                self.relation_inventory(region_id, Inventory::Disks).await;
+            collect("ECS disks", region, Ok(disks));
+            let (rds, rds_complete) = self.relation_inventory(region_id, Inventory::Rds).await;
+            collect("RDS", region, Ok(rds));
+            let (clbs, clbs_complete) = self.relation_inventory(region_id, Inventory::Clbs).await;
+            let (clbs, backends_complete) = self.clb_backends(region_id, clbs).await;
+            add_backend_issues(&mut backend_issues, &clbs, region_id);
+            collect("CLB", region, Ok(clbs));
+            let enis_complete = if self.lb_backend_discovery {
+                let (enis, complete) = self.discover_enis(region_id).await;
+                collect("ENI", region, Ok(enis));
+                if !complete {
+                    backend_issues.push(format!("ENI ({region_id})"));
+                }
+                complete
+            } else {
+                false
+            };
+            let (snapshots, snapshots_complete) = self
+                .relation_inventory(region_id, Inventory::Snapshots)
+                .await;
+            collect("ECS snapshots", region, Ok(snapshots));
+            let (vpcs, vpcs_complete) = self.relation_inventory(region_id, Inventory::Vpcs).await;
+            collect("VPC", region, Ok(vpcs));
 
             // VPC EIPs
             collect(
@@ -1059,39 +1021,76 @@ impl AliyunAdapter {
                 Some(endpoints) => endpoints.get(region_id).cloned(),
                 None => Some(format!("alb.{region_id}.aliyuncs.com")),
             };
-            if let Some(endpoint) = alb_endpoint {
-                collect(
-                    "ALB",
-                    region,
-                    self.discover_load_balancers(
-                        &endpoint,
-                        ALB_VERSION,
-                        region_id,
-                        parse_alb_instances,
-                    )
-                    .await,
-                );
+            let alb_complete = if let Some(endpoint) = alb_endpoint {
+                let (lbs, complete) = self
+                    .load_balancer_inventory(region_id, &endpoint, "alb")
+                    .await;
+                add_backend_issues(&mut backend_issues, &lbs, region_id);
+                if !complete {
+                    backend_issues.push(format!("ALB ({region_id})"));
+                }
+                collect("ALB", region, Ok(lbs));
+                complete
+            } else {
+                false
+            };
+            let nlb_endpoint = format!("nlb.{region_id}.aliyuncs.com");
+            let (nlbs, nlb_complete) = self
+                .load_balancer_inventory(region_id, &nlb_endpoint, "nlb")
+                .await;
+            add_backend_issues(&mut backend_issues, &nlbs, region_id);
+            if !nlb_complete {
+                backend_issues.push(format!("NLB ({region_id})"));
             }
-
-            // NLB load balancers (regional endpoint)
-            collect(
-                "NLB",
-                region,
-                self.discover_load_balancers(
-                    &format!("nlb.{region_id}.aliyuncs.com"),
-                    NLB_VERSION,
-                    region_id,
-                    parse_nlb_instances,
-                )
-                .await,
-            );
+            collect("NLB", region, Ok(nlbs));
+            coverage.push(super::super::relation_sync::RegionCoverage {
+                region: region_id.clone(),
+                instances_complete,
+                disks_complete,
+                snapshots_complete,
+                vpcs_complete,
+                rds_complete,
+                clbs_complete,
+                backends_complete,
+                alb_complete,
+                nlb_complete,
+                enis_complete,
+            });
         }
 
         collect("OSS", None, self.discover_oss_buckets().await);
         collect("ACK", None, self.discover_ack_clusters().await);
 
+        if self.extended_inventory {
+            let (resources, failures) = self.discover_extended(&regions_to_scan).await;
+            all.extend(resources);
+            issues.extend(failures);
+        }
+
         tracing::info!(count = all.len(), "Aliyun resource discovery complete");
-        (all, issues)
+        for scope in &coverage {
+            for (source, ok) in [
+                ("VPC", scope.vpcs_complete),
+                ("RDS", scope.rds_complete),
+                ("CLB", scope.clbs_complete),
+                ("CLB default backend registrations", scope.backends_complete),
+            ] {
+                if !ok {
+                    issues.push(format!("{source} ({})", scope.region));
+                }
+            }
+            if !scope.instances_complete {
+                issues.push(format!("ECS ({})", scope.region));
+            }
+            if !scope.snapshots_complete {
+                issues.push(format!("ECS snapshots ({})", scope.region));
+            }
+            if !scope.disks_complete {
+                issues.push(format!("ECS disks ({})", scope.region));
+            }
+        }
+        issues.extend(backend_issues);
+        (all, issues, coverage)
     }
 }
 
@@ -1374,6 +1373,8 @@ mod tests {
             security_token,
             default_region: "cn-hangzhou".into(),
             regions: vec!["cn-hangzhou".into()],
+            extended_inventory: false,
+            lb_backend_discovery: false,
             http: reqwest::Client::new(),
         }
     }

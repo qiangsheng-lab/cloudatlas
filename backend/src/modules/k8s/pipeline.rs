@@ -12,9 +12,11 @@ use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::modules::cloud::adapters::{
-    kubernetes::{K8sNodeInfo, K8sWorkload, K8sWorkloadInventory, KubernetesAdapter},
+    kubernetes::{
+        K8sNodeInfo, K8sWorkload, K8sWorkloadInventory, KubernetesAdapter, NetworkIdentity,
+    },
     AnyAdapter,
 };
 
@@ -307,12 +309,35 @@ pub async fn sync_account(
     adapter: &AnyAdapter,
     config: &Value,
 ) -> AppResult<()> {
+    sync_account_to_pool(db, org_id, account_id, adapter, config, None).await
+}
+
+pub(crate) async fn sync_account_to_pool(
+    db: &PgPool,
+    org_id: Uuid,
+    account_id: Uuid,
+    adapter: &AnyAdapter,
+    config: &Value,
+    directory: Option<Uuid>,
+) -> AppResult<()> {
     let AnyAdapter::Kubernetes(k) = adapter else {
         return Ok(());
     };
 
     let cluster_name = configured_cluster_name(k, config);
-    sync_cluster(db, org_id, account_id, k, &cluster_name, config).await
+    sync_cluster_with_network(
+        db,
+        k,
+        ClusterSyncScope {
+            org_id,
+            account_id,
+            cluster_name: &cluster_name,
+            directory,
+        },
+        config,
+        None,
+    )
+    .await
 }
 
 pub(crate) fn configured_cluster_name(adapter: &KubernetesAdapter, config: &Value) -> String {
@@ -335,6 +360,55 @@ pub async fn sync_cluster(
     cluster_name: &str,
     config: &Value,
 ) -> AppResult<()> {
+    sync_cluster_with_network(
+        db,
+        k,
+        ClusterSyncScope {
+            org_id,
+            account_id,
+            cluster_name,
+            directory: None,
+        },
+        config,
+        None,
+    )
+    .await
+}
+
+pub(crate) struct AckNetworkScope<'a> {
+    pub cluster_id: &'a str,
+    pub region: &'a str,
+    pub vpc: &'a str,
+    pub generation: i64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClusterSyncScope<'a> {
+    pub org_id: Uuid,
+    pub account_id: Uuid,
+    pub cluster_name: &'a str,
+    pub directory: Option<Uuid>,
+}
+
+struct TopologyRun<'a> {
+    scope_key: &'a str,
+    run: Uuid,
+    generation: i64,
+}
+
+pub(crate) async fn sync_cluster_with_network(
+    db: &PgPool,
+    k: &KubernetesAdapter,
+    scope: ClusterSyncScope<'_>,
+    config: &Value,
+    ack: Option<AckNetworkScope<'_>>,
+) -> AppResult<()> {
+    let ClusterSyncScope {
+        org_id,
+        account_id,
+        cluster_name,
+        ..
+    } = scope;
     let cpu_rate = config
         .get("cpu_hourly_cost")
         .and_then(Value::as_f64)
@@ -344,8 +418,37 @@ pub async fn sync_cluster(
         .and_then(Value::as_f64)
         .unwrap_or(0.005);
 
-    let nodes = k.discover_nodes().await?;
-    let inventory = k.discover_workloads().await?;
+    let generation: i64 = sqlx::query_scalar("SELECT nextval('ci_relation_generation')")
+        .fetch_one(db)
+        .await?;
+    let run = Uuid::new_v4();
+    let scope_key = format!(
+        "k8s/{account_id}/{}",
+        serde_json::json!([cluster_name, k.namespace_scope()])
+    );
+    let ((nodes, node_network), inventory) = match async {
+        Ok::<_, AppError>((
+            k.discover_nodes_and_network().await?,
+            k.discover_workloads().await?,
+        ))
+    }
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            sqlx::query(
+                "SELECT ci_reconcile_relations($1,$2,$3,'k8s_topology',NULL,$4,$5,false,'[]')",
+            )
+            .bind(org_id)
+            .bind(account_id)
+            .bind(&scope_key)
+            .bind(run)
+            .bind(generation)
+            .execute(db)
+            .await?;
+            return Err(error);
+        }
+    };
     let workloads = &inventory.workloads;
     let cluster_id = upsert_cluster(
         db,
@@ -371,9 +474,43 @@ pub async fn sync_cluster(
     )
     .await?;
 
-    let cis_created =
-        sync_k8s_cis(db, org_id, account_id, cluster_name, &nodes, &inventory).await?;
+    let cis_created = sync_k8s_cis(
+        db,
+        scope,
+        &nodes,
+        &node_network,
+        &inventory,
+        TopologyRun {
+            scope_key: &scope_key,
+            run,
+            generation,
+        },
+    )
+    .await?;
 
+    if let Some(ack) = ack {
+        let complete = inventory.network_complete
+            && inventory.topology_complete
+            && node_network.len() == nodes.len();
+        let mut rows = Vec::new();
+        for n in node_network
+            .iter()
+            .chain(inventory.network_identities.iter())
+        {
+            let resource = if let Some(ns) = &n.namespace {
+                pod_ci_resource_id(cluster_name, ns, &n.name)
+            } else {
+                format!("k8s/node/{cluster_name}/{}", n.name)
+            };
+            rows.push(serde_json::json!({"native":resource,"kind":if n.namespace.is_some(){"pod"}else{"node"},
+                "uid":n.uid,"ips":n.ips,"instance_id":n.instance_id,"active":n.active}));
+        }
+        crate::modules::cloud::network_sync::record_cluster(
+            db, org_id, account_id, &ack, &rows, complete,
+        )
+        .await?;
+        super::ingress_routes::observe(db, org_id, account_id, &ack, k).await?;
+    }
     tracing::info!(
         account_id = %account_id,
         cluster = %cluster_name,
@@ -537,43 +674,14 @@ async fn upsert_k8s_ci(
 }
 
 /// Link two CIs through a builtin object association (idempotent).
-async fn link_k8s_cis(
-    connection: &mut PgConnection,
-    org_id: Uuid,
+fn observed_link(
     src: Uuid,
     dst: Uuid,
     src_type: Uuid,
     dst_type: Uuid,
-    kind_id: Uuid,
-) -> AppResult<()> {
-    let obj_assoc: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT id FROM ci_object_associations
-           WHERE organization_id IS NULL AND src_ci_type_id = $1
-             AND association_kind_id = $2 AND dst_ci_type_id = $3"#,
-    )
-    .bind(src_type)
-    .bind(kind_id)
-    .bind(dst_type)
-    .fetch_optional(&mut *connection)
-    .await?;
-
-    let Some(obj_assoc) = obj_assoc else {
-        return Ok(());
-    };
-    sqlx::query(
-        r#"INSERT INTO ci_instance_associations
-           (id, organization_id, src_ci_id, object_association_id, dst_ci_id, meta, source)
-           VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 'discovery')
-           ON CONFLICT (src_ci_id, object_association_id, dst_ci_id) DO NOTHING"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(org_id)
-    .bind(src)
-    .bind(obj_assoc)
-    .bind(dst)
-    .execute(connection)
-    .await?;
-    Ok(())
+    kind: Uuid,
+) -> serde_json::Value {
+    serde_json::json!({"src_ci_id":src,"dst_ci_id":dst,"src_type":src_type,"dst_type":dst_type,"kind":kind})
 }
 
 const KIND_CONTAINS: Uuid = uuid::uuid!("30000000-0000-0000-0000-000000000005");
@@ -582,14 +690,31 @@ const KIND_RUN_ON: Uuid = uuid::uuid!("30000000-0000-0000-0000-000000000002");
 /// Mirror a cluster's inventory and discovered relationships together.
 async fn sync_k8s_cis(
     db: &PgPool,
-    org_id: Uuid,
-    account_id: Uuid,
-    cluster_name: &str,
+    ClusterSyncScope {
+        org_id,
+        account_id,
+        cluster_name,
+        directory,
+    }: ClusterSyncScope<'_>,
     nodes: &[K8sNodeInfo],
+    node_network: &[NetworkIdentity],
     inventory: &K8sWorkloadInventory,
+    TopologyRun {
+        scope_key,
+        run,
+        generation,
+    }: TopologyRun<'_>,
 ) -> AppResult<usize> {
     let real_nodes = real_capacity_nodes(nodes);
     let mut transaction = db.begin().await?;
+    if let Some(pool) = directory {
+        sqlx::query("SELECT set_config('cloudatlas.discovery_pool',$1,true)")
+            .bind(pool.to_string())
+            .execute(&mut *transaction)
+            .await?;
+    }
+    let mut observations = Vec::new();
+    let mut complete = inventory.topology_complete;
     let mut created = 0;
     let cluster_resource = cluster_ci_resource_id(cluster_name);
 
@@ -607,8 +732,14 @@ async fn sync_k8s_cis(
     .await?;
     created += usize::from(is_new);
 
+    let ecs_identities: HashMap<_, _> = node_network
+        .iter()
+        .filter(|identity| identity.active && identity.instance_id.is_some())
+        .map(|identity| (identity.name.as_str(), identity))
+        .collect();
     let mut node_cis = HashMap::new();
     for node in nodes {
+        let ecs_identity = ecs_identities.get(node.name.as_str());
         let (node_ci, is_new) = upsert_k8s_ci(
             &mut transaction,
             org_id,
@@ -622,6 +753,10 @@ async fn sync_k8s_cis(
                 "memory_gb": node.memory_gb,
                 "region": node.region,
                 "provider": node.provider,
+                "ecs_instance_id": ecs_identity.and_then(|identity| identity.instance_id.as_deref()),
+                "ecs_instance_created_at": ecs_identity
+                    .and_then(|identity| identity.created_at.as_ref())
+                    .map(chrono::DateTime::timestamp),
             }),
         )
         .await?;
@@ -653,16 +788,13 @@ async fn sync_k8s_cis(
         .await?;
         created += usize::from(is_new);
         namespace_cis.insert(namespace, namespace_ci);
-        link_k8s_cis(
-            &mut transaction,
-            org_id,
+        observations.push(observed_link(
             cluster_ci,
             namespace_ci,
             K8S_TYPE_CLUSTER,
             K8S_TYPE_NAMESPACE,
             KIND_CONTAINS,
-        )
-        .await?;
+        ));
     }
 
     let mut workload_cis = HashMap::new();
@@ -698,16 +830,13 @@ async fn sync_k8s_cis(
             ),
             workload_ci,
         );
-        link_k8s_cis(
-            &mut transaction,
-            org_id,
+        observations.push(observed_link(
             namespace_cis[workload.namespace.as_str()],
             workload_ci,
             K8S_TYPE_NAMESPACE,
             K8S_TYPE_WORKLOAD,
             KIND_CONTAINS,
-        )
-        .await?;
+        ));
     }
 
     for pod in &inventory.pods {
@@ -740,83 +869,41 @@ async fn sync_k8s_cis(
         .await?;
         created += usize::from(is_new);
 
-        // A replacement Pod with the same name can have a different owner or node.
-        sqlx::query(
-            r#"DELETE FROM ci_instance_associations a
-               USING ci_object_associations o
-               WHERE a.organization_id = $1 AND a.source = 'discovery'
-                 AND a.object_association_id = o.id AND o.organization_id IS NULL
-                 AND ((a.dst_ci_id = $2 AND o.src_ci_type_id = $3 AND o.association_kind_id = $4
-                       AND a.src_ci_id IS DISTINCT FROM $5)
-                   OR (a.src_ci_id = $2 AND o.dst_ci_type_id = $6 AND o.association_kind_id = $7
-                       AND a.dst_ci_id IS DISTINCT FROM $8))"#,
-        )
-        .bind(org_id)
-        .bind(pod_ci)
-        .bind(K8S_TYPE_WORKLOAD)
-        .bind(KIND_CONTAINS)
-        .bind(workload_ci)
-        .bind(K8S_TYPE_NODE)
-        .bind(KIND_RUN_ON)
-        .bind(node_ci)
-        .execute(&mut *transaction)
-        .await?;
+        if (pod.workload.is_some() && workload_ci.is_none())
+            || (pod.node_name.is_some() && node_ci.is_none())
+        {
+            complete = false;
+        }
 
         if let Some(workload_ci) = workload_ci {
-            link_k8s_cis(
-                &mut transaction,
-                org_id,
+            observations.push(observed_link(
                 workload_ci,
                 pod_ci,
                 K8S_TYPE_WORKLOAD,
                 K8S_TYPE_POD,
                 KIND_CONTAINS,
-            )
-            .await?;
+            ));
         }
         if let Some(node_ci) = node_ci {
-            link_k8s_cis(
-                &mut transaction,
-                org_id,
+            observations.push(observed_link(
                 pod_ci,
                 node_ci,
                 K8S_TYPE_POD,
                 K8S_TYPE_NODE,
                 KIND_RUN_ON,
-            )
-            .await?;
+            ));
         }
     }
 
-    // Retain prior CIs for history while dropping discovery links to objects absent in this snapshot.
-    let prefixes: Vec<String> = ["node", "ns", "wl", "pod"]
-        .iter()
-        .map(|group| format!("k8s/{group}/{cluster_name}/"))
-        .collect();
-    sqlx::query(
-        r#"WITH cluster_cis AS (
-               SELECT c.id, c.discovered_at
-               FROM cis c WHERE c.organization_id = $1 AND c.cloud_account_id = $2
-                 AND (c.cloud_resource_id = $3 OR EXISTS (
-                   SELECT 1 FROM unnest($4::text[]) AS prefix WHERE starts_with(c.cloud_resource_id, prefix)
-                 ))
-           )
-           DELETE FROM ci_instance_associations a
-           USING cluster_cis src, cluster_cis dst, ci_object_associations o
-           WHERE a.organization_id = $1 AND a.source = 'discovery'
-             AND a.src_ci_id = src.id AND a.dst_ci_id = dst.id
-             AND a.object_association_id = o.id AND o.organization_id IS NULL
-             AND o.association_kind_id IN ($5, $6)
-             AND (src.discovered_at < NOW() OR dst.discovered_at < NOW())"#,
-    )
-    .bind(org_id)
-    .bind(account_id)
-    .bind(&cluster_resource)
-    .bind(&prefixes)
-    .bind(KIND_CONTAINS)
-    .bind(KIND_RUN_ON)
-    .execute(&mut *transaction)
-    .await?;
+    sqlx::query(r#"WITH obs AS (
+           SELECT d.id AS definition_id,x.src_ci_id,x.dst_ci_id,x.src_ci_id::text AS source_resource_id,
+             x.dst_ci_id::text AS target_resource_id, CASE WHEN d.id IS NULL THEN 'model_missing' END AS reason
+           FROM jsonb_to_recordset($7) x(src_ci_id uuid,dst_ci_id uuid,src_type uuid,dst_type uuid,kind uuid)
+           LEFT JOIN ci_object_associations d ON d.organization_id IS NULL AND
+             (d.src_ci_type_id,d.dst_ci_type_id,d.association_kind_id)=(x.src_type,x.dst_type,x.kind)
+        ) SELECT ci_reconcile_relations($1,$2,$3,'k8s_topology',NULL,$4,$5,$6,coalesce(jsonb_agg(to_jsonb(obs)),'[]')) FROM obs"#)
+        .bind(org_id).bind(account_id).bind(scope_key).bind(run).bind(generation).bind(complete)
+        .bind(serde_json::json!(observations)).execute(&mut *transaction).await?;
 
     transaction.commit().await?;
     Ok(created)

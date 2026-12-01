@@ -18,6 +18,7 @@ interface SelectFieldProps {
   label?: ReactNode
   'aria-label'?: string
   'data-testid'?: string
+  error?: string
   description?: string
   placeholder?: string
   size?: 'sm' | 'base'

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use serde_json::{json, Value};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -36,7 +37,29 @@ pub async fn import_daily(
     org_id: Uuid,
     account_id: Uuid,
     lines: Vec<BillingLine>,
+    progress: Option<&mut (dyn FnMut(usize, usize) -> bool + Send)>,
+) -> AppResult<u32> {
+    import(state, org_id, account_id, lines, progress, false).await
+}
+
+/// Reconcile complete nonempty provider days and their expense projections together.
+pub(super) async fn import_daily_snapshot(
+    state: &AppState,
+    org_id: Uuid,
+    account_id: Uuid,
+    lines: Vec<BillingLine>,
+    progress: Option<&mut (dyn FnMut(usize, usize) -> bool + Send)>,
+) -> AppResult<u32> {
+    import(state, org_id, account_id, lines, progress, true).await
+}
+
+async fn import(
+    state: &AppState,
+    org_id: Uuid,
+    account_id: Uuid,
+    lines: Vec<BillingLine>,
     mut progress: Option<&mut (dyn FnMut(usize, usize) -> bool + Send)>,
+    reconcile_snapshot: bool,
 ) -> AppResult<u32> {
     let currency = super::fx::org_currency(&state.db, org_id).await;
     let rates = super::fx::load_rates(&state.db, org_id).await;
@@ -84,6 +107,39 @@ pub async fn import_daily(
     // failed row cannot leave a half-written account snapshot behind.
     let total = days.len();
     let mut tx = state.db.begin().await?;
+    if reconcile_snapshot {
+        lock_cost_projection(&mut tx, account_id).await?;
+        // Empty days can occur before the provider has published its data.
+        // Retain those days and replace only the dates represented in the snapshot.
+        let (resource_ids, dates): (Vec<_>, Vec<_>) = days.keys().cloned().unzip();
+        sqlx::query(
+            r#"WITH incoming AS (
+                   SELECT * FROM unnest($3::text[], $4::date[]) AS i(resource_id, bill_date)
+               ), stale AS (
+                   DELETE FROM raw_expenses r
+                   WHERE r.organization_id = $1 AND r.cloud_account_id = $2
+                     AND r.billing_period IN (SELECT bill_date FROM incoming)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM incoming i
+                         WHERE i.bill_date = r.billing_period AND i.resource_id = r.external_id
+                     )
+                   RETURNING r.cloud_resource_id, r.billing_period
+               )
+               DELETE FROM expenses e USING stale s
+               WHERE e.organization_id = $1 AND e.cloud_account_id = $2
+                 AND e.date = s.billing_period AND e.cloud_resource_id = s.cloud_resource_id
+                 AND NOT EXISTS (
+                     SELECT 1 FROM incoming i
+                     WHERE i.bill_date = e.date AND i.resource_id = e.cloud_resource_id
+                 )"#,
+        )
+        .bind(org_id)
+        .bind(account_id)
+        .bind(&resource_ids)
+        .bind(&dates)
+        .execute(&mut *tx)
+        .await?;
+    }
     for (index, day) in days.values().enumerate() {
         if let Some(hook) = progress.as_mut() {
             if index % 100 == 0 && !hook(index, total) {
@@ -96,18 +152,32 @@ pub async fn import_daily(
                (organization_id, cloud_account_id, external_id, billing_period,
                 cloud_resource_id, resource_name, resource_type, cloud_region,
                 cost, currency, service_name, cloud_specific)
-               VALUES ($1, $2, $3, $4, $3, $5, $6::resource_type, $7, $8, $9, $10, $11)
+               VALUES ($1, $2, $3, $4, $3, $5, $6::resource_type, $7, $8, $9, $10,
+                   CASE WHEN $12 THEN jsonb_set($11::jsonb, '{tags}', COALESCE((
+                       SELECT tags FROM resources
+                       WHERE organization_id = $1 AND cloud_account_id = $2 AND cloud_resource_id = $3
+                   ), '{}'::jsonb)) ELSE $11::jsonb END)
                ON CONFLICT (cloud_account_id, external_id, billing_period) DO UPDATE SET
-                   resource_name = EXCLUDED.resource_name, resource_type = EXCLUDED.resource_type,
-                   cloud_region = EXCLUDED.cloud_region, cost = EXCLUDED.cost,
-                   currency = EXCLUDED.currency, service_name = EXCLUDED.service_name,
-                   cloud_specific = EXCLUDED.cloud_specific, imported_at = NOW()"#,
+                   resource_name = CASE WHEN $12 THEN COALESCE(EXCLUDED.resource_name, raw_expenses.resource_name)
+                                        ELSE EXCLUDED.resource_name END,
+                   resource_type = EXCLUDED.resource_type,
+                   cloud_region = CASE WHEN $12 THEN COALESCE(EXCLUDED.cloud_region, raw_expenses.cloud_region)
+                                       ELSE EXCLUDED.cloud_region END,
+                   cost = EXCLUDED.cost, currency = EXCLUDED.currency, service_name = EXCLUDED.service_name,
+                   cloud_specific = CASE WHEN $12 AND EXCLUDED.cloud_specific->'tags' = '{}'::jsonb
+                                        THEN jsonb_set(EXCLUDED.cloud_specific, '{tags}', COALESCE(raw_expenses.cloud_specific->'tags', '{}'::jsonb))
+                                        ELSE EXCLUDED.cloud_specific END,
+                   imported_at = NOW()"#,
         )
         .bind(org_id).bind(account_id).bind(&day.line.resource_id).bind(day.line.date)
         .bind(&day.line.resource_name).bind(&day.line.resource_type).bind(&day.line.region)
         .bind(day.cost).bind(&currency).bind(service)
         .bind(json!({ "tags": day.line.tags, "line_items": day.evidence, "line_count": day.evidence.len() }))
+        .bind(reconcile_snapshot)
         .execute(&mut *tx).await?;
+    }
+    if reconcile_snapshot {
+        aggregate_expenses(&mut tx, org_id, account_id, &currency).await?;
     }
     if let Some(hook) = progress.as_mut() {
         if !hook(total, total) {
@@ -123,12 +193,30 @@ pub async fn import_daily(
 pub async fn aggregate(state: &AppState, org_id: Uuid, account_id: Uuid) -> AppResult<()> {
     let currency = super::fx::org_currency(&state.db, org_id).await;
     let mut tx = state.db.begin().await?;
-    // Discovery and billing may run concurrently. Serialize their projections
-    // so neither can overwrite a fresh resource cost with an older snapshot.
+    lock_cost_projection(&mut tx, account_id).await?;
+    aggregate_expenses(&mut tx, org_id, account_id, &currency).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn lock_cost_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+) -> AppResult<()> {
+    // Discovery shares this lock when projecting expenses onto resources.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("cloudatlas:asset-cost:{account_id}"))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
+    Ok(())
+}
+
+async fn aggregate_expenses(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    account_id: Uuid,
+    currency: &str,
+) -> AppResult<()> {
     let mixed_currency: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM raw_expenses
            WHERE organization_id = $1 AND cloud_account_id = $2
@@ -136,7 +224,7 @@ pub async fn aggregate(state: &AppState, org_id: Uuid, account_id: Uuid) -> AppR
     )
     .bind(org_id)
     .bind(account_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if mixed_currency {
         return Err(AppError::Validation("Cannot aggregate mixed currencies for a resource/day; re-import with a consistent currency".into()));
@@ -168,7 +256,7 @@ pub async fn aggregate(state: &AppState, org_id: Uuid, account_id: Uuid) -> AppR
                cloud_region = EXCLUDED.cloud_region, resource_type = EXCLUDED.resource_type,
                tags = EXCLUDED.tags, pool_id = COALESCE(expenses.pool_id, EXCLUDED.pool_id),
                owner_id = COALESCE(expenses.owner_id, EXCLUDED.owner_id)"#,
-    ).bind(org_id).bind(account_id).execute(&mut *tx).await?;
+    ).bind(org_id).bind(account_id).execute(&mut **tx).await?;
     sqlx::query(
         r#"UPDATE resources r SET total_cost = totals.cost, last_month_cost = totals.recent_cost
            FROM (
@@ -178,7 +266,6 @@ pub async fn aggregate(state: &AppState, org_id: Uuid, account_id: Uuid) -> AppR
                    AND e.cloud_account_id = r0.cloud_account_id AND e.cloud_resource_id = r0.cloud_resource_id
                WHERE r0.organization_id = $1 AND r0.cloud_account_id = $2 GROUP BY r0.id
            ) totals WHERE r.id = totals.id"#,
-    ).bind(org_id).bind(account_id).bind(&currency).execute(&mut *tx).await?;
-    tx.commit().await?;
+    ).bind(org_id).bind(account_id).bind(currency).execute(&mut **tx).await?;
     Ok(())
 }

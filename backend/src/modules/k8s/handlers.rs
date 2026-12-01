@@ -4,9 +4,9 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{PgConnection, PgExecutor, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -15,7 +15,11 @@ use crate::{
     state::AppState,
 };
 
-async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
+async fn ensure_org_member<'a>(
+    db: impl PgExecutor<'a>,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
         .bind(org_id)
         .bind(user_id)
@@ -25,11 +29,205 @@ async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> Ap
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ReportScope {
+    Organization,
+    Workspace,
+}
+
+impl ReportScope {
+    async fn open(
+        self,
+        state: &AppState,
+        id: Uuid,
+        user: Uuid,
+        cluster: Option<Uuid>,
+    ) -> AppResult<(Transaction<'static, Postgres>, Vec<Uuid>)> {
+        match self {
+            Self::Organization => {
+                let mut tx = state.db.begin().await?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    .execute(&mut *tx)
+                    .await?;
+                ensure_org_member(&mut *tx, id, user).await?;
+                let ids =
+                    sqlx::query_scalar("SELECT id FROM k8s_clusters WHERE organization_id=$1")
+                        .bind(id)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                Ok((tx, ids))
+            }
+            Self::Workspace => {
+                let (tx, ids) =
+                    crate::modules::workspace::finance::rightsizing_clusters(state, id, user)
+                        .await?;
+                if cluster.is_some_and(|cluster| !ids.contains(&cluster)) {
+                    return Err(AppError::NotFound("Kubernetes cluster".into()));
+                }
+                Ok((tx, ids))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CurrencyFallback {
+    MissingExchangeRate,
+    MixedCurrencies,
+}
+
+struct ReportCurrency {
+    currency: String,
+    fallback: Option<CurrencyFallback>,
+    organizations: Vec<Uuid>,
+    rates: Vec<Option<f64>>,
+    // Populated only in organization currency mode. Legacy amounts already share a report currency.
+    organization_currencies: Vec<Option<String>>,
+}
+
+impl Default for ReportCurrency {
+    fn default() -> Self {
+        Self {
+            currency: "USD".into(),
+            fallback: None,
+            organizations: Vec::new(),
+            rates: Vec::new(),
+            organization_currencies: Vec::new(),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct OrganizationRate {
+    organization_id: Uuid,
+    currency: String,
+    has_estimates: bool,
+    rate: Option<f64>,
+}
+
+impl OrganizationRate {
+    fn valid_rate(&self) -> Option<f64> {
+        if self.currency == "USD" {
+            Some(1.0)
+        } else {
+            self.rate.filter(|rate| rate.is_finite() && *rate > 0.0)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CurrencyMode {
+    /// Present each estimate in the organization currency, with null amounts if conversion is unavailable.
+    Organization,
+}
+
+impl ReportCurrency {
+    async fn load(
+        db: &mut PgConnection,
+        access: ReportScope,
+        id: Uuid,
+        clusters: &[Uuid],
+        selected: Option<Uuid>,
+        mode: Option<CurrencyMode>,
+        reporting_currency: bool,
+    ) -> AppResult<Self> {
+        if mode.is_none() && !reporting_currency {
+            return Ok(Self::default());
+        }
+        let organization = matches!(access, ReportScope::Organization).then_some(id);
+        let rows: Vec<OrganizationRate> = sqlx::query_as(
+            r#"WITH scoped_clusters AS (
+                   SELECT id, organization_id FROM k8s_clusters
+                   WHERE id = ANY($1) AND ($2::uuid IS NULL OR id = $2)
+               ), sources AS (
+                   SELECT organization_id FROM scoped_clusters
+                   UNION SELECT $3::uuid WHERE $3 IS NOT NULL
+               ), estimated AS (
+                   SELECT DISTINCT c.organization_id
+                   FROM scoped_clusters c
+                   WHERE EXISTS (
+                       SELECT 1 FROM k8s_workload_metrics w
+                       WHERE (w.cluster_id,w.organization_id)=(c.id,c.organization_id)
+                         AND (w.monthly_cost IS NOT NULL OR w.potential_savings IS NOT NULL)
+                   )
+               ), settings AS (
+                   SELECT o.id AS organization_id,
+                          COALESCE(NULLIF(UPPER(TRIM(o.settings->>'currency')), ''), 'USD') AS currency
+                   FROM sources s JOIN organizations o ON o.id = s.organization_id
+               )
+               SELECT s.organization_id, s.currency, (e.organization_id IS NOT NULL) AS has_estimates,
+                      r.rate::float8 AS rate
+               FROM settings s
+               LEFT JOIN estimated e ON e.organization_id = s.organization_id
+               LEFT JOIN exchange_rates r ON r.organization_id = s.organization_id
+                   AND r.from_currency = 'USD' AND r.to_currency = s.currency"#,
+        )
+        .bind(clusters)
+        .bind(selected)
+        .bind(organization)
+        .fetch_all(db)
+        .await?;
+        Ok(match mode {
+            Some(CurrencyMode::Organization) => Self {
+                organizations: rows.iter().map(|row| row.organization_id).collect(),
+                rates: rows.iter().map(OrganizationRate::valid_rate).collect(),
+                organization_currencies: rows.into_iter().map(|row| Some(row.currency)).collect(),
+                ..Self::default()
+            },
+            None => Self::resolve(&rows),
+        })
+    }
+
+    fn resolve(rows: &[OrganizationRate]) -> Self {
+        let has_estimates = rows.iter().any(|row| row.has_estimates);
+        let sources = rows
+            .iter()
+            .filter(|row| !has_estimates || row.has_estimates);
+        let currency = sources
+            .clone()
+            .next()
+            .map_or("USD", |row| row.currency.as_str());
+        let mut result = Self::default();
+        if sources.clone().any(|row| row.currency != currency) {
+            result.fallback = Some(CurrencyFallback::MixedCurrencies);
+            return result;
+        }
+        // A report with no monetary estimates, or whose preferred currency is USD,
+        // doesn't require an exchange rate.
+        if !has_estimates || currency == "USD" {
+            result.currency = currency.into();
+            return result;
+        }
+        let rates = sources
+            .map(|row| {
+                row.valid_rate()
+                    .map(|rate| (row.organization_id, Some(rate)))
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(rates) = rates {
+            result.currency = currency.into();
+            (result.organizations, result.rates) = rates.into_iter().unzip();
+            result
+                .organization_currencies
+                .resize(result.organizations.len(), None);
+        } else {
+            result.fallback = Some(CurrencyFallback::MissingExchangeRate);
+        }
+        result
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct WorkloadListParams {
     pub cluster_id: Option<Uuid>,
     pub namespace: Option<String>,
+    /// Minimum savings in the source USD units, retained for existing callers.
     pub min_savings: Option<f64>,
+    #[serde(default)]
+    pub reporting_currency: bool,
+    currency_mode: Option<CurrencyMode>,
     #[serde(flatten)]
     pub page: crate::utils::pagination::PageQuery,
 }
@@ -38,6 +236,9 @@ pub struct WorkloadListParams {
 pub struct RightsizingScope {
     pub cluster_id: Option<Uuid>,
     pub namespace: Option<String>,
+    #[serde(default)]
+    pub reporting_currency: bool,
+    currency_mode: Option<CurrencyMode>,
 }
 
 #[derive(Deserialize)]
@@ -75,46 +276,44 @@ pub struct UpsertWorkloadRequest {
 // ─── Clusters ─────────────────────────────────────────────────────────────────
 
 /// GET /api/v1/orgs/{org_id}/k8s/clusters
-pub async fn list_clusters(
+pub(crate) async fn list_clusters(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
+    Extension(access): Extension<ReportScope>,
+    Path(id): Path<Uuid>,
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let (mut tx, clusters) = access.open(&state, id, claims.user_id()?, None).await?;
 
     let bounds = page.resolve(50, 200);
 
     let rows = sqlx::query(
-        r#"SELECT c.id, c.name, c.region, c.provider, c.node_count,
+        r#"SELECT c.id, c.name, c.region, c.provider, c.node_count, a.name AS account_name,
                   c.total_vcpu::float8, c.total_memory_gb::float8, c.monthly_cost::float8, c.last_synced_at,
                   COUNT(w.id)                       AS workload_count,
                   COALESCE(SUM(w.potential_savings), 0)::float8 AS total_savings,
                   COALESCE(array_agg(DISTINCT w.namespace::text ORDER BY w.namespace::text)
                       FILTER (WHERE w.namespace IS NOT NULL), ARRAY[]::text[]) AS namespaces
            FROM k8s_clusters c
+           LEFT JOIN cloud_accounts a ON (a.id,a.organization_id)=(c.cloud_account_id,c.organization_id)
            LEFT JOIN k8s_workload_metrics w ON w.cluster_id = c.id AND w.organization_id = c.organization_id
-           WHERE c.organization_id = $1
-           GROUP BY c.id
+           WHERE c.id = ANY($1)
+           GROUP BY c.id, a.name
            ORDER BY total_savings DESC NULLS LAST, c.id DESC
            LIMIT $2 OFFSET $3"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(bounds.limit)
     .bind(bounds.offset)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
-    let total: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM k8s_clusters WHERE organization_id = $1")
-            .bind(org_id)
-            .fetch_one(&state.db)
-            .await?;
+    let total = clusters.len() as i64;
 
     let data = rows.iter().map(|r| Ok(json!({
         "id":             r.try_get::<Uuid, _>("id").ok(),
         "name":           r.try_get::<String, _>("name").unwrap_or_default(),
+        "account_name":   r.try_get::<Option<String>, _>("account_name")?,
         "region":         r.try_get::<Option<String>, _>("region").unwrap_or(None),
         "provider":       r.try_get::<Option<String>, _>("provider").unwrap_or(None),
         "node_count":     r.try_get::<Option<i32>, _>("node_count").unwrap_or(None),
@@ -189,14 +388,26 @@ pub async fn upsert_cluster(
 // ─── Workloads ────────────────────────────────────────────────────────────────
 
 /// GET /api/v1/orgs/{org_id}/k8s/workloads
-pub async fn list_workloads(
+pub(crate) async fn list_workloads(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
+    Extension(access): Extension<ReportScope>,
+    Path(id): Path<Uuid>,
     Query(params): Query<WorkloadListParams>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let (mut tx, clusters) = access
+        .open(&state, id, claims.user_id()?, params.cluster_id)
+        .await?;
+    let currency = ReportCurrency::load(
+        &mut tx,
+        access,
+        id,
+        &clusters,
+        params.cluster_id,
+        params.currency_mode,
+        params.reporting_currency,
+    )
+    .await?;
 
     let bounds = params.page.resolve(50, 200);
 
@@ -205,42 +416,53 @@ pub async fn list_workloads(
                   w.workload_type, w.container_name,
                   w.cpu_request_m, w.mem_request_mi, w.cpu_limit_m, w.mem_limit_mi,
                   w.cpu_p95_m::float8, w.mem_p95_mi::float8, w.cpu_rec_m, w.mem_rec_mi,
-                  w.monthly_cost::float8, w.potential_savings::float8, w.observation_days, w.evaluated_at
+                  fx.currency,
+                  fx.currency IS NOT NULL AND fx.rate IS NULL
+                    AND (w.monthly_cost IS NOT NULL OR w.potential_savings IS NOT NULL) AS currency_unavailable,
+                  w.monthly_cost::float8 * price.rate AS monthly_cost,
+                  w.potential_savings::float8 * price.rate AS potential_savings,
+                  w.observation_days, w.evaluated_at
            FROM k8s_workload_metrics w
-           JOIN k8s_clusters c ON c.id = w.cluster_id
-           WHERE w.organization_id = $1
+           JOIN k8s_clusters c ON (c.id,c.organization_id)=(w.cluster_id,w.organization_id)
+           LEFT JOIN UNNEST($7::uuid[], $8::float8[], $9::text[]) AS fx(organization_id, rate, currency)
+             ON fx.organization_id = c.organization_id
+           CROSS JOIN LATERAL (SELECT CASE WHEN fx.currency IS NULL THEN COALESCE(fx.rate, 1) ELSE fx.rate END AS rate) price
+           WHERE c.id = ANY($1)
              AND ($2::uuid IS NULL OR w.cluster_id = $2)
              AND ($3::text IS NULL OR w.namespace = $3)
              AND ($4::float8 IS NULL OR w.potential_savings >= $4)
-           ORDER BY w.potential_savings DESC NULLS LAST, w.id DESC
+           ORDER BY fx.currency, potential_savings DESC NULLS LAST, w.id DESC
            LIMIT $5 OFFSET $6"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(params.cluster_id)
     .bind(params.namespace.as_deref())
     .bind(params.min_savings)
     .bind(bounds.limit)
     .bind(bounds.offset)
-    .fetch_all(&state.db)
+    .bind(&currency.organizations)
+    .bind(&currency.rates)
+    .bind(&currency.organization_currencies)
+    .fetch_all(&mut *tx)
     .await?;
 
     let total: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM k8s_workload_metrics w
-           WHERE w.organization_id = $1
+           JOIN k8s_clusters c ON (c.id,c.organization_id)=(w.cluster_id,w.organization_id)
+           WHERE c.id = ANY($1)
              AND ($2::uuid IS NULL OR w.cluster_id = $2)
              AND ($3::text IS NULL OR w.namespace = $3)
              AND ($4::float8 IS NULL OR w.potential_savings >= $4)"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(params.cluster_id)
     .bind(params.namespace.as_deref())
     .bind(params.min_savings)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .fetch_one(&mut *tx)
+    .await?;
 
-    let data: Vec<Value> = rows.iter().map(|r| json!({
+    let mut data: Vec<Value> = rows.iter().map(|r| json!({
         "id":               r.try_get::<Uuid, _>("id").ok(),
         "cluster_id":       r.try_get::<Uuid, _>("cluster_id").ok(),
         "cluster_name":     r.try_get::<String, _>("cluster_name").unwrap_or_default(),
@@ -262,9 +484,17 @@ pub async fn list_workloads(
         "evaluated_at":     r.try_get::<chrono::DateTime<Utc>, _>("evaluated_at").ok(),
     })).collect();
 
-    Ok(Json(
-        json!({ "data": data, "meta": crate::utils::pagination::page_meta_json(total, &bounds) }),
-    ))
+    let mut meta = crate::utils::pagination::page_meta_json(total, &bounds);
+    if params.currency_mode.is_some() {
+        for (item, row) in data.iter_mut().zip(&rows) {
+            item["currency"] = json!(row.try_get::<String, _>("currency")?);
+            item["currency_unavailable"] = json!(row.try_get::<bool, _>("currency_unavailable")?);
+        }
+    } else {
+        meta["currency"] = json!(currency.currency);
+        meta["currency_fallback"] = json!(currency.fallback);
+    }
+    Ok(Json(json!({ "data": data, "meta": meta })))
 }
 
 /// POST /api/v1/orgs/{org_id}/k8s/workloads
@@ -327,77 +557,133 @@ pub async fn upsert_workload(
 }
 
 /// GET /api/v1/orgs/{org_id}/k8s/summary
-pub async fn rightsizing_summary(
+pub(crate) async fn rightsizing_summary(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
+    Extension(access): Extension<ReportScope>,
+    Path(id): Path<Uuid>,
     Query(scope): Query<RightsizingScope>,
 ) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
+    let (mut tx, clusters) = access
+        .open(&state, id, claims.user_id()?, scope.cluster_id)
+        .await?;
+    let currency = ReportCurrency::load(
+        &mut tx,
+        access,
+        id,
+        &clusters,
+        scope.cluster_id,
+        scope.currency_mode,
+        scope.reporting_currency,
+    )
+    .await?;
 
     let totals = sqlx::query(
         r#"WITH per_cluster AS (
-               SELECT cluster_id, COUNT(DISTINCT namespace) AS namespace_count,
-                      COUNT(*) AS workload_count, COALESCE(SUM(potential_savings), 0) AS savings,
-                      COALESCE(SUM(monthly_cost), 0) AS cost
-               FROM k8s_workload_metrics
-               WHERE organization_id = $1
-                 AND ($2::uuid IS NULL OR cluster_id = $2)
-                 AND ($3::text IS NULL OR namespace = $3)
-               GROUP BY cluster_id
+               SELECT c.id AS cluster_id, fx.currency, COUNT(DISTINCT w.namespace) AS namespace_count,
+                      COUNT(w.id) AS workload_count, COUNT(w.potential_savings) AS evaluated_count,
+                      SUM(w.potential_savings::float8 * price.rate) AS savings,
+                      SUM(w.monthly_cost::float8 * price.rate) AS cost,
+                      COUNT(*) FILTER (WHERE fx.currency IS NOT NULL AND fx.rate IS NULL
+                          AND (w.monthly_cost IS NOT NULL OR w.potential_savings IS NOT NULL)) AS missing_rate_count
+               FROM k8s_clusters c LEFT JOIN k8s_workload_metrics w
+                 ON (w.cluster_id,w.organization_id)=(c.id,c.organization_id)
+               LEFT JOIN UNNEST($4::uuid[], $5::float8[], $6::text[]) AS fx(organization_id, rate, currency)
+                 ON fx.organization_id = c.organization_id
+               CROSS JOIN LATERAL (SELECT CASE WHEN fx.currency IS NULL THEN COALESCE(fx.rate, 1) ELSE fx.rate END AS rate) price
+               WHERE c.id = ANY($1)
+                 AND ($2::uuid IS NULL OR c.id = $2)
+                 AND ($3::text IS NULL OR w.namespace = $3)
+               GROUP BY c.id, fx.currency
+           ), per_currency AS (
+               SELECT currency, SUM(savings) AS total_savings, SUM(cost) AS total_cost,
+                      SUM(missing_rate_count)::bigint AS missing_rate_count
+               FROM per_cluster WHERE currency IS NOT NULL GROUP BY currency
            )
            SELECT COUNT(*) AS cluster_count, COALESCE(SUM(namespace_count), 0)::bigint AS namespace_count,
                   COALESCE(SUM(workload_count), 0)::bigint AS workload_count,
-                  COALESCE(SUM(savings), 0)::float8 AS total_savings,
-                  COALESCE(SUM(cost), 0)::float8 AS total_cost,
+                  COALESCE(SUM(evaluated_count), 0)::bigint AS evaluated_count,
+                  COALESCE(SUM(savings) FILTER (WHERE currency IS NULL), 0)::float8 AS total_savings,
+                  COALESCE(SUM(cost) FILTER (WHERE currency IS NULL), 0)::float8 AS total_cost,
+                  COALESCE((SELECT jsonb_agg(to_jsonb(fx) ORDER BY fx.currency) FROM per_currency fx), '[]'::jsonb) AS currency_totals,
                   COALESCE(jsonb_object_agg(cluster_id, jsonb_build_object(
-                      'workload_count', workload_count, 'total_savings', savings)), '{}'::jsonb) AS cluster_totals
+                      'workload_count', workload_count, 'evaluated_workload_count', evaluated_count,
+                      'total_savings', CASE WHEN currency IS NULL THEN COALESCE(savings, 0) ELSE savings END)
+                      || CASE WHEN currency IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
+                          'currency', currency, 'total_cost', cost, 'missing_rate_count', missing_rate_count) END
+                      ), '{}'::jsonb) AS cluster_totals
            FROM per_cluster"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(scope.cluster_id)
     .bind(scope.namespace.as_deref())
-    .fetch_one(&state.db)
+    .bind(&currency.organizations)
+    .bind(&currency.rates)
+    .bind(&currency.organization_currencies)
+    .fetch_one(&mut *tx)
     .await?;
 
     let by_namespace = sqlx::query(
-        r#"SELECT namespace, cluster_id,
-                  COUNT(*) AS workload_count,
-                  COALESCE(SUM(potential_savings), 0)::float8 AS namespace_savings
-           FROM k8s_workload_metrics
-           WHERE organization_id = $1
-             AND ($2::uuid IS NULL OR cluster_id = $2)
-             AND ($3::text IS NULL OR namespace = $3)
-           GROUP BY namespace, cluster_id
-           ORDER BY namespace_savings DESC, namespace, cluster_id
-           LIMIT 10"#,
+        r#"WITH per_namespace AS (
+               SELECT w.namespace, w.cluster_id, fx.currency, COUNT(*) AS workload_count,
+                      COALESCE(SUM(w.potential_savings::float8 * price.rate), 0) AS namespace_savings
+               FROM k8s_workload_metrics w
+               JOIN k8s_clusters c ON (c.id,c.organization_id)=(w.cluster_id,w.organization_id)
+               LEFT JOIN UNNEST($4::uuid[], $5::float8[], $6::text[]) AS fx(organization_id, rate, currency)
+                 ON fx.organization_id = c.organization_id
+               CROSS JOIN LATERAL (SELECT CASE WHEN fx.currency IS NULL THEN COALESCE(fx.rate, 1) ELSE fx.rate END AS rate) price
+               WHERE c.id = ANY($1)
+                 AND ($2::uuid IS NULL OR c.id = $2)
+                 AND ($3::text IS NULL OR w.namespace = $3)
+               GROUP BY w.namespace, w.cluster_id, fx.currency
+               HAVING fx.currency IS NULL OR SUM(w.potential_savings::float8 * price.rate) > 0
+           ), ranked AS (
+               SELECT *, ROW_NUMBER() OVER (PARTITION BY currency ORDER BY namespace_savings DESC, namespace, cluster_id) AS rank
+               FROM per_namespace
+           )
+           SELECT namespace, cluster_id, currency, workload_count, namespace_savings
+           FROM ranked WHERE rank <= 10 ORDER BY currency, rank"#,
     )
-    .bind(org_id)
+    .bind(&clusters)
     .bind(scope.cluster_id)
     .bind(scope.namespace.as_deref())
-    .fetch_all(&state.db)
+    .bind(&currency.organizations)
+    .bind(&currency.rates)
+    .bind(&currency.organization_currencies)
+    .fetch_all(&mut *tx)
     .await?;
 
     let ns_data: Vec<Value> = by_namespace
         .iter()
         .map(|r| {
-            json!({
+            let mut item = json!({
                 "namespace":       r.try_get::<String, _>("namespace").unwrap_or_default(),
                 "cluster_id":      r.try_get::<Uuid, _>("cluster_id").ok(),
                 "workload_count":  r.try_get::<i64, _>("workload_count").unwrap_or(0),
                 "potential_savings": r.try_get::<f64, _>("namespace_savings").unwrap_or(0.0),
-            })
+            });
+            if scope.currency_mode.is_some() {
+                item["currency"] = json!(r.try_get::<String, _>("currency")?);
+            }
+            Ok(item)
         })
-        .collect();
+        .collect::<Result<_, sqlx::Error>>()?;
 
-    Ok(Json(json!({
+    let mut data = json!({
         "cluster_count":   totals.try_get::<i64, _>("cluster_count").unwrap_or(0),
         "namespace_count": totals.try_get::<i64, _>("namespace_count").unwrap_or(0),
         "workload_count":  totals.try_get::<i64, _>("workload_count").unwrap_or(0),
-        "total_savings":   totals.try_get::<f64, _>("total_savings").unwrap_or(0.0),
-        "total_cost":      totals.try_get::<f64, _>("total_cost").unwrap_or(0.0),
+        "evaluated_workload_count": totals.try_get::<i64, _>("evaluated_count")?,
         "cluster_totals":  totals.try_get::<Value, _>("cluster_totals")?,
         "top_namespaces":  ns_data,
-    })))
+    });
+    if scope.currency_mode.is_some() {
+        data["currency_totals"] = totals.try_get::<Value, _>("currency_totals")?;
+    } else {
+        data["currency"] = json!(currency.currency);
+        data["currency_fallback"] = json!(currency.fallback);
+        data["total_savings"] = json!(totals.try_get::<f64, _>("total_savings")?);
+        data["total_cost"] = json!(totals.try_get::<f64, _>("total_cost")?);
+    }
+    Ok(Json(data))
 }

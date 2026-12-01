@@ -2,11 +2,14 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import api, { cancelJob, listJobs } from '../lib/api'
-import { useOrgStore } from '../store/orgStore'
+import api, { cancelJob, listJobs, cancelWorkspaceJob, listWorkspaceJobs } from '../lib/api'
+import { useSearchParams } from 'react-router-dom'
+import { useDirectoryWorkspace, useWorkspaceRevision, type Workspace } from '../features/workspace/directory'
+import { listOrgCloudAccounts, supportsBilling, useWorkspaceAccounts } from '../features/workspace/collectionAccounts'
+import { ReportQueryState } from '../components/shared/ReportQueryState'
 import { useActiveJobs, useJob } from '../lib/hooks/useJobs'
 import { isJobTerminal, type AccountJob, type CloudAccount } from '../types'
 import { providerLabel } from '../lib/providers'
@@ -14,6 +17,7 @@ import { providerLabel } from '../lib/providers'
 interface ImportHistoryRow {
   cloud_account_id: string
   provider: string
+  account_name?: string
   raw_rows: number
   expense_rows: number
   last_import_at: string | null
@@ -40,6 +44,7 @@ function JobStatusBadge({ status }: { status: string }) {
     running: 'bg-accent-soft/60 text-accent',
     succeeded: 'bg-success/10 text-success',
     failed: 'bg-danger/10 text-danger',
+    partial: 'bg-warning/10 text-warning',
     cancelled: 'bg-warning/10 text-warning',
   }
   return (
@@ -50,65 +55,72 @@ function JobStatusBadge({ status }: { status: string }) {
 }
 
 export default function BillingImport() {
+  const {workspace,org}=useDirectoryWorkspace()
+  const visibility=useWorkspaceRevision(workspace?.id)
+  if(workspace)return <ReportQueryState query={visibility}><WorkspaceBilling key={workspace.id+'/'+visibility.data?.revision} workspace={workspace}/></ReportQueryState>
+  return <ImportPanel key={org?.id} scope={org?.id}/>
+}
+function WorkspaceBilling({workspace}:{workspace:Workspace}){
+  const [params]=useSearchParams()
+  const target=params.get('account') || ''
+  return <ImportPanel key={target} scope={workspace.id} workspace={workspace} initialAccount={target}/>
+}
+function ImportPanel({scope:orgId,workspace,initialAccount=''}:{scope?:string;workspace?:Workspace;initialAccount?:string}){
   const queryClient = useQueryClient()
-  const { currentOrg } = useOrgStore()
-  const orgId = currentOrg?.id
-  const { t } = useTranslation()
-
-  const [accountId, setAccountId] = useState('')
+  const ws=workspace?.id
+  const base=ws?'/workspaces/'+ws:'/orgs/'+orgId
+  const {t}=useTranslation()
+  const [accountId, setAccountId] = useState(initialAccount)
   const [days, setDays] = useState('30')
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [confirmCancel, setConfirmCancel] = useState(false)
-
-  const { data: accounts = [], isLoading: accountsLoading } = useQuery<CloudAccount[]>({
-    queryKey: ['cloud-accounts', orgId],
-    enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: CloudAccount[] }>(`/orgs/${orgId}/cloud-accounts`)
-      return res.data ?? []
-    },
+  const [page,setPage]=useState(1)
+  const directory=useWorkspaceAccounts(ws)
+  const legacy=useQuery<CloudAccount[]>({
+    queryKey:['cloud-accounts',orgId],enabled:!!orgId&&!ws,
+    queryFn: ({signal}) => listOrgCloudAccounts<CloudAccount>(orgId!, signal),
   })
-
-  const { data: history = [], isLoading } = useQuery<ImportHistoryRow[]>({
-    queryKey: ['billing-history', orgId],
-    enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: ImportHistoryRow[] }>(`/orgs/${orgId}/billing/history`)
-      return res.data ?? []
-    },
+  const accountsQuery=ws?directory:legacy
+  const accounts=accountsQuery.data || []
+  const eligible=accounts.filter(a=>a.is_active && supportsBilling(a.provider))
+  const chosen=eligible.find(a=>a.id===accountId)
+  const historyQuery=useQuery({
+    queryKey:ws?['ws-billing-history',ws,page]:['billing-history',orgId,page],enabled:!!orgId,
+    queryFn:async({signal})=>(await api.get<{data:ImportHistoryRow[];meta?:{total_pages:number}}>(base+'/billing/history',{params:{page,per_page:50},signal})).data,
   })
-
-  // The submitted job — live progress card target (202 → poll to terminal).
-  const { data: job } = useJob(orgId, activeJobId)
-
-  // Active billing jobs gate the submit button per account (spec §5.2).
-  const { data: activeJobs = [] } = useActiveJobs(orgId)
-  const billingActiveFor = (id: string) =>
-    activeJobs.some((j) => j.job_kind === 'billing_import' && j.cloud_account_id === id)
-  const submitDisabled = !accountId || billingActiveFor(accountId) || accountsLoading
-
-  // 最近导入任务 (recent billing_import jobs)
-  const { data: recentJobs = [] } = useQuery<AccountJob[]>({
-    queryKey: ['jobs', 'recent', 'billing_import', orgId],
-    enabled: !!orgId,
-    queryFn: () => listJobs(orgId!, { kind: 'billing_import', limit: 10 }),
+  const history=historyQuery.data?.data || [],pages=historyQuery.data?.meta?.total_pages || 1
+  const activeQuery=useActiveJobs(orgId,!!ws)
+  const activeJobs=activeQuery.data || []
+  const running=activeJobs.find(j=>j.job_kind==='billing_import' && j.cloud_account_id===accountId)
+  useEffect(()=>{
+    if(ws && running && !activeJobId){setActiveJobId(running.id);setConfirmCancel(false)}
+  },[ws,running,activeJobId])
+  const billingActiveFor=(id:string)=>activeJobs.some(j=>j.job_kind==='billing_import' && j.cloud_account_id===id)
+  const submitDisabled=!chosen || billingActiveFor(accountId) || accountsQuery.isLoading || accountsQuery.isError
+  const jobQuery=useJob(orgId,activeJobId,!!ws)
+  const job=jobQuery.isError?undefined:jobQuery.data
+  const recentQuery=useQuery({
+    queryKey:ws?['ws-jobs',ws,'recent','billing_import']:['jobs','recent','billing_import',orgId],
+    enabled:!!orgId,queryFn:({signal})=>ws?listWorkspaceJobs(ws,{kind:'billing_import',limit:10},signal):listJobs(orgId!,{kind:'billing_import',limit:10}),
   })
-
+  const recentJobs=recentQuery.data || []
+  const selectAccount=(id:string)=>{setAccountId(id);setActiveJobId(null);setConfirmCancel(false);setError('')}
   const importMutation = useMutation({
     mutationFn: (payload: { cloud_account_id: string; days?: number }) =>
-      api.post<{ data: AccountJob }>(`/orgs/${orgId}/billing/import`, payload),
+      api.post<{ data: AccountJob }>(base+'/billing/import', payload),
     onSuccess: (res) => {
       // 202 + job handle — the progress card takes over from here.
       setActiveJobId(res.data.data.id)
       setError('')
-      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      queryClient.invalidateQueries({ queryKey: ws?['ws-jobs',ws]:['jobs'] })
     },
     onError: (err) => {
       const axiosErr = err as { response?: { status?: number; data?: { error?: { message?: string } } } }
       const msg = axiosErr.response?.data?.error?.message
       if (axiosErr.response?.status === 409) {
         setError(t('jobs.conflictBody'))
+        if(ws)void queryClient.invalidateQueries({queryKey:['ws-jobs',ws]})
       } else {
         setError(msg ?? t('billingImport.importFailed'))
       }
@@ -116,7 +128,7 @@ export default function BillingImport() {
   })
 
   const cancelMutation = useMutation({
-    mutationFn: (jobId: string) => cancelJob(orgId!, jobId),
+    mutationFn: (jobId: string) => ws?cancelWorkspaceJob(ws,jobId):cancelJob(orgId!, jobId),
     onSuccess: () => setConfirmCancel(false),
     onError: () => {
       setConfirmCancel(false)
@@ -128,7 +140,7 @@ export default function BillingImport() {
     e.preventDefault()
     setError('')
     setActiveJobId(null)
-    if (!accountId) {
+    if (!chosen) {
       setError(t('billingImport.selectAccountRequired'))
       return
     }
@@ -157,7 +169,7 @@ export default function BillingImport() {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">{t('billingImport.title')}</h1>
+        <div><h1 className="page-title">{t('billingImport.title')}</h1>{workspace&&<p className="page-description">{workspace.name}</p>}</div>
       </div>
 
       <div className="bg-surface border border-edge rounded-xl p-5 mb-6">
@@ -166,13 +178,10 @@ export default function BillingImport() {
           <div className="min-w-[260px] flex-1">
             <SelectField
               label={t('billingImport.cloudAccount')}
-              value={accountId}
-              onValueChange={setAccountId}
+              value={chosen?.id || ''}
+              onValueChange={selectAccount}
               className="w-full"
-              items={[
-                { value: "", label: t('billingImport.selectAccount') },
-                ...accounts.map((a) => ({ value: a.id, label: `${a.name} (${providerLabel(a.provider)})` })),
-              ]}
+              items={[{value:'',label:t('billingImport.selectAccount')},...eligible.map(a=>({value:a.id,label:a.name+' ('+providerLabel(a.provider)+')'}))]}
             />
           </div>
           <div className="w-[140px]">
@@ -196,6 +205,9 @@ export default function BillingImport() {
           </Button>
         </form>
 
+        {accountsQuery.isError && <ReportQueryState query={accountsQuery}>{null}</ReportQueryState>}
+        {activeQuery.isError && <ReportQueryState query={activeQuery}>{null}</ReportQueryState>}
+        {activeJobId && jobQuery.isError && <ReportQueryState query={jobQuery}>{null}</ReportQueryState>}
         {error && (
           <div className="mt-4 p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm">
             {error}
@@ -219,7 +231,7 @@ export default function BillingImport() {
                 {elapsed !== null && (
                   <span className="text-xs text-muted font-mono">{elapsed}s</span>
                 )}
-                {!confirmCancel ? (
+                {(!ws || job.can_cancel) && (!confirmCancel ? (
                   <Button
                     variant="secondary-destructive" size="sm"
                     onClick={() => setConfirmCancel(true)}
@@ -242,7 +254,7 @@ export default function BillingImport() {
                       {t('common.cancel')}
                     </button>
                   </div>
-                )}
+                ))}
               </div>
             </div>
             {pct !== null ? (
@@ -271,7 +283,7 @@ export default function BillingImport() {
             className={`mt-4 p-3 rounded-lg text-sm ${
               job.status === 'succeeded'
                 ? 'bg-success/10 border border-success/25 text-success'
-                : job.status === 'cancelled'
+                : job.status === 'cancelled' || job.status === 'partial'
                   ? 'bg-warning/10 border border-warning/25 text-warning'
                   : 'bg-danger/10 border border-danger/25 text-danger'
             }`}
@@ -293,7 +305,7 @@ export default function BillingImport() {
             ) : job.status === 'cancelled' ? (
               t('jobs.cancelled')
             ) : (
-              job.error_message ?? t('billingImport.importFailed')
+              job.issue ? t('collection.issue.'+job.issue) : job.error_message ?? t(job.status === 'partial' ? 'jobs.status.partial' : 'billingImport.importFailed')
             )}
           </div>
         )}
@@ -303,7 +315,7 @@ export default function BillingImport() {
         <div className="px-5 py-4 border-b border-edge">
           <h3 className="text-sm font-semibold text-primary">{t('billingImport.importHistory')}</h3>
         </div>
-        {isLoading ? (
+        {historyQuery.isError ? <ReportQueryState query={historyQuery}>{null}</ReportQueryState> : historyQuery.isLoading ? (
           <div className="p-5 text-muted text-sm">{t('common.loading')}</div>
         ) : history.length === 0 ? (
           <div className="p-5 text-center text-muted text-sm">
@@ -314,7 +326,7 @@ export default function BillingImport() {
             <Table.Header variant="compact" className="border-b border-edge">
               <Table.Row>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colAccount')}</Table.Head>
-                <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colProvider')}</Table.Head>
+                <Table.Head className="px-4 py-3 font-medium">{t('providers.field')}</Table.Head>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colRawRows')}</Table.Head>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colExpenseRows')}</Table.Head>
                 <Table.Head className="px-4 py-3 font-medium">{t('billingImport.colLastImport')}</Table.Head>
@@ -323,7 +335,7 @@ export default function BillingImport() {
             <Table.Body>
               {history.map((h) => (
                 <Table.Row key={h.cloud_account_id} className="border-b border-strong last:border-0 hover:bg-subtle/40 transition-colors">
-                  <Table.Cell className="px-4 py-3 text-sm text-primary">{accountName(h.cloud_account_id)}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-sm text-primary">{h.account_name || accountName(h.cloud_account_id)}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-sm text-secondary">{providerLabel(h.provider)}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-sm text-secondary">{h.raw_rows.toLocaleString()}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-sm text-secondary">{h.expense_rows.toLocaleString()}</Table.Cell>
@@ -337,12 +349,13 @@ export default function BillingImport() {
         )}
       </div>
 
+      {pages>1&&<div className="flex items-center gap-2 mb-3"><Button size="sm" disabled={page<=1} onClick={()=>setPage(page-1)}>{t('network.prev')}</Button>{page} / {pages}<Button size="sm" disabled={page>=pages} onClick={()=>setPage(page+1)}>{t('network.more')}</Button></div>}
       {/* ── 最近导入任务 (spec §5.2) ───────────────────────────────────────── */}
       <div className="bg-surface border border-edge rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-edge">
           <h3 className="text-sm font-semibold text-primary">{t('billingImport.recentImports')}</h3>
         </div>
-        {recentJobs.length === 0 ? (
+        {recentQuery.isPending || recentQuery.isError ? <ReportQueryState query={recentQuery}>{null}</ReportQueryState> : recentJobs.length === 0 ? (
           <div className="p-5 text-center text-muted text-sm">{t('billingImport.empty')}</div>
         ) : (
           <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table className="text-left">
@@ -360,7 +373,7 @@ export default function BillingImport() {
               {recentJobs.map((j) => (
                 <Table.Row key={j.id} className="border-b border-strong last:border-0 hover:bg-subtle/40 transition-colors">
                   <Table.Cell className="px-4 py-3 text-sm text-primary">{j.account_name ?? accountName(j.cloud_account_id)}</Table.Cell>
-                  <Table.Cell className="px-4 py-3"><JobStatusBadge status={j.status} /></Table.Cell>
+                  <Table.Cell className="px-4 py-3"><button type="button" aria-label={t('collection.viewJob',{name:j.account_name??accountName(j.cloud_account_id),status:t('jobs.status.'+j.status)})} onClick={()=>{setActiveJobId(j.id);setConfirmCancel(false);setError('')}}><JobStatusBadge status={j.status} /></button></Table.Cell>
                   <Table.Cell className="px-4 py-3 text-sm text-secondary">
                     {j.status === 'succeeded' ? (j.result?.raw_rows_inserted ?? 0).toLocaleString() : '—'}
                   </Table.Cell>

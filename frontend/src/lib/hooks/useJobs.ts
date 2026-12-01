@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { getJob, listJobs } from '../api'
+import { getJob, listJobs, getWorkspaceJob, listWorkspaceJobs } from '../api'
 import { isJobTerminal, type AccountJob } from '../../types'
 
 /** Job effects span inventory, billing, dashboards, allocation and quality.
@@ -16,14 +16,14 @@ function invalidateJobResults(queryClient: QueryClient, orgId: string) {
  * active list (terminal transition), the page queries that reflect job
  * results are invalidated — replacing the old blind 4 s re-fetch.
  */
-export function useActiveJobs(orgId: string | undefined) {
+export function useActiveJobs(orgId: string | undefined, workspace = false) {
   const queryClient = useQueryClient()
   const prev = useRef<{ orgId: string | undefined; ids: Set<string> } | null>(null)
 
   const query = useQuery<AccountJob[], Error>({
-    queryKey: ['jobs', 'active', orgId],
+    queryKey: workspace ? ['ws-jobs', orgId,'active'] : ['jobs', 'active', orgId],
     enabled: !!orgId,
-    queryFn: () => listJobs(orgId!, { active: true }),
+    queryFn: ({signal}) => workspace ? listWorkspaceJobs(orgId!,{active:true},signal) : listJobs(orgId!, { active: true }),
     refetchInterval: (q) => (q.state.data?.length ? 2000 : 15000),
   })
 
@@ -45,14 +45,14 @@ export function useActiveJobs(orgId: string | undefined) {
  * stops once terminal, and on the terminal transition invalidates the
  * active-jobs list plus the page queries that reflect job results.
  */
-export function useJob(orgId: string | undefined, jobId: string | null) {
+export function useJob(orgId: string | undefined, jobId: string | null, workspace=false) {
   const queryClient = useQueryClient()
   const prev = useRef<{ orgId: string; jobId: string; status: string } | null>(null)
 
   const query = useQuery<AccountJob, Error>({
-    queryKey: ['jobs', 'detail', orgId, jobId],
+    queryKey:workspace ? ['ws-jobs',orgId,'detail',jobId] : ['jobs', 'detail', orgId, jobId],
     enabled: !!orgId && !!jobId,
-    queryFn: () => getJob(orgId!, jobId!),
+    queryFn: ({signal}) => workspace ? getWorkspaceJob(orgId!,jobId!,signal) : getJob(orgId!, jobId!),
     refetchInterval: (q) => (q.state.data && isJobTerminal(q.state.data) ? false : 2000),
   })
 

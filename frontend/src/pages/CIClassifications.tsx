@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api from '../lib/api'
+import { groupLabel } from '../lib/modelTopology'
 import { useOrgStore } from '../store/orgStore'
 
 interface Classification {
@@ -241,7 +242,7 @@ export default function CIClassifications() {
                       </span>
                     )}
                   </Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-primary">{c.display_name}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-primary">{groupLabel(c, t)}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary truncate max-w-[200px]">
                     {c.description ?? '—'}
                   </Table.Cell>

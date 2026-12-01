@@ -14,7 +14,7 @@ vi.mock('../lib/api', () => ({ default: { get: vi.fn() } }))
 function Harness() {
   const [open, setOpen] = useState(true)
   const location = useLocation()
-  return <><p data-testid="location">{location.pathname}</p><GlobalSearch open={open} onOpenChange={setOpen} /></>
+  return <><p data-testid="location">{location.pathname}{location.search}</p><GlobalSearch open={open} onOpenChange={setOpen} /></>
 }
 function setup() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -103,6 +103,18 @@ describe('global feature and workspace search', () => {
     await act(async () => first.resolve({ data: { data: { ...EMPTY_RESULTS, pools: [{ id: 'a', name: 'Alpha stale' }] } } }))
     expect(screen.queryByText('Alpha stale')).not.toBeInTheDocument()
     expect(screen.getByText('Beta result')).toBeInTheDocument()
+  })
+
+  it.each([true, false])('opens a service search result in the active organization (shared=%s)', async shared => {
+    useOrgStore.getState().setCurrentOrg({
+      id: 'org', slug: 'org', name: 'Org',
+      workspace: shared ? { id: 'group', name: 'Group', environment: 'pre' } : undefined,
+    })
+    vi.mocked(api.get).mockResolvedValue({ data: { data: { ...EMPTY_RESULTS, services: [{ id: 's1', name: 'Billing API' }] } } })
+    setup()
+    await userEvent.type(screen.getByRole('combobox'), 'Billing API')
+    await userEvent.click(await screen.findByRole('option', { name: 'Billing API' }))
+    expect(screen.getByTestId('location').textContent).toBe(shared ? '/services?view=business&serviceId=s1' : '/services')
   })
 
   it('clears pending state when the search term becomes too short', async () => {

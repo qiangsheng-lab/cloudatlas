@@ -13,7 +13,11 @@ use crate::{
     state::AppState,
 };
 
-async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
+pub(super) async fn ensure_org_member(
+    db: &sqlx::PgPool,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
         .bind(org_id)
         .bind(user_id)
@@ -189,7 +193,7 @@ pub async fn model_topology(
     Extension(claims): Extension<Claims>,
     Path(org_id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    ensure_org_member(&state.db, org_id, claims.user_id()?).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     // Nodes: CI types
     let type_rows = sqlx::query(
@@ -198,6 +202,7 @@ pub async fn model_topology(
                   COUNT(DISTINCT c.id) AS ci_count
            FROM ci_types t
            LEFT JOIN ci_classifications cl ON cl.id = t.classification_id
+               AND (cl.organization_id IS NULL OR cl.organization_id = $1)
            LEFT JOIN cis c ON c.ci_type_id = t.id
                AND c.organization_id = $1 AND c.deleted_at IS NULL
            WHERE (t.organization_id = $1 OR t.organization_id IS NULL)
@@ -205,7 +210,7 @@ pub async fn model_topology(
            ORDER BY t.name"#,
     )
     .bind(org_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let nodes: Vec<Value> = type_rows
@@ -231,10 +236,15 @@ pub async fn model_topology(
                   ak.is_directional
            FROM ci_object_associations oa
            JOIN ci_association_kinds ak ON ak.id = oa.association_kind_id
+               AND (ak.organization_id IS NULL OR ak.organization_id = $1)
+           JOIN ci_types src_type ON src_type.id = oa.src_ci_type_id
+               AND (src_type.organization_id IS NULL OR src_type.organization_id = $1)
+           JOIN ci_types dst_type ON dst_type.id = oa.dst_ci_type_id
+               AND (dst_type.organization_id IS NULL OR dst_type.organization_id = $1)
            WHERE (oa.organization_id = $1 OR oa.organization_id IS NULL)"#,
     )
     .bind(org_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let edges: Vec<Value> = edge_rows

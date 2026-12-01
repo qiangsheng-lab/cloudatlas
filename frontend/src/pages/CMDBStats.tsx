@@ -1,3 +1,4 @@
+import { QualityQueues } from '../features/cmdb-governance/QualityQueues'
 import { Table } from '@cloudflare/kumo/components/table'
 import { chartColors, chartAxis, chartGrid, chartTooltipStyle } from '../lib/chartTheme'
 import { useQuery } from '@tanstack/react-query'
@@ -13,6 +14,8 @@ import {
   ResponsiveContainer,
   Cell,
 } from 'recharts'
+import { OwnershipReviews } from '../features/cmdb/OwnershipReviews'
+import { visibilityOptions } from '../features/cmdb/useVisibilityRevision'
 import api from '../lib/api'
 import { useOrgStore } from '../store/orgStore'
 import { useTranslation } from 'react-i18next'
@@ -101,10 +104,12 @@ export default function CMDBStats() {
   const { t } = useTranslation()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
+  const access = useQuery(visibilityOptions(orgId))
+  const restricted = access.data?.meta?.restricted === true
 
   const { data: stats, isLoading, isError } = useQuery<CMDBStats>({
     queryKey: ['cmdb-stats', orgId],
-    enabled: !!orgId,
+    enabled: !!orgId && !restricted,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: CMDBStats }>(
         `/orgs/${orgId}/cmdb/stats`
@@ -116,7 +121,7 @@ export default function CMDBStats() {
 
   const { data: trends } = useQuery<{ days: number; points: TrendPoint[] }>({
     queryKey: ['cmdb-stats-trends', orgId],
-    enabled: !!orgId,
+    enabled: !!orgId && !restricted,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: { days: number; points: TrendPoint[] } }>(
         `/orgs/${orgId}/cmdb/stats/trends?days=30`,
@@ -125,6 +130,7 @@ export default function CMDBStats() {
     },
   })
 
+  if (restricted && orgId) return <div className="space-y-6"><h1 className="page-title">{t('cmdbStats.title')}</h1><OwnershipReviews key={orgId} orgId={orgId}/></div>
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -163,6 +169,9 @@ export default function CMDBStats() {
           {t('cmdbStats.subtitle')}
         </p>
       </div>
+
+      {orgId && <OwnershipReviews key={orgId} orgId={orgId}/>}
+      {orgId && <QualityQueues key={orgId} orgId={orgId} grouped={!!currentOrg?.workspace} />}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

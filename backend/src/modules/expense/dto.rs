@@ -66,7 +66,7 @@ pub struct RegionCost {
 
 // ─── Trend / top-resources ────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct TrendPoint {
     pub date: String,
     pub cost: f64,

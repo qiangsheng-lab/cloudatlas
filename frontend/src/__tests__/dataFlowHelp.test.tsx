@@ -7,6 +7,7 @@ import i18n from '../i18n'
 import { useOrgStore } from '../store/orgStore'
 import HelpCenter from '../pages/HelpCenter'
 import DataFlow from '../pages/DataFlow'
+import { FinancialWorkspaceContext } from '../features/workspace/financialAccounts'
 import Showback from '../pages/Showback'
 
 vi.mock('../lib/api', () => ({ default: { get: vi.fn() } }))
@@ -44,6 +45,21 @@ describe('in-app help', () => {
 })
 
 describe('data quality and allocation views', () => {
+  it('keeps workspace source status visible and separates monetary totals by grant and currency', async () => {
+    const accounts = [
+      ['pre', 'Pre-production', 'CNY', 18], ['prod', 'Production', 'USD', 7], ['other', 'Operations', 'CNY', null],
+    ].map(([id, name, currency, cost]) => ({
+      id, name, currency, provider: 'alibaba', is_active: true, resources: 1, linked_resources: 1,
+      cis: 1, raw_rows: 3, expense_rows: 2, total_cost: cost, unmatched_cost: cost, unallocated_cost: cost,
+      currency_mismatch_rows: 0, unmatched_rows: 1, billing_job: null, discovery_job: null,
+    }))
+    vi.mocked(api.get).mockResolvedValue({ data: { data: { accounts, period_days: 30, as_of: '2026-11-03T00:00:00Z' } } })
+    renderPage(<FinancialWorkspaceContext.Provider value={{ id: 'ws', name: 'Business' }}><DataFlow /></FinancialWorkspaceContext.Provider>)
+    expect(await screen.findByText('Expense read access required')).toBeVisible()
+    expect(screen.getByText(/¥18\.00 \/ \$7\.00/)).toBeVisible()
+    expect(screen.getByRole('row', { name: /Production/ }).querySelector('a')).toHaveAttribute('href', '/cmdb?cloud_account_id=prod')
+    expect(api.get).toHaveBeenCalledWith('/workspaces/ws/data-flow')
+  })
   it('does not represent an empty inventory as 100% coverage', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: { data: { accounts: [], currency: 'CNY', period_days: 30, as_of: '2026-11-03T00:00:00Z' } } })
     renderPage(<DataFlow />)

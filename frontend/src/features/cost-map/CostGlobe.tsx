@@ -3,7 +3,8 @@ import { SelectField } from '../../components/shared/SelectField'
 import { useEffect, useId, useRef, useState } from 'react'
 import { LocateFixed, Minus, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { chartColors, providerChartColors } from '../../lib/chartTheme'
+import { providerChartColor } from '../../lib/chartTheme'
+import { providerLabel } from '../../lib/providers'
 import { fmtMoney } from '../../lib/format'
 import { useThemeStore } from '../../store/themeStore'
 import type { createGlobe } from './globeScene'
@@ -61,8 +62,8 @@ export function CostGlobe({ geography, regions, currency, onUnavailable }: {
               const size = 8 + 18 * Math.sqrt(Math.max(0, entry.total_cost) / maxCost)
               return (
                 <button key={regionKey(entry)} type="button" className="cost-globe-marker"
-                  aria-pressed={entry === selected} aria-label={`${entry.label} · ${entry.cloud_type.toUpperCase()} · ${entry.region}`}
-                  style={{ color: providerChartColors[entry.cloud_type] ?? chartColors.muted }}
+                  aria-pressed={entry === selected} aria-label={`${entry.label || entry.region} · ${providerLabel(entry.cloud_type, t)} · ${entry.region}`}
+                  style={{ color: providerChartColor(entry.cloud_type) }}
                   onClick={() => entry === selected ? globe?.focus(entry.coordinates) : setSelectedKey(regionKey(entry))}>
                   <span className="cost-globe-dot" style={{ width: size, height: size }} />
                   {entry === selected && <span className="cost-globe-label">{entry.label || entry.region}</span>}
@@ -74,9 +75,9 @@ export function CostGlobe({ geography, regions, currency, onUnavailable }: {
         {!globe && <div className="absolute inset-0 skeleton" role="status" aria-label={t('common.loading')} />}
         <div className="absolute bottom-3 right-3 flex rounded border border-edge bg-surface shadow-sm">
           <Button variant="ghost" shape="square" type="button" disabled={!globe} onClick={() => globe?.zoom(false)}
-            aria-label={t('costMap.zoomOut')} title={t('costMap.zoomOut')}><Minus size={16} /></Button>
+            aria-label={t('design.zoomOut')} title={t('design.zoomOut')}><Minus size={16} /></Button>
           <Button variant="ghost" shape="square" type="button" disabled={!globe} onClick={() => globe?.zoom(true)}
-            aria-label={t('costMap.zoomIn')} title={t('costMap.zoomIn')}><Plus size={16} /></Button>
+            aria-label={t('design.zoomIn')} title={t('design.zoomIn')}><Plus size={16} /></Button>
           <Button variant="ghost" shape="square" type="button" disabled={!globe} onClick={() => globe?.focus(selected?.coordinates, true)}
             aria-label={t('costMap.resetFit')} title={t('costMap.resetFit')}><LocateFixed size={16} /></Button>
         </div>
@@ -91,7 +92,7 @@ export function CostGlobe({ geography, regions, currency, onUnavailable }: {
                 className="w-full min-w-0"
                 value={regionKey(selected)}
                 onValueChange={setSelectedKey}
-                items={regions.map(entry => ({ value: regionKey(entry), label: `${entry.label || entry.region} · ${entry.cloud_type.toUpperCase()} · ${entry.region}` }))}
+                items={regions.map(entry => ({ value: regionKey(entry), label: `${entry.label || entry.region} · ${providerLabel(entry.cloud_type, t)} · ${entry.region}` }))}
               />
             </label>
             <dl className="mt-5 space-y-2 text-xs">

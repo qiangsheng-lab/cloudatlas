@@ -60,6 +60,10 @@ export interface Inventory {
   rate_source: string | null
 }
 export interface Detail extends Bucket {
+  local_org?: string | null
+  can_bind?: boolean
+  can_allocate?: boolean
+  can_import?: boolean
   rules: { effective_from: string; weights: Record<string, number> }[]
   service_costs: { service_id: string; service_name: string; cost: number }[]
   environment: string

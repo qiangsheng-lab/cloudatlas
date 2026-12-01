@@ -15,7 +15,7 @@ export const EMPTY_RESULTS: WorkspaceSearchResults = {
 }
 
 /** Query identity includes the workspace and term; cancellation prevents stale results. */
-export function useWorkspaceSearch(orgId: string | undefined, term: string, open: boolean) {
+export function useWorkspaceSearch(orgId: string | undefined, term: string, open: boolean, workspaceId?: string) {
   const query = term.trim()
   const [debounced, setDebounced] = useState('')
   useEffect(() => {
@@ -23,10 +23,10 @@ export function useWorkspaceSearch(orgId: string | undefined, term: string, open
     const timer = setTimeout(() => setDebounced(query), 200)
     return () => clearTimeout(timer)
   }, [query, open])
-  const ready = open && !!orgId && query.length >= 2 && debounced === query
+  const ready = open && !!(workspaceId || orgId) && query.length >= 2 && debounced === query
   const result = useQuery({
     queryKey: ['workspace-search', orgId, query],
-    enabled: ready,
+    enabled: ready && !!orgId,
     queryFn: async ({ signal }) => {
       const response = await api.get<{ data: WorkspaceSearchResults }>(
         `/orgs/${orgId}/search`, { params: { q: query }, signal },
@@ -36,10 +36,17 @@ export function useWorkspaceSearch(orgId: string | undefined, term: string, open
     retry: false,
     staleTime: 15_000,
   })
+  const directory = useQuery({
+    queryKey:['ws-search',workspaceId,query], enabled:ready && !!workspaceId, staleTime:0,retry:false,
+    queryFn:async({signal})=>(await api.get<{data:Pick<WorkspaceSearchResults,'cis'|'services'>}>(`/workspaces/${workspaceId}/search`,{params:{q:query},signal})).data.data,
+  })
+  const local = orgId ? result.data : undefined
   return {
-    results: ready ? result.data ?? EMPTY_RESULTS : EMPTY_RESULTS,
-    loading: open && !!orgId && query.length >= 2 && (!ready || result.isPending),
-    failed: ready && result.isError,
-    retry: result.refetch,
+    results: !ready ? EMPTY_RESULTS : workspaceId
+      ? {...(local||EMPTY_RESULTS),cis:directory.data?.cis||[],services:directory.data?.services||[]}
+      : local || EMPTY_RESULTS,
+    loading: open && !!(workspaceId||orgId) && query.length>=2 && (!ready || (!!workspaceId&&directory.isPending) || (!!orgId&&result.isPending)),
+    failed: ready && ((!!workspaceId&&directory.isError) || (!!orgId&&result.isError)),
+    retry:()=>{if(workspaceId)void directory.refetch();if(orgId)void result.refetch()},
   }
 }

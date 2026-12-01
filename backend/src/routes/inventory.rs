@@ -6,10 +6,14 @@ use crate::{
 };
 use axum::{
     routing::{delete, get, patch, post, put},
-    Router,
+    Extension, Router,
 };
 
 pub(super) fn router() -> Router<AppState> {
+    let reports = Router::new()
+        .route("/clusters", get(k8s::handlers::list_clusters))
+        .route("/workloads", get(k8s::handlers::list_workloads))
+        .route("/summary", get(k8s::handlers::rightsizing_summary));
     Router::new()
         .route(
             "/api/v1/orgs/{org_id}/cloud-accounts",
@@ -118,16 +122,17 @@ pub(super) fn router() -> Router<AppState> {
             "/api/v1/orgs/{org_id}/demo-data",
             post(resources::handlers::seed_demo_data),
         )
-        .route(
-            "/api/v1/orgs/{org_id}/k8s/clusters",
-            get(k8s::handlers::list_clusters).post(k8s::handlers::upsert_cluster),
+        .nest(
+            "/api/v1/workspaces/{ws}/k8s",
+            reports
+                .clone()
+                .layer(Extension(k8s::handlers::ReportScope::Workspace)),
         )
-        .route(
-            "/api/v1/orgs/{org_id}/k8s/workloads",
-            get(k8s::handlers::list_workloads).post(k8s::handlers::upsert_workload),
-        )
-        .route(
-            "/api/v1/orgs/{org_id}/k8s/summary",
-            get(k8s::handlers::rightsizing_summary),
+        .nest(
+            "/api/v1/orgs/{org_id}/k8s",
+            reports
+                .layer(Extension(k8s::handlers::ReportScope::Organization))
+                .route("/clusters", post(k8s::handlers::upsert_cluster))
+                .route("/workloads", post(k8s::handlers::upsert_workload)),
         )
 }

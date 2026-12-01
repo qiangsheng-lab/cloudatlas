@@ -79,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Run migrations
     db::run_migrations(&pool).await?;
+    modules::cloud::credentials::backfill_summaries(&pool, &cfg.encryption_key).await?;
     info!("Migrations applied");
 
     // Build app state

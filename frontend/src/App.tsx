@@ -13,6 +13,7 @@ import { SSO_COMPLETE_PATH } from './lib/loginRedirect'
 const ResetPassword = lazy(() => import('./pages/ResetPassword'))
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'))
 const SsoSession = lazy(() => import('./pages/SsoSession'))
+const WorkspaceRoute = lazy(() => import('./features/workspace/WorkspaceRoute'))
 const Layout = lazy(() => import('./components/Layout'))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -71,8 +72,8 @@ export default function App() {
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="/s3-duplicates" element={<Navigate replace to={{ pathname: '/object-storage', search, hash }} />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
-            {productRoutes.map(({ path, component: Page }) => (
-              <Route key={path} path={path} element={<Page />} />
+            {productRoutes.map(({ path, component: Page, workspaceView, workspaceIndependent }) => (
+              <Route key={path} path={path} element={workspaceIndependent ? <Page /> : <WorkspaceRoute view={workspaceView}><Page /></WorkspaceRoute>} />
             ))}
             <Route path="*" element={<NotFound />} />
           </Route>

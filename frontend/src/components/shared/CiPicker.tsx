@@ -11,7 +11,7 @@ interface CiPickerProps {
   ciTypeId?: string
   excludeIds: string[]
   value: string
-  onChange: (id: string) => void
+  onChange: (id: string, ci?: CI) => void
   placeholder: string
 }
 
@@ -58,7 +58,7 @@ export function CiPicker({ orgId, ciTypeId, excludeIds, value, onChange, placeho
           name="targetCi"
           required
           value={value}
-          onValueChange={onChange}
+          onValueChange={id => onChange(id, query.data?.find(ci => ci.id === id))}
           className="w-full"
           items={[
             { value: "", label: placeholder },

@@ -1,0 +1,74 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ProviderBadge } from '../components/shared/ProviderBadge'
+import i18n from '../i18n'
+import api from '../lib/api'
+import { providerLabel } from '../lib/providers'
+import CostMap from '../pages/CostMap'
+import { useOrgStore } from '../store/orgStore'
+import { chooseOption } from '../test/chooseOption'
+
+vi.mock('../lib/api', () => ({ default: { get: vi.fn() } }))
+
+afterEach(async () => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  await act(async () => { await i18n.changeLanguage('en') })
+})
+
+describe('cloud provider names', () => {
+  it('translates known aliases and preserves unrecognized names and account labels', () => {
+    const en = i18n.getFixedT('en'), zh = i18n.getFixedT('zh')
+    for (const value of ['alibaba', ' ALIBABA ', 'Aliyun', 'alicloud', 'alibaba_cloud', 'Alibaba Cloud', '阿里云']) {
+      expect(providerLabel(value, zh)).toBe('阿里云')
+      expect(providerLabel(value, en)).toBe('Alibaba Cloud')
+    }
+    expect(providerLabel('亚马逊云科技（AWS）', en)).toBe('AWS')
+    expect(providerLabel('GCP', zh)).toBe('谷歌云')
+    expect(providerLabel('K8s', en)).toBe('Kubernetes')
+    expect(providerLabel('Unknown', zh)).toBe('未知云厂商')
+    expect(providerLabel('  ', en)).toBe('—')
+    expect(providerLabel(null, zh)).toBe('—')
+    expect(providerLabel('Aliyun production', zh)).toBe('Aliyun production')
+    expect(providerLabel('Private Cloud', en)).toBe('Private Cloud')
+  })
+
+  it('updates an already visible provider badge when the language changes', async () => {
+    await i18n.changeLanguage('en')
+    render(<ProviderBadge provider="ALIYUN" />)
+    expect(screen.getByText('Alibaba Cloud')).toBeVisible()
+    await act(async () => { await i18n.changeLanguage('zh') })
+    expect(screen.getByText('阿里云')).toBeVisible()
+  })
+
+  it('translates the cost map legend and drill-down label while sending the original filter value', async () => {
+    await i18n.changeLanguage('zh')
+    const org = { id: 'provider-display', name: 'Example', slug: 'example' }
+    useOrgStore.setState({ currentOrg: org, organizations: [org] })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, json: async () => ({ type: 'Topology', arcs: [], objects: { countries: { type: 'GeometryCollection', geometries: [] } } }),
+    }))
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url.endsWith('/region-expenses')) return { data: { expenses: [], total_cost: 0 } }
+      const primary = (config?.params as { primary_dim?: string } | undefined)?.primary_dim
+      return { data: {
+        dims: { primary, secondary: null }, total_cost: 10,
+        nodes: primary === 'cloud' ? [{ key: 'ALIBABA', label: 'ALIBABA', cost: 10, pct: 100, resource_count: 1 }] : [],
+      } }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><CostMap /></QueryClientProvider>)
+    expect(await screen.findByText('阿里云')).toBeVisible()
+    expect(screen.queryByText('ALIBABA')).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: '矩形树图' }))
+    await chooseOption(screen.getByRole('combobox', { name: '分组依据' }), '云厂商')
+    await userEvent.click(await screen.findByRole('cell', { name: '阿里云' }))
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/orgs/provider-display/expenses/cost-map',
+      expect.objectContaining({ params: expect.objectContaining({ filter_dim: 'cloud', filter_val: 'ALIBABA' }) })))
+    expect(screen.getByText('云厂商: 阿里云')).toBeVisible()
+    await act(async () => { await i18n.changeLanguage('en') })
+    expect(await screen.findByText('Cloud provider: Alibaba Cloud')).toBeVisible()
+  })
+})

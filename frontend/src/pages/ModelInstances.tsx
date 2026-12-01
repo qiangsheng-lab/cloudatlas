@@ -1,7 +1,7 @@
 import { Table } from '@cloudflare/kumo/components/table'
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { Button } from '@cloudflare/kumo/components/button'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -10,12 +10,20 @@ import api from '../lib/api'
 import { useSearchDraft } from '../lib/hooks/useSearchDraft'
 import { relationLabel, typeLabel, type ModelEdge, type ModelType } from '../lib/modelTopology'
 import type { CI, Organization, Paginated, PageMeta } from '../types'
+import { RelationshipGraph } from '../features/cmdb/RelationshipGraph'
+import { typeFamily, type Diagram, type DiagramNode } from '../features/cmdb/topologyTypes'
 
 interface Association {
   id: string
+  object_association_id?: string
   src_ci_id: string
   src_ci_name: string
   association_kind_name: string
+  association_kind_key?: string
+  association_kind_builtin?: boolean
+  is_directional?: boolean
+  src_ci?: { ci_type_id: string }
+  dst_ci?: { ci_type_id: string }
   dst_ci_id: string
   dst_ci_name: string
 }
@@ -36,7 +44,9 @@ function assetContext(ci: CI) {
   return [...new Set(values.filter((value): value is string => typeof value === 'string' && !!value))].join(' · ')
 }
 
-function DirectRelations({ ci, orgId, definitions }: { ci: CI; orgId: string; definitions: ModelEdge[] }) {
+interface SpatialView { spatial: boolean; onUnavailable: () => void; types: Map<string, ModelType> }
+
+function DirectRelations({ ci, orgId, definitions, spatial, onUnavailable, types }: SpatialView & { ci: CI; orgId: string; definitions: ModelEdge[] }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
   const location = useLocation()
@@ -46,45 +56,76 @@ function DirectRelations({ ci, orgId, definitions }: { ci: CI; orgId: string; de
     queryFn: async ({ signal }) => (await api.get<Paginated<Association>>(`/orgs/${orgId}/cis/${ci.id}/associations`,
       { params: { page, per_page: 5 }, signal })).data,
   })
+  const rows = useMemo(() => (links.data?.data ?? []).map(link => {
+    const matches = link.object_association_id
+      ? definitions.filter(e => e.id === link.object_association_id)
+      : definitions.filter(e => e.kind_display === link.association_kind_name)
+    // Older servers only send the display name, which custom kinds can share.
+    const first = matches[0]
+    const kind = first && matches.every(e => e.kind_name === first.kind_name && e.directed === first.directed) ? first : undefined
+    return {
+      id: link.id, source: link.src_ci_id, target: link.dst_ci_id, sourceName: link.src_ci_name, targetName: link.dst_ci_name,
+      sourceType: link.src_ci?.ci_type_id ?? (matches.length === 1 ? first.source : undefined),
+      targetType: link.dst_ci?.ci_type_id ?? (matches.length === 1 ? first.target : undefined),
+      label: link.association_kind_key
+        ? link.association_kind_builtin
+          ? t(`modelTopology.kinds.${link.association_kind_key}`, { defaultValue: link.association_kind_name })
+          : link.association_kind_name
+        : kind ? relationLabel(kind, t) : link.association_kind_name,
+      directed: link.is_directional ?? kind?.directed,
+    }
+  }), [links.data, definitions, t])
+  const diagram = useMemo<Diagram>(() => {
+    const nodes = new Map<string, DiagramNode>()
+    function add(id: string, name: string, typeId?: string) {
+      const type = types.get(typeId ?? '')
+      if (type || !nodes.has(id)) nodes.set(id, { id, name, family: type && typeFamily(type),
+        icon: type?.is_builtin ? type.name : undefined, subtitle: type && typeLabel(type, t) })
+    }
+    for (const e of rows) { add(e.source, e.sourceName, e.sourceType); add(e.target, e.targetName, e.targetType) }
+    add(ci.id, ci.display_name || ci.name, ci.ci_type_id)
+    return { nodes: [...nodes.values()], edges: rows, focus: ci.id, layout: 'neighbors' }
+  }, [rows, ci, types, t])
+  const target = (id: string) => ({ search: new URLSearchParams(spatial ? { ci: id, view: '3d' } : { ci: id }).toString() })
+  const navigation = { preventScrollReset: true, state: { topologyScope: orgId } }
   function endpoint(id: string, name: string) {
-    return id === ci.id ? <span>{name}</span> : <Link to={{ search: new URLSearchParams({ ci: id }).toString() }}
-      preventScrollReset state={{ topologyScope: orgId }} aria-label={t('modelTopology.follow', { name })}>{name}</Link>
+    return id === ci.id ? <span>{name}</span> : <Link to={target(id)} {...navigation} aria-label={t('modelTopology.follow', { name })}>{name}</Link>
   }
   return <section className="model-actual-relations" aria-labelledby="direct-heading">
     <div className="model-detail-heading">
       <div><h3 id="direct-heading">{t('modelTopology.directRelations')}</h3>
         <p className="model-asset-title" aria-live="polite">{ci.display_name || ci.name}</p></div>
+      <Link className="text-link text-sm"
+        to={{ pathname: '/ci-topology', search: new URLSearchParams({ ci: ci.id }).toString() }}>
+        {t('ciTopology.openGraph')}
+      </Link>
       {location.state?.topologyScope === orgId && <Button size="sm" onClick={() => navigate(-1)}><ArrowLeft size={14} />{t('modelTopology.back')}</Button>}
     </div>
     {links.isPending ? <p role="status" className="model-notice">{t('modelTopology.loading')}</p>
       : links.isError ? <div role="alert" className="model-notice">{t('modelTopology.linksFailed')} <button onClick={() => links.refetch()}>{t('modelTopology.retry')}</button></div>
       : links.data.data.length === 0 ? <p className="model-notice">{t('modelTopology.noInstanceLinks')}</p>
       : <>
-        <Table className="model-relations-table">
+        {spatial ? <RelationshipGraph diagram={diagram} label={t('modelTopology.directRelations')} onUnavailable={onUnavailable}
+          onSelect={id => { if (id !== ci.id) navigate(target(id), navigation) }} /> : <Table className="model-relations-table">
           <caption className="sr-only">{t('modelTopology.directRelations')} · {ci.name}</caption>
           <Table.Header variant="compact"><Table.Row><th scope="col">{t('modelTopology.sourceInstance')}</th><th scope="col">{t('modelTopology.relation')}</th><th scope="col">{t('modelTopology.targetInstance')}</th></Table.Row></Table.Header>
-          <Table.Body>{links.data.data.map(link => {
-            // The instance API supplies a display name. Only borrow direction and
-            // translation when the visible model definitions agree on its meaning.
-            const matches = definitions.filter(e => e.kind_display === link.association_kind_name)
-            const kind = matches[0]
-            const unambiguous = kind && matches.every(e => e.kind_name === kind.kind_name && e.directed === kind.directed)
-            const Arrow = kind?.directed ? ArrowRight : ArrowLeftRight
-            return <Table.Row key={link.id}>
-              <Table.Cell>{endpoint(link.src_ci_id, link.src_ci_name)}</Table.Cell>
-              <Table.Cell><span className="model-inline-verb">{unambiguous ? relationLabel(kind, t) : link.association_kind_name}
-                {unambiguous && <Arrow size={15} role="img" aria-label={t(kind.directed ? 'modelTopology.directed' : 'modelTopology.symmetric')} />}</span></Table.Cell>
-              <Table.Cell>{endpoint(link.dst_ci_id, link.dst_ci_name)}</Table.Cell>
+          <Table.Body>{rows.map(edge => {
+            const Arrow = edge.directed ? ArrowRight : ArrowLeftRight
+            return <Table.Row key={edge.id}>
+              <Table.Cell>{endpoint(edge.source, edge.sourceName)}</Table.Cell>
+              <Table.Cell><span className="model-inline-verb">{edge.label}
+                {edge.directed !== undefined && <Arrow size={15} role="img" aria-label={t(edge.directed ? 'modelTopology.directed' : 'modelTopology.symmetric')} />}</span></Table.Cell>
+              <Table.Cell>{endpoint(edge.target, edge.targetName)}</Table.Cell>
             </Table.Row>
           })}</Table.Body>
-        </Table>
+        </Table>}
         <div className="model-relation-footer"><p>{t('modelTopology.linkTotal', { count: links.data.meta.total })}</p>
           <Pager meta={links.data.meta} change={setPage} /></div>
       </>}
   </section>
 }
 
-export function ModelInstances({ org, model, definitions, requested }: {
+export function ModelInstances({ org, model, definitions, requested, spatial, onUnavailable, types }: SpatialView & {
   org: Organization; model: ModelType; definitions: ModelEdge[]; requested?: CI
 }) {
   const { t } = useTranslation()
@@ -103,6 +144,7 @@ export function ModelInstances({ org, model, definitions, requested }: {
   const selected = requested ?? items[0]
   function listParams(q: string, n: number) {
     const result = new URLSearchParams({ type: model.id })
+    if (spatial) result.set('view', '3d')
     if (q) result.set('q', q)
     if (n > 1) result.set('page', String(n))
     return result
@@ -124,7 +166,7 @@ export function ModelInstances({ org, model, definitions, requested }: {
     <header className="model-panel-header">
       <div><h2 id="model-assets-heading" tabIndex={-1} className="model-heading">{t('modelTopology.assetHeading', { type: typeLabel(model, t) })}</h2>
         <p className="model-meta">{t('modelTopology.assetHint')}</p></div>
-      <span className="model-scope">{t('modelTopology.environment', { name: org.workspace?.environment ?? org.name })}</span>
+      <span className="model-scope">{org.workspace?.name || org.name}</span>
     </header>
     <div className="model-inventory">
       <section className="model-asset-list" aria-label={t('modelTopology.instanceList')}>
@@ -153,7 +195,8 @@ export function ModelInstances({ org, model, definitions, requested }: {
             <Pager meta={list.data.meta} change={n => setParams(listParams(search, n), { preventScrollReset: true })} />
           </>}
       </section>
-      {selected ? <DirectRelations key={org.id + '/' + selected.id} ci={selected} orgId={org.id} definitions={definitions} />
+      {selected ? <DirectRelations key={org.id + '/' + selected.id} ci={selected} orgId={org.id} definitions={definitions}
+        spatial={spatial} onUnavailable={onUnavailable} types={types} />
         : <div className="model-no-selection">{t('modelTopology.selectInstanceHint')}</div>}
     </div>
   </section>

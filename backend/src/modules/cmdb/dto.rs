@@ -48,6 +48,7 @@ pub struct UpdateCiTypeRequest {
 
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct CiQuery {
+    pub binding: Option<String>,
     pub ci_type_id: Option<Uuid>,
     pub lifecycle_state: Option<String>,
     pub cloud_account_id: Option<Uuid>,
@@ -71,6 +72,9 @@ pub struct CreateCiRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateCiRequest {
+    /// Per-key optimistic edit. A null value removes an optional key.
+    pub meta_patch: Option<Value>,
+    pub expected_meta_fields: Option<Value>,
     pub name: Option<String>,
     pub display_name: Option<String>,
     pub meta: Option<Value>,
@@ -123,16 +127,45 @@ pub struct CreateAssociationRequest {
     pub meta: Option<Value>,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct AssociationEndpoint {
+    pub id: Uuid,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub ci_type_id: Uuid,
+    pub ci_type_key: String,
+    pub ci_type_name: String,
+    pub lifecycle_state: String,
+    pub cloud_region: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct AssociationResponse {
     pub id: Uuid,
+    pub object_association_id: Uuid,
     pub src_ci_id: Uuid,
     pub src_ci_name: String,
-    pub association_kind_name: String,
     pub dst_ci_id: Uuid,
     pub dst_ci_name: String,
+    pub src_ci: AssociationEndpoint,
+    pub dst_ci: AssociationEndpoint,
+    pub association_kind_id: Uuid,
+    pub association_kind_key: String,
+    pub association_kind_name: String,
+    pub association_kind_builtin: bool,
+    pub is_directional: bool,
+    pub source: String,
+    #[serde(default)]
+    pub evidence: Vec<Value>,
     pub meta: Value,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AssociationListResponse {
+    pub data: Vec<AssociationResponse>,
+    /// Standard pagination with total, page, per_page, total_pages and legacy aliases.
+    pub meta: Value,
 }
 
 // ─── Audit logs ───────────────────────────────────────────────────────────────

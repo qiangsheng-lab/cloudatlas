@@ -1,3 +1,4 @@
+import { chooseOption } from '../test/chooseOption'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -71,6 +72,14 @@ describe('Resources detail panel tag editor', () => {
     })
     vi.clearAllMocks()
     mockApi()
+  })
+
+  it('filters resources with the Alibaba model identifier', async () => {
+    renderPage()
+    await chooseOption(screen.getByRole('combobox', { name: 'All Types' }), 'Quick BI workspace')
+    await waitFor(() => expect(apiModule.paginatedGet).toHaveBeenCalledWith(
+      '/orgs/org-001/resources', expect.objectContaining({ resource_type: 'quickbi_workspace' }),
+    ))
   })
 
   it('edits tags as key/value rows instead of a raw JSON textarea', async () => {

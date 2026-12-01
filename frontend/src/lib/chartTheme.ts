@@ -1,3 +1,5 @@
+import { providerKey } from './providers'
+
 /** Shared analytics styling. CSS tokens update existing SVG charts with the theme. */
 export const chartColors = {
   blue: 'rgb(var(--chart-1))',
@@ -42,4 +44,8 @@ export const providerChartColors: Record<string, string> = {
   gcp: chartColors.green,
   kubernetes: chartColors.purple,
   unknown: chartColors.muted,
+}
+
+export function providerChartColor(provider: string): string {
+  return providerChartColors[providerKey(provider) ?? 'unknown'] ?? chartColors.muted
 }

@@ -9,13 +9,16 @@ import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, Database, Search } from 'lucide-react'
 import api from '../lib/api'
-import { fmtMoney } from '../lib/format'
+import { fmtMoney, useOrgCurrency } from '../lib/format'
 import { providerLabel } from '../lib/providers'
 import { useOrgStore } from '../store/orgStore'
 import type { Organization } from '../types'
 import { BucketDetails } from '../features/object-storage/Details'
 import { Bills, Pager } from '../features/object-storage/Billing'
 import { failure, type Envelope, type Overview, type Period } from '../features/object-storage/types'
+import { reportingCurrency, useFinancialAccounts, useFinancialContext, type FinancialAccount } from '../features/workspace/financialAccounts'
+import { ReportQueryState } from '../components/shared/ReportQueryState'
+import type { Workspace } from '../features/workspace/directory'
 import '../features/object-storage/storage.css'
 
 function initialPeriod(): Period {
@@ -24,12 +27,17 @@ function initialPeriod(): Period {
   start.setUTCDate(start.getUTCDate() - 29)
   return { start_date: start.toISOString().slice(0, 10), end_date: end.toISOString().slice(0, 10) }
 }
-function StorageWorkspace({ org }: { org: Organization }) {
+function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; workspace?: Workspace; accounts?: FinancialAccount[] }) {
   const { t } = useTranslation()
+  const scopeId = (workspace?.id ?? org?.id)!
+  const base = workspace ? `/workspaces/${scopeId}` : `/orgs/${scopeId}`
+  const preferred = useOrgCurrency()
   const [params, setParams] = useSearchParams()
   const [period, setPeriod] = useState(initialPeriod)
   const [dates, setDates] = useState(period)
   const [account, setAccount] = useState('')
+  const [chosenCurrency, chooseCurrency] = useState('')
+  const { currency, currencies } = reportingCurrency(accounts ?? [], account, chosenCurrency, preferred)
   const [search, setSearch] = useState('')
   const [ownership, setOwnership] = useState('')
   const [billed, setBilled] = useState(false)
@@ -37,16 +45,17 @@ function StorageWorkspace({ org }: { org: Organization }) {
   const [openedBill, setOpenedBill] = useState<{ account: string; kind: string } | null>(null)
   const service = params.get('service') || ''
   const selected = params.get('bucket')
-  const scope = ['storage-overview', org.id, period.start_date, period.end_date, account, ownership, billed, service]
+  const scope = [workspace ? 'ws-storage-overview' : 'storage-overview', scopeId, period.start_date, period.end_date, currency, account, ownership, billed, service]
   const overview = useQuery<Envelope<Overview>>({
     queryKey: [...scope, search, page],
     // Keep the summary and filter bar in place while refreshing this scope's list.
     placeholderData: (previous, query) => scope.every((part, i) => query?.queryKey[i] === part) ? previous : undefined,
     queryFn: async ({ signal }) =>
       (
-        await api.get<Envelope<Overview>>(`/orgs/${org.id}/object-storage`, {
+        await api.get<Envelope<Overview>>(base + '/object-storage', {
           params: {
             ...period,
+            currency: workspace ? currency : undefined,
             account_id: account || undefined,
             search,
             ownership,
@@ -75,7 +84,7 @@ function StorageWorkspace({ org }: { org: Organization }) {
           <p>{t('storage.subtitle')}</p>
         </div>
         <span>
-          {t('storage.environment')} · <strong>{org.workspace?.environment || org.name}</strong>
+          <strong>{workspace?.name || org?.workspace?.name || org?.name}</strong>
         </span>
       </header>
       <form
@@ -96,13 +105,21 @@ function StorageWorkspace({ org }: { org: Organization }) {
               setAccount(value)
               setPage(1)
               setOpenedBill(null)
+              if (selected) setParam('bucket', null)
             }}
             items={[
               { value: "", label: t('storage.allAccounts') },
-              ...(data?.accounts.map((a) => ({ value: a.id, label: a.name })) ?? []),
+              ...(accounts ?? data?.accounts ?? []).map((a) => ({ value: a.id, label: a.name })),
             ]}
           />
         </label>
+        {workspace && !account && currencies.length > 1 && <SelectField label={t('ws.reportingCurrency')} value={currency}
+          items={currencies.map(value => ({ value, label: value }))} onValueChange={value => {
+            chooseCurrency(value)
+            setPage(1)
+            setOpenedBill(null)
+            if (selected) setParam('bucket', null)
+          }} />}
         <label>
           {t('storage.from')}
           <Input
@@ -309,7 +326,9 @@ function StorageWorkspace({ org }: { org: Organization }) {
                 {openedBill && (
                   <Bills
                     key={openedBill.account + openedBill.kind + period.start_date + period.end_date}
-                    org={org.id}
+                    scopeId={scopeId}
+                    workspace={!!workspace}
+                    currency={data.currency}
                     period={period}
                     account={openedBill.account}
                     allocation={openedBill.kind}
@@ -325,8 +344,10 @@ function StorageWorkspace({ org }: { org: Organization }) {
       )}
       {selected && data && (
         <BucketDetails
-          key={org.id + selected}
+          key={scopeId + selected}
           org={org}
+          workspace={workspace?.id}
+          account={account}
           id={selected}
           period={period}
           currency={data.currency}
@@ -339,8 +360,17 @@ function StorageWorkspace({ org }: { org: Organization }) {
     </div>
   )
 }
+function WorkspaceStorage({ workspace }: { workspace: Workspace }) {
+  const accounts = useFinancialAccounts(workspace.id)
+  const { t } = useTranslation()
+  return <ReportQueryState query={accounts}>
+    {accounts.data?.length ? <StorageWorkspace workspace={workspace} accounts={accounts.data} /> : <p className="empty-state">{t('ws.noExpenses')}</p>}
+  </ReportQueryState>
+}
 export default function ObjectStorage() {
+  const workspace = useFinancialContext()
   const org = useOrgStore((s) => s.currentOrg)
   const { t } = useTranslation()
+  if (workspace) return <WorkspaceStorage key={workspace.id} workspace={workspace} />
   return org ? <StorageWorkspace key={org.id} org={org} /> : <p>{t('dashboard.selectWorkspace')}</p>
 }

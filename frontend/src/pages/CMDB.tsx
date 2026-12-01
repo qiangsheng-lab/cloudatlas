@@ -1,3 +1,7 @@
+import { ResourceScopeNotice } from '../features/cmdb/ResourceScopeNotice'
+import { useCanManageCmdb } from '../features/cmdb/useVisibilityRevision'
+import { ColumnEditor, standardColumns, attributeKey, useColumnLayout } from '../features/cmdb/DisplayLayouts'
+import { typeLabel } from '../lib/modelTopology'
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { Search } from 'lucide-react'
 import { Table } from '@cloudflare/kumo/components/table'
@@ -11,6 +15,14 @@ import api, { paginatedGet } from '../lib/api'
 import { usePagination } from '../lib/hooks/usePagination'
 import PaginationBar from '../components/PaginationBar'
 import { useTranslation } from 'react-i18next'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { isAxiosError } from 'axios'
+import { AttributeEditor, AttributeFields, attributeChanges, attributeError, fieldErrors, useAttributeDefs } from '../features/cmdb/AttributeFields'
+import { NetworkEvidence } from '../features/cmdb/NetworkEvidence'
+import { loadBalancerType } from '../features/cmdb/DeploymentIngress'
+import { BusinessImpact } from '../features/cmdb/BusinessImpact'
+import { PageTabs } from '../components/shared/PageTabs'
+import { ReportQueryState } from '../components/shared/ReportQueryState'
 import { useOrgStore } from '../store/orgStore'
 import { ProviderBadge } from '../components/shared/ProviderBadge'
 import { CiPicker } from '../components/shared/CiPicker'
@@ -55,6 +67,7 @@ interface NewCIForm {
 }
 
 interface CIType {
+  is_builtin: boolean
   id: string
   name: string
   display_name: string
@@ -68,20 +81,9 @@ interface CiChangeEvent {
   created_at: number
 }
 
-interface CITypeAttribute {
-  id: string
-  name: string
-  display_name: string
-  attr_type: string
-  is_required: boolean
-}
-
 interface ImpactedCI {
-  id: string
-  name: string
-  ci_type?: string
-  direction: 'incoming' | 'outgoing' | string
-  kind?: string
+  id: string; name: string; display_name?: string; ci_type_name: string
+  direction: 'in' | 'out'; association_kind: string; depth: number
 }
 
 interface ObjAssoc {
@@ -124,7 +126,7 @@ export function formatRelativeTime(unixSeconds: number | string, t: (key: string
   return t('cmdb.dayAgo', { count: Math.floor(diff / 86400) })
 }
 
-function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
+function CIDrawer({ ci, onClose, panel, onPanel, canManage }: { canManage: boolean; ci: CI; onClose: () => void; panel: string; onPanel: (p: string) => void }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { currentOrg } = useOrgStore()
@@ -141,9 +143,9 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
   // parent list query to re-fetch and re-pass the prop.
   const [currentTags, setCurrentTags] = useState<Record<string, string>>(ci.tags ?? {})
 
-  const { data: impactData } = useQuery<{ impacted_cis?: ImpactedCI[] }>({
+  const impact = useQuery<{ impacted_cis?: ImpactedCI[] }>({
     queryKey: ['ci-impact', orgId, ci.id],
-    enabled: !!orgId,
+    enabled: !!orgId && panel === 'details',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: { impacted_cis?: ImpactedCI[] } }>(`/orgs/${orgId}/cis/${ci.id}/impact`)
       return res.data ?? {}
@@ -151,9 +153,9 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
     retry: false,
   })
 
-  const { data: history = [] } = useQuery<CIHistoryEntry[]>({
+  const historyQuery = useQuery<CIHistoryEntry[]>({
     queryKey: ['ci-history', orgId, ci.id],
-    enabled: !!orgId,
+    enabled: !!orgId && panel === 'details',
     queryFn: async () => {
       const { data: res } = await api.get<{ data: AuditEntry[] }>(`/orgs/${orgId}/cis/${ci.id}/history?limit=5`)
       return (res.data ?? []).map((e) => ({
@@ -169,14 +171,15 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
     retry: false,
   })
 
-  const associations = impactData?.impacted_cis ?? []
+  const history = historyQuery.data ?? []
+  const associations = impact.data?.impacted_cis ?? []
   const metaEntries = Object.entries(ci.meta ?? {})
   const tagEntries = Object.entries(currentTags ?? {})
 
   // Association creation: object association templates for this CI type
   const { data: objAssocData } = useQuery<{ data: ObjAssoc[] }>({
     queryKey: ['ci-object-associations', orgId],
-    enabled: !!orgId && showAddAssoc,
+    enabled: !!orgId && canManage && showAddAssoc,
     queryFn: async () => api.get(`/orgs/${orgId}/ci-object-associations`).then(r => r.data),
   })
   const objAssocs = (objAssocData?.data ?? []).filter(a => a.src_ci_type_id === ci.ci_type_id)
@@ -204,7 +207,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
 
   const { data: parentCandidates } = useQuery<{ data: CI[] }>({
     queryKey: ['cmdb-parent-candidates', orgId, ci.ci_type_id],
-    enabled: !!orgId && editingParent,
+    enabled: !!orgId && canManage && editingParent,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: CI[] }>(`/orgs/${orgId}/cis`, {
         params: { ci_type_id: ci.ci_type_id, per_page: 200 },
@@ -314,7 +317,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
       {/* Backdrop */}
 
       {/* Drawer */}
-      <div className="drawer-panel max-w-[480px]">
+      <div className={panel === 'impact' ? 'drawer-panel w-full sm:w-[46rem] max-w-full' : 'drawer-panel max-w-[480px]'}>
         {/* Header */}
         <div className="flex items-start justify-between p-5 border-b border-edge sticky top-0 bg-surface">
           <div>
@@ -330,7 +333,10 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
           </button>
         </div>
 
-        <div className="p-5 space-y-6">
+        <PageTabs value={panel} onValueChange={onPanel} className="px-5" tabs={[
+          {value:'details',label:t('cmdbExt.details')}, {value:'impact',label:t('cmdbExt.businessImpact')},
+        ]} />
+        {panel === 'impact' && orgId ? <div className="p-4"><BusinessImpact orgId={orgId} ciId={ci.id} /></div> : <div className="p-5 space-y-6">
           {/* Badges + meta row */}
           <div>
             <div className="flex items-center gap-2 mb-3">
@@ -357,7 +363,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
           <section>
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-xs font-semibold text-secondary uppercase tracking-wider">{t('cmdb.parentCi')}</h3>
-              {!editingParent && (
+              {canManage && !editingParent && (
                 <button
                   onClick={() => {
                     setParentDraft(ci.parent_ci_id ?? '')
@@ -369,7 +375,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
                 </button>
               )}
             </div>
-            {editingParent ? (
+            {canManage && editingParent ? (
               <div className="space-y-2" data-testid="ci-parent-editor">
                 <SelectField
                   value={parentDraft}
@@ -409,6 +415,11 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
           </section>
 
           {/* Metadata */}
+          {orgId && ci.ci_type_id===loadBalancerType && <NetworkEvidence orgId={orgId} ciId={ci.id}/>}
+          {canManage && orgId && ci.ci_type_id && <AttributeEditor org={orgId} ci={ci} />}
+          {typeof ci.meta?.backend_coverage === 'string' &&
+            ['clb_default_group','unconfirmed_clb_default_group','unconfirmed_registered_backends'].includes(ci.meta.backend_coverage) &&
+            <p className="rounded-md bg-subtle p-3 text-xs text-secondary">{t('cmdb.backendCoverage.' + ci.meta.backend_coverage)}</p>}
           {metaEntries.length > 0 && (
             <section>
               <h3 className="text-xs font-semibold text-secondary uppercase tracking-wider mb-2">{t('cmdb.metadata')}</h3>
@@ -435,7 +446,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
               <h3 className="text-xs font-semibold text-secondary uppercase tracking-wider">
                 {t('cmdb.tags')} {tagEntries.length > 0 && <span className="text-muted">({tagEntries.length})</span>}
               </h3>
-              {!editingTags && (
+              {canManage && !editingTags && (
                 <button
                   onClick={startTagEdit}
                   data-testid="ci-tags-edit"
@@ -445,7 +456,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
                 </button>
               )}
             </div>
-            {editingTags ? (
+            {canManage && editingTags ? (
               <div className="space-y-2">
                 <div className="space-y-1.5" data-testid="ci-tags-editor">
                   {tagDraft.map((row, idx) => (
@@ -523,20 +534,24 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
 
           {/* Associations */}
           <section>
-            <div className="flex items-center justify-between mb-2">
+            <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
               <h3 className="text-xs font-semibold text-secondary uppercase tracking-wider">
                 {t('cmdb.associations')} {associations.length > 0 && <span className="text-muted">({associations.length})</span>}
               </h3>
-              <button
+              <Link className="ml-auto text-link text-xs"
+                to={{ pathname: '/ci-topology', search: new URLSearchParams({ ci: ci.id }).toString() }}>
+                {t('ciTopology.openGraph')}
+              </Link>
+              {canManage && <button
                 onClick={() => { setShowAddAssoc(v => !v); setAssocError('') }}
                 className="text-xs text-accent hover:text-accent transition-colors"
               >
                 {showAddAssoc ? `✕ ${t('common.cancel')}` : t('cmdb.linkCi')}
-              </button>
+              </button>}
             </div>
 
             {/* Add association form */}
-            {showAddAssoc && (
+            {canManage && showAddAssoc && (
               <form
                 className="bg-subtle/70 rounded-lg p-3 mb-3 space-y-2"
                 onSubmit={event => {
@@ -584,7 +599,7 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
               </form>
             )}
 
-            {associations.length === 0 ? (
+            <ReportQueryState query={impact}>{associations.length === 0 ? (
               <p className="text-muted text-sm">{t('cmdb.noAssociations')}</p>
             ) : (
               <div className="bg-subtle/50 rounded-lg overflow-hidden">
@@ -599,11 +614,11 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
                   <Table.Body>
                     {associations.map((a) => (
                       <Table.Row key={a.id} className="border-b border-strong/50 last:border-0">
-                        <Table.Cell className="px-3 py-2 text-primary font-medium">{a.name}</Table.Cell>
-                        <Table.Cell className="px-3 py-2 text-secondary">{a.ci_type ?? '—'}</Table.Cell>
+                        <Table.Cell className="px-3 py-2 text-primary font-medium"><Link to={`/cmdb?ci=${a.id}&org=${orgId}`}>{a.display_name || a.name}</Link></Table.Cell>
+                        <Table.Cell className="px-3 py-2 text-secondary">{a.ci_type_name || '—'}</Table.Cell>
                         <Table.Cell className="px-3 py-2">
-                          <span className={`text-xs ${a.direction === 'outgoing' ? 'text-info' : 'text-violet'}`}>
-                            {a.direction}
+                          <span className={`text-xs ${a.direction === 'out' ? 'text-info' : 'text-violet'}`}>
+                            {t(a.direction === 'out' ? 'cmdbExt.out' : 'cmdbExt.in')}
                           </span>
                         </Table.Cell>
                       </Table.Row>
@@ -612,12 +627,13 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
                 </Table></div>
               </div>
             )}
+            </ReportQueryState>
           </section>
 
           {/* History */}
           <section>
             <h3 className="text-xs font-semibold text-secondary uppercase tracking-wider mb-2">{t('cmdb.recentHistory')}</h3>
-            {history.length === 0 ? (
+            <ReportQueryState query={historyQuery} errorMessage={isAxiosError(historyQuery.error) && historyQuery.error.response?.status === 403 ? t('business.forbidden') : undefined}>{history.length === 0 ? (
               <p className="text-muted text-sm">{t('cmdb.noHistory')}</p>
             ) : (
               <div className="space-y-2">
@@ -653,17 +669,18 @@ function CIDrawer({ ci, onClose }: { ci: CI; onClose: () => void }) {
                 })}
               </div>
             )}
+            </ReportQueryState>
           </section>
 
-          <Button
+          {canManage && <Button
             variant="secondary-destructive" size="sm"
             onClick={handleDelete}
             disabled={deleteMutation.isPending}
             className="w-full mt-2"
           >
             {deleteMutation.isPending ? t('cmdb.deleting') : t('cmdb.deleteCi')}
-          </Button>
-        </div>
+          </Button>}
+        </div>}
       </div>
     </NativeDialog>
   )
@@ -676,7 +693,21 @@ export default function CMDB() {
   const [providerFilter, setProviderFilter] = useState('')
   const [lifecycleFilter, setLifecycleFilter] = useState('')
   const [showForm, setShowForm] = useState(false)
-  const [selectedCi, setSelectedCi] = useState<CI | null>(null)
+  const [params,setParams] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const ciId = params.get('ci')
+  const panel = params.get('panel') === 'impact' ? 'impact' : 'details'
+  function setDrawer(id: string | null, tab?: string, replace = false) {
+    const next = new URLSearchParams(params)
+    for (const key of ['ci','panel','org']) next.delete(key)
+    if (id) { next.set('ci',id); if (orgId) next.set('org',orgId); if (tab === 'impact') next.set('panel',tab) }
+    setParams(next, {replace,preventScrollReset:true,state: id && !replace ? {cmdbReturn:true,orgId} : location.state})
+  }
+  function closeDrawer() {
+    if (location.state?.cmdbReturn && location.state.orgId === orgId) navigate(-1)
+    else setDrawer(null,undefined,true)
+  }
 
 
   async function applyBulkTags() {
@@ -718,22 +749,29 @@ export default function CMDB() {
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
 
-  // Dynamic attributes of the selected CI type (rendered as form fields).
-  const { data: typeAttrs = [] } = useQuery<CITypeAttribute[]>({
-    queryKey: ['ci-type-attrs', orgId, form.ci_type_id],
-    enabled: !!orgId && !!form.ci_type_id,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: CITypeAttribute[] }>(`/orgs/${orgId}/ci-types/${form.ci_type_id}/attributes`)
-      return res.data ?? []
-    },
+  const canManage=useCanManageCmdb(orgId)
+  const listType=params.get('ci_type_id')||''
+  const columnDefs=useAttributeDefs(orgId,listType)
+  const layout=useColumnLayout(orgId,listType)
+  const optionalColumns=layout.data?.columns || standardColumns
+  const attrColumn=(key:string)=>columnDefs.data?.find(a=>attributeKey(a.id)===key)
+  const columnTitle=(key:string)=>key.startsWith('attr:')?(attrColumn(key)?.display_name || t('cmdb.metadata')):t('cmdb.'+key)
+
+  const attrs = useAttributeDefs(orgId,form.ci_type_id)
+  const typeAttrs = attrs.data ?? []
+  const targetMatches = !params.get('org') || params.get('org') === orgId
+  const detail = useQuery({
+    queryKey:['cmdb-ci',orgId,ciId], enabled:!!orgId && !!ciId && targetMatches, retry:false,
+    queryFn:async ({signal}) => (await api.get<{data:CI}>(`/orgs/${orgId}/cis/${encodeURIComponent(ciId!)}`,{signal})).data.data,
   })
 
   const { query, rows, page, perPage, totalPages, total, setPage, setPerPage } =
     usePagination<CI>(
-      ['cmdb', orgId, search, providerFilter, lifecycleFilter],
+      ['cmdb', orgId, search, providerFilter, lifecycleFilter, listType],
       (p, pp) =>
         paginatedGet<CI>(`/orgs/${orgId}/cis`, {
           page: p,
+          ...(listType ? { ci_type_id: listType } : {}),
           per_page: pp,
           ...(search ? { search } : {}),
           ...(providerFilter ? { cloud_provider: providerFilter } : {}),
@@ -760,7 +798,7 @@ export default function CMDB() {
         cloud_provider: payload.cloud_provider,
         cloud_region: payload.cloud_region,
         ci_type_id: payload.ci_type_id,
-        meta: payload.meta,
+        meta: attributeChanges(typeAttrs, { ...Object.fromEntries(typeAttrs.filter(a=>a.default_value!=null).map(a=>[a.name,a.default_value!])), ...payload.meta }),
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cmdb', orgId] })
@@ -768,7 +806,7 @@ export default function CMDB() {
       setShowForm(false)
       setFormError('')
     },
-    onError: () => setFormError(t('cmdb.createFailed')),
+    onError: error => setFormError(attributeError(error,t('cmdb.createFailed'))),
   })
 
   const lifecycleMutation = useMutation({
@@ -843,12 +881,23 @@ export default function CMDB() {
   })
 
   // T7: export current filters as CSV.
-  function exportCsv() {
+  async function exportCsv() {
     const params = new URLSearchParams({ format: 'csv' })
     if (search) params.set('search', search)
     if (providerFilter) params.set('cloud_provider', providerFilter)
+    if (listType) params.set('ci_type_id',listType)
     if (lifecycleFilter) params.set('lifecycle_state', lifecycleFilter)
-    window.open(`/api/v1/orgs/${orgId}/cis/export?${params.toString()}`, '_blank')
+    try {
+      const { data } = await api.get<Blob>(`/orgs/${orgId}/cis/export`, { params, responseType: 'blob' })
+      const url = URL.createObjectURL(data)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'cis_export.csv'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch {
+      setActionError(t('layout.exportFailed'))
+    }
   }
 
   const [actionError, setActionError] = useState('')
@@ -868,25 +917,25 @@ export default function CMDB() {
       <div className="page-header">
         <h1 className="page-title">{t('cmdb.title')}</h1>
         <div className="flex items-center gap-3">
-          <Button
+          {canManage && <Button
             onClick={() => discoveryMutation.mutate()}
             disabled={discoveryMutation.isPending}
             data-testid="cmdb-trigger-discovery"
           >
             {discoveryMutation.isPending ? t('cmdb.discoveryTriggering') : t('cmdb.triggerDiscovery')}
-          </Button>
+          </Button>}
           <Button
             onClick={exportCsv}
             data-testid="cmdb-export-csv"
           >
             {t('cmdb.exportCsv')}
           </Button>
-          <Button
+          {canManage && <Button
             variant={showForm ? 'secondary' : 'primary'}
             onClick={() => setShowForm((v) => !v)}
           >
             {showForm ? t('common.cancel') : t('cmdb.newCi')}
-          </Button>
+          </Button>}
         </div>
       </div>
 
@@ -897,7 +946,7 @@ export default function CMDB() {
       )}
 
       {/* Create CI form */}
-      {showForm && (
+      {canManage && showForm && (
         <div className="bg-surface border border-edge rounded-xl p-5 mb-6">
           <h3 className="text-sm font-semibold text-primary mb-4">{t('cmdb.newCiTitle')}</h3>
           {formError && (
@@ -930,13 +979,13 @@ export default function CMDB() {
                 className="w-full"
                 items={[
                   { value: "", label: t('cmdb.selectType') },
-                  ...ciTypes.map((t) => ({ value: t.id, label: t.display_name })),
+                  ...ciTypes.map(type => ({ value: type.id, label: typeLabel(type, t) })),
                 ]}
               />
             </div>
             <div>
               <SelectField
-                label={t('cmdb.provider')}
+                label={t('providers.field')}
                 value={form.cloud_provider}
                 onValueChange={value => setForm({ ...form, cloud_provider: value })}
                 className="w-full"
@@ -952,22 +1001,13 @@ export default function CMDB() {
                 placeholder="us-east-1"
               />
             </div>
-            {typeAttrs.map((attr) => (
-              <div key={attr.id}>
-                <Input
-                  label={`${attr.display_name || attr.name}${attr.is_required ? ' *' : ''}`}
-                  value={form.meta[attr.name] ?? ''}
-                  onChange={(e) => setForm({ ...form, meta: { ...form.meta, [attr.name]: e.target.value } })}
-                  className="w-full"
-                  placeholder={attr.name}
-                />
-              </div>
-            ))}
+            {form.ci_type_id && <ReportQueryState query={attrs}><AttributeFields defs={typeAttrs} draft={form.meta} errors={fieldErrors(createMutation.error)}
+              onChange={meta=>setForm({...form,meta})} /></ReportQueryState>}
             <div className="flex items-end">
               <Button
                 variant="primary"
                 type="submit"
-                disabled={createMutation.isPending}
+                disabled={createMutation.isPending || (!!form.ci_type_id && !attrs.isSuccess)}
                 className="w-full"
               >
                 {createMutation.isPending ? t('cmdb.creating') : t('cmdb.createCi')}
@@ -1001,6 +1041,9 @@ export default function CMDB() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </InputGroup>
+        <SelectField value={listType} aria-label={t('layout.filterType')}
+          onValueChange={v=>{const next=new URLSearchParams(params); if(v)next.set('ci_type_id',v);else next.delete('ci_type_id');setParams(next,{replace:true});setSelectedIds(new Set())}}
+          items={[{value:'',label:t('layout.allTypes')},...ciTypes.map(type=>({value:type.id,label:typeLabel(type,t)}))]}/>
         <SelectField
           value={providerFilter}
           onValueChange={setProviderFilter}
@@ -1020,6 +1063,10 @@ export default function CMDB() {
           ]}
         />
       </div>
+
+      {orgId && listType && <ReportQueryState query={layout}><ReportQueryState query={columnDefs}>{layout.data &&
+        <ColumnEditor key={orgId+listType+layout.data.revision} org={orgId} type={listType} defs={columnDefs.data||[]} initial={layout.data} reload={()=>layout.refetch()}/>}
+      </ReportQueryState></ReportQueryState>}
 
       {/* 变更动态 (T6) */}
       {recentEvents.length > 0 && (
@@ -1055,7 +1102,7 @@ export default function CMDB() {
       )}
 
       {/* Batch toolbar (T9) */}
-      {selectedIds.size > 0 && (
+      {canManage && selectedIds.size > 0 && (
         <div className="mb-4 p-3 rounded-lg bg-accent-soft/40 border border-accent flex flex-wrap items-center gap-3" data-testid="cmdb-batch-bar">
           <span className="text-sm text-accent">{t('cmdb.selectedCount', { count: selectedIds.size })}</span>
           <Button
@@ -1107,8 +1154,8 @@ export default function CMDB() {
         <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
           <Table.Header variant="compact">
             <Table.Row className="border-b border-edge text-secondary text-left">
-              <Table.Head className="px-2 py-3 w-8">
-                {selectedIds.size > 0 && (
+              {canManage && <Table.Head className="px-2 py-3 w-8">
+                {canManage && selectedIds.size > 0 && (
                   <Button
                     variant="primary"
                     onClick={() => setShowBulkModal(true)}
@@ -1116,23 +1163,20 @@ export default function CMDB() {
                     {t('cmdb.editTags', { count: selectedIds.size })}
                   </Button>
                 )}
-              </Table.Head>
+              </Table.Head>}
               <Table.Head className="px-4 py-3 font-medium">{t('common.name')}</Table.Head>
-              <Table.Head className="px-4 py-3 font-medium">{t('cmdb.provider')}</Table.Head>
-              <Table.Head className="px-4 py-3 font-medium">{t('cmdb.region')}</Table.Head>
-              <Table.Head className="px-4 py-3 font-medium">{t('cmdb.lifecycle')}</Table.Head>
-              <Table.Head className="px-4 py-3 font-medium">{t('cmdb.tags')}</Table.Head>
-              <Table.Head className="px-4 py-3 font-medium">{t('common.actions')}</Table.Head>
+              {optionalColumns.map(key=><Table.Head key={key} className="px-4 py-3 font-medium">{columnTitle(key)}</Table.Head>)}
+              {canManage && <Table.Head className="px-4 py-3 font-medium">{t('common.actions')}</Table.Head>}
             </Table.Row>
           </Table.Header>
           <Table.Body>
             {isLoading ? (
               <Table.Row>
-                <Table.Cell colSpan={7} className="px-4 py-8 text-center text-muted">{t('common.loading')}</Table.Cell>
+                <Table.Cell colSpan={optionalColumns.length+(canManage?3:1)} className="px-4 py-8 text-center text-muted">{t('common.loading')}</Table.Cell>
               </Table.Row>
             ) : filtered.length === 0 ? (
               <Table.Row>
-                <Table.Cell colSpan={7} className="px-4 py-8 text-center text-muted">{t('cmdb.noCis')}</Table.Cell>
+                <Table.Cell colSpan={optionalColumns.length+(canManage?3:1)} className="px-4 py-8 text-center text-muted">{t('cmdb.noCis')}</Table.Cell>
               </Table.Row>
             ) : (
               filtered.map((ci) => (
@@ -1141,9 +1185,9 @@ export default function CMDB() {
                   className={`border-b border-edge hover:bg-subtle/50 transition-colors cursor-pointer ${
                     selectedIds.has(ci.id) ? 'bg-accent-soft/20' : ''
                   }`}
-                  onClick={() => setSelectedCi(ci)}
+                  onClick={() => setDrawer(ci.id)}
                 >
-                  <Table.Cell className="px-2 py-3 w-8" onClick={(e) => e.stopPropagation()}>
+                  {canManage && <Table.Cell className="px-2 py-3 w-8" onClick={(e) => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       checked={selectedIds.has(ci.id)}
@@ -1157,19 +1201,21 @@ export default function CMDB() {
                       }
                       className="rounded border-strong bg-subtle text-accent"
                     />
-                  </Table.Cell>
+                  </Table.Cell>}
                   <Table.Cell className="px-4 py-3">
-                    <p className="font-medium text-primary">{ci.display_name || ci.name}</p>
+                    <Link className="font-medium text-primary hover:underline" to={`/cmdb?ci=${encodeURIComponent(ci.id)}&org=${orgId}`}
+                      state={{cmdbReturn:true,orgId}} onClick={e=>e.stopPropagation()}>{ci.display_name || ci.name}</Link>
                     <p className="text-xs text-muted">{ci.name}</p>
                   </Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-secondary text-xs font-medium">{providerLabel(ci.cloud_provider)}</Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{ci.cloud_region}</Table.Cell>
-                  <Table.Cell className="px-4 py-3">
+                  {optionalColumns.map(key=>{
+                    if(key==='provider') return <Table.Cell key={key} className="px-4 py-3 text-secondary text-xs font-medium">{providerLabel(ci.cloud_provider)}</Table.Cell>
+                    if(key==='region') return <Table.Cell key={key} className="px-4 py-3 text-secondary text-xs">{ci.cloud_region}</Table.Cell>
+                    if(key==='lifecycle') return <Table.Cell key={key} className="px-4 py-3">
                     <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${LIFECYCLE_COLORS[ci.lifecycle_state] ?? LIFECYCLE_COLORS.unknown}`}>
                       {t(`lifecycle.${ci.lifecycle_state}`, { defaultValue: ci.lifecycle_state })}
                     </span>
                   </Table.Cell>
-                  <Table.Cell className="px-4 py-3">
+                    if(key==='tags') return <Table.Cell key={key} className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">
                       {Object.entries(ci.tags ?? {}).slice(0, 3).map(([k, v]) => (
                         <span key={k} className="px-1.5 py-0.5 bg-emphasis text-secondary text-xs rounded">
@@ -1181,7 +1227,11 @@ export default function CMDB() {
                       )}
                     </div>
                   </Table.Cell>
-                  <Table.Cell className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                    const attr=attrColumn(key)
+                    const value=attr ? ci.meta?.[attr.name] : null
+                    return <Table.Cell key={key} className="px-4 py-3 text-secondary text-xs">{value==null?'—':typeof value==='object'?JSON.stringify(value):String(value)}</Table.Cell>
+                  })}
+                  {canManage && <Table.Cell className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     {legalSuccessors(ci.lifecycle_state).length > 0 ? (
                       <SelectField
                         value={null}
@@ -1195,7 +1245,7 @@ export default function CMDB() {
                     ) : (
                       <span className="text-xs text-muted">{t('cmdb.terminalState')}</span>
                     )}
-                  </Table.Cell>
+                  </Table.Cell>}
                 </Table.Row>
               ))
             )}
@@ -1214,7 +1264,7 @@ export default function CMDB() {
       </div>
 
       {/* CI Detail Drawer */}
-      {showBulkModal && (
+      {canManage && showBulkModal && (
         <NativeDialog className="items-center justify-center p-4" label={t('cmdb.editTagsTitle', { count: selectedIds.size })} onClose={() => setShowBulkModal(false)}>
           <div className="dialog-panel p-6 w-full max-w-md" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-primary mb-2">{t('cmdb.editTagsTitle', { count: selectedIds.size })}</h3>
@@ -1223,7 +1273,7 @@ export default function CMDB() {
               value={bulkTagsText}
               onChange={(e) => setBulkTagsText(e.target.value)}
               rows={6}
-              placeholder={'{"env": "prod", "team": "platform"}'}
+              placeholder={'{"team": "platform", "service": "gateway"}'}
               className="w-full font-mono resize-y"
             />
             {bulkMessage && <p className="text-xs text-warning mt-2">{bulkMessage}</p>}
@@ -1235,9 +1285,12 @@ export default function CMDB() {
         </NativeDialog>
       )}
 
-      {selectedCi && (
-        <CIDrawer ci={selectedCi} onClose={() => setSelectedCi(null)} />
-      )}
+      {ciId && (targetMatches && detail.data && !detail.isError
+        ? <CIDrawer key={orgId + ciId} ci={detail.data} canManage={canManage} onClose={closeDrawer} panel={panel} onPanel={p=>setDrawer(ciId,p,true)} />
+        : <NativeDialog label={t('cmdbExt.details')} onClose={closeDrawer}><section className="dialog-panel p-5">
+            {!targetMatches ? <ResourceScopeNotice requested={params.get('org')!}/> : <ReportQueryState query={detail}
+              errorMessage={t(isAxiosError(detail.error) && detail.error.response?.status===404 ? 'cmdbExt.unavailable' : 'cmdbExt.loadFailed')}>{null}</ReportQueryState>}
+            <Button onClick={closeDrawer}>{t('common.close')}</Button></section></NativeDialog>)}
     </div>
   )
 }

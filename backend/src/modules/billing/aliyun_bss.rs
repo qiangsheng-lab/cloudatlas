@@ -1,29 +1,27 @@
-/// Alibaba Cloud BSS (Billing and Cost Management) billing importer.
-///
-/// In production, this module:
-/// 1. Calls Alibaba Cloud BSS OpenAPI to fetch monthly bills
-/// 2. Normalizes line items to match our internal schema
-/// 3. Imports into raw_expenses → expenses tables
-///
-/// API Reference: https://help.aliyun.com/document_detail/87998.html
-use crate::error::AppResult;
+//! Alibaba Cloud daily billing via BssOpenApi ListConsumeSummary.
+
+use super::ingest::BillingLine;
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use chrono::{Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::BTreeMap;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
-use anyhow::anyhow;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 
+mod amortized;
+pub(super) use amortized::refresh_subscription_costs;
+
 type HmacSha1 = Hmac<Sha1>;
 
 const BSS_ENDPOINT: &str = "business.aliyuncs.com";
-const BSS_VERSION: &str = "2017-12-14";
+const BSS_VERSION: &str = "2023-09-30";
+const BSS_ACTION: &str = "ListConsumeSummary";
 
 struct AliyunBssClient {
     access_key_id: String,
@@ -38,17 +36,13 @@ impl AliyunBssClient {
         let access_key_id = credentials["access_key_id"]
             .as_str()
             .ok_or_else(|| {
-                crate::error::AppError::Validation(
-                    "Aliyun credentials missing 'access_key_id'".into(),
-                )
+                AppError::Validation("Aliyun credentials missing 'access_key_id'".into())
             })?
             .to_string();
         let access_key_secret = credentials["access_key_secret"]
             .as_str()
             .ok_or_else(|| {
-                crate::error::AppError::Validation(
-                    "Aliyun credentials missing 'access_key_secret'".into(),
-                )
+                AppError::Validation("Aliyun credentials missing 'access_key_secret'".into())
             })?
             .to_string();
         let security_token = credentials
@@ -63,9 +57,10 @@ impl AliyunBssClient {
             .to_string();
 
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .map_err(|e| crate::error::AppError::Internal(anyhow!("reqwest build: {e}")))?;
+            .map_err(|e| AppError::Cloud(format!("Aliyun {BSS_ACTION}: {e}")))?;
 
         Ok(Self {
             access_key_id,
@@ -95,7 +90,15 @@ impl AliyunBssClient {
         mac.finalize().into_bytes().to_vec()
     }
 
-    fn signed_url(&self, mut params: BTreeMap<String, String>) -> String {
+    fn signed_url(
+        &self,
+        endpoint: &str,
+        action: &str,
+        version: &str,
+        mut params: BTreeMap<String, String>,
+    ) -> String {
+        params.insert("Action".into(), action.into());
+        params.insert("Version".into(), version.into());
         params.insert("Format".into(), "JSON".into());
         params.insert("AccessKeyId".into(), self.access_key_id.clone());
         params.insert("SignatureMethod".into(), "HMAC-SHA1".into());
@@ -116,7 +119,7 @@ impl AliyunBssClient {
             .join("&");
 
         let string_to_sign = format!(
-            "GET&{}&{}",
+            "POST&{}&{}",
             Self::rfc3986_encode("/"),
             Self::rfc3986_encode(&canonical)
         );
@@ -129,45 +132,71 @@ impl AliyunBssClient {
 
         format!(
             "https://{}/?{}&Signature={}",
-            self.endpoint,
+            endpoint,
             canonical,
             Self::rfc3986_encode(&signature)
         )
     }
 
     async fn call(&self, params: BTreeMap<String, String>) -> AppResult<Value> {
-        let url = self.signed_url(params);
-        let resp = self.http.get(&url).send().await.map_err(|e| {
-            crate::error::AppError::Internal(anyhow!(
-                "Aliyun BSS request failed: {}",
-                e.without_url()
-            ))
-        })?;
+        self.rpc(&self.endpoint, BSS_ACTION, BSS_VERSION, params)
+            .await
+    }
 
+    async fn rpc(
+        &self,
+        endpoint: &str,
+        action: &str,
+        version: &str,
+        params: BTreeMap<String, String>,
+    ) -> AppResult<Value> {
+        self.rpc_attempt(endpoint, action, version, params)
+            .await
+            .map_err(|(error, _retryable)| error)
+    }
+
+    async fn rpc_attempt(
+        &self,
+        endpoint: &str,
+        action: &str,
+        version: &str,
+        params: BTreeMap<String, String>,
+    ) -> Result<Value, (AppError, bool)> {
+        let url = self.signed_url(endpoint, action, version, params);
+        let resp = self.http.post(&url).send().await.map_err(|error| {
+            let retryable = !error.is_builder()
+                && !error.is_redirect()
+                && (error.is_timeout() || error.is_connect() || error.is_request());
+            (
+                AppError::Cloud(format!("Aliyun {action}: {}", error.without_url())),
+                retryable,
+            )
+        })?;
         let status = resp.status();
-        let body: Value = resp.json().await.map_err(|e| {
-            crate::error::AppError::Internal(anyhow!("Aliyun BSS response parse failed: {e}"))
+        let retry_status = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+        let body: Value = resp.json().await.map_err(|error| {
+            (
+                AppError::Cloud(format!(
+                    "Aliyun {action}: HTTP {status}, invalid JSON response"
+                )),
+                retry_status || error.is_timeout() || error.is_body(),
+            )
         })?;
 
-        if !status.is_success() {
-            let code = body["Code"].as_str().unwrap_or("Unknown");
-            let msg = body["Message"].as_str().unwrap_or("Unknown error");
-            return Err(crate::error::AppError::Internal(anyhow!(
-                "Aliyun BSS API error [{code}]: {msg}"
-            )));
-        }
-
-        // Alibaba RPC APIs report application errors inside a 200 response:
-        // `{"Code": "InvalidParameter", "Message": "..."}`. Only `Success`
-        // (or an absent Code) is a real success — anything else must surface,
-        // otherwise a rejected request silently imports zero rows.
-        if let Some(code) = body["Code"].as_str() {
-            if code != "Success" {
-                let msg = body["Message"].as_str().unwrap_or("Unknown error");
-                return Err(crate::error::AppError::Internal(anyhow!(
-                    "Aliyun BSS API error [{code}]: {msg}"
-                )));
-            }
+        let code = body["Code"].as_str();
+        if !status.is_success()
+            || body["Success"].as_bool() == Some(false)
+            || code.is_some_and(|code| !matches!(code, "Success" | "OK" | "200" | "0"))
+        {
+            // Provider messages can contain credentials or the canonical signed request.
+            let code = diagnostic_id(code).unwrap_or("Unknown");
+            let request_id = diagnostic_id(body["RequestId"].as_str()).unwrap_or("unknown");
+            return Err((
+                AppError::Cloud(format!(
+                    "Aliyun {action}: HTTP {status}, code {code}, request {request_id}"
+                )),
+                retry_status || code == "Throttling" || code.starts_with("Throttling."),
+            ));
         }
 
         Ok(body)
@@ -214,201 +243,151 @@ pub fn classify_bss_type(product_code: &str, product_name: Option<&str>) -> &'st
     }
 }
 
-/// DescribeInstanceBill returns tags as `{ "TagList": { "Tag": [{TagKey,
-/// TagValue}] } }`; some products return a flat array instead.
-fn parse_bss_tags(node: &Value) -> Value {
-    let empty = vec![];
-    let list = node["TagList"]["Tag"]
-        .as_array()
-        .or_else(|| node.get("TagList").and_then(Value::as_array))
-        .or_else(|| node.as_array())
-        .unwrap_or(&empty);
-    let map: serde_json::Map<String, Value> = list
-        .iter()
-        .filter_map(|t| {
-            let k = t["TagKey"].as_str().or_else(|| t["Key"].as_str())?;
-            let v = t["TagValue"]
-                .as_str()
-                .or_else(|| t["Value"].as_str())
-                .unwrap_or_default();
-            Some((k.to_string(), Value::String(v.to_string())))
-        })
-        .collect();
-    Value::Object(map)
-}
-
-fn parse_cost(v: &Value) -> Option<f64> {
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-}
-
-fn parse_bill_date(v: &Value) -> Option<NaiveDate> {
-    let s = v.as_str()?;
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().or_else(|| {
-        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-            .ok()
-            .map(|dt| dt.date())
+fn diagnostic_id(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| {
+        !value.is_empty()
+            && value.len() <= 100
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
     })
 }
 
-fn parse_bss_row(row: &Value) -> Option<BssLineItem> {
-    let product_code = row["ProductCode"]
-        .as_str()
-        .or_else(|| row["ProductName"].as_str())?
-        .to_string();
-    let bill_date =
-        parse_bill_date(&row["BillingDate"]).or_else(|| parse_bill_date(&row["UsageDate"]))?;
-    let pretax_amount = parse_cost(&row["PretaxAmount"])
-        .or_else(|| parse_cost(&row["PretaxGrossAmount"]))
-        .or_else(|| parse_cost(&row["Cost"]))?;
+fn field<'a>(row: &'a Value, name: &str) -> Option<&'a str> {
+    row[name].as_str().map(str::trim).filter(|s| !s.is_empty())
+}
 
-    let instance_id = row["InstanceID"]
-        .as_str()
-        .or_else(|| row["InstanceId"].as_str())
-        .or_else(|| row["ResourceId"].as_str())
-        .or_else(|| row["BillAccountID"].as_str())
-        .unwrap_or("unknown")
-        .to_string();
+fn parse_bss_row(row: &Value, date: NaiveDate) -> AppResult<BillingLine> {
+    let invalid = |field| {
+        AppError::Cloud(format!(
+            "Aliyun {BSS_ACTION} returned an invalid {field} for {date}"
+        ))
+    };
 
-    let instance_name = row["InstanceName"]
-        .as_str()
-        .or_else(|| row["ResourceName"].as_str())
-        .map(str::to_string);
+    if field(row, "BillingDate").and_then(|value| value.parse::<NaiveDate>().ok()) != Some(date) {
+        return Err(invalid("BillingDate"));
+    }
+    let product_name = field(row, "ProductName");
+    let product_code = field(row, "ProductCode")
+        .or(product_name)
+        .ok_or_else(|| invalid("ProductCode"))?;
+    let currency = field(row, "Currency")
+        .filter(|code| code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_uppercase()))
+        .ok_or_else(|| invalid("Currency"))?;
+    let require_amount = field(row, "RequireAmount").ok_or_else(|| invalid("RequireAmount"))?;
+    let amount = require_amount
+        .parse::<f64>()
+        .ok()
+        .filter(|amount| amount.is_finite())
+        .ok_or_else(|| invalid("RequireAmount"))?;
+    let resource_id = field(row, "ResourceId");
+    let instance_id = field(row, "InstanceId");
+    let billing_item = field(row, "BillingItemName").or_else(|| field(row, "BillingItemCode"));
 
-    let region = row["Region"]
-        .as_str()
-        .or_else(|| row["RegionCode"].as_str())
-        .or_else(|| row["Zone"].as_str())
-        .map(str::to_string);
-
-    let zone = row["Zone"]
-        .as_str()
-        .or_else(|| row["ZoneId"].as_str())
-        .map(str::to_string);
-
-    let subscription_type = row["SubscriptionType"].as_str().map(str::to_string);
-    let product_name = row["ProductName"].as_str().map(str::to_string);
-    let billing_item = row["Item"]
-        .as_str()
-        .or_else(|| row["BillingItem"].as_str())
-        .map(str::to_string);
-    let tags = parse_bss_tags(&row["Tags"]);
-
-    let currency = row["Currency"].as_str().unwrap_or("CNY").to_string();
-
-    let resource_type = Some(classify_bss_type(&product_code, product_name.as_deref()).to_string());
-
-    Some(BssLineItem {
-        instance_id,
-        instance_name,
-        product_code,
-        product_name,
-        bill_date,
-        region,
-        zone,
-        resource_type,
-        subscription_type,
-        billing_item,
-        pretax_amount,
-        currency,
-        tags,
+    Ok(BillingLine {
+        resource_id: resource_id
+            .or(instance_id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("aliyun-unallocated:{product_code}")),
+        resource_name: field(row, "InstanceName").map(str::to_owned),
+        resource_type: classify_bss_type(product_code, product_name).into(),
+        region: field(row, "RegionCode").map(str::to_owned),
+        service: product_code.into(),
+        date,
+        amount,
+        currency: currency.into(),
+        tags: json!({}),
+        evidence: json!({
+            "source": BSS_ACTION,
+            "api_version": BSS_VERSION,
+            "hash_key": field(row, "HashKey"),
+            "resource_id": resource_id,
+            "resource_owner_account_id": field(row, "ResourceOwnerAccountId"),
+            "instance_id": instance_id,
+            "product_code": product_code,
+            "product_name": product_name,
+            "billing_item": billing_item,
+            "billing_item_code": field(row, "BillingItemCode"),
+            "charge_type": field(row, "ChargeType"),
+            "line_item_type": field(row, "LineItemType"),
+            "require_amount": require_amount,
+        }),
     })
 }
 
-/// Fetch recent Aliyun BSS line items directly from Alibaba Cloud OpenAPI.
-///
-/// `DescribeInstanceBill` with `Granularity=DAILY` requires a `BillingDate`
-/// (yyyy-MM-dd) — `BillingCycle` alone is rejected with InvalidParameter — so
-/// the window is queried one day at a time.
-pub async fn fetch_recent_line_items(
+/// Keep the provider's daily grain for the account's rolling import window.
+pub(crate) async fn fetch_recent_line_items(
     credentials: &Value,
     config: &Value,
     days: i64,
     mut progress: Option<&mut (dyn FnMut(usize, usize) -> bool + Send)>,
-) -> AppResult<Vec<BssLineItem>> {
+) -> AppResult<Vec<BillingLine>> {
     let client = AliyunBssClient::from_credentials(credentials, config)?;
+    let days = days.clamp(1, 90);
+    let start_date = Utc::now().date_naive() - Duration::days(days - 1);
+    let mut lines = Vec::new();
 
-    let safe_days = days.clamp(1, 90);
-    let end_date = Utc::now().date_naive();
-    let start_date = end_date - Duration::days(safe_days - 1);
-
-    let mut all_items = Vec::new();
-    let mut cursor = start_date;
-    let mut day_index = 0usize;
-
-    while cursor <= end_date {
-        day_index += 1;
-        // One progress tick per day — returning false stops fetching further
-        // days (cooperative cancellation).
+    for offset in 0..days {
         if let Some(hook) = progress.as_mut() {
-            if !hook(day_index, safe_days as usize) {
+            if !hook(offset as usize + 1, days as usize) {
                 break;
             }
         }
-        let billing_cycle = cursor.format("%Y-%m").to_string();
-        let billing_date = cursor.format("%Y-%m-%d").to_string();
-
-        let rows =
-            fetch_bss_pages(&billing_cycle, &billing_date, |params| client.call(params)).await?;
-        for row in &rows {
-            if let Some(item) = parse_bss_row(row) {
-                if item.bill_date >= start_date && item.bill_date <= end_date {
-                    all_items.push(item);
-                }
-            }
-        }
-
-        cursor += Duration::days(1);
+        let date = start_date + Duration::days(offset);
+        lines.extend(fetch_bss_pages(date, |params| client.call(params)).await?);
     }
-
-    Ok(all_items)
+    Ok(lines)
 }
 
-async fn fetch_bss_pages<F, Fut>(cycle: &str, date: &str, mut call: F) -> AppResult<Vec<Value>>
+async fn fetch_bss_pages<F, Fut>(date: NaiveDate, mut call: F) -> AppResult<Vec<BillingLine>>
 where
     F: FnMut(BTreeMap<String, String>) -> Fut,
     Fut: std::future::Future<Output = AppResult<Value>>,
 {
-    let mut rows = Vec::new();
-    let mut token: Option<String> = None;
-    let mut seen_tokens = std::collections::HashSet::new();
+    let date_str = date.format("%Y-%m-%d").to_string();
+    let mut params = BTreeMap::from([
+        (
+            "Period".into(),
+            json!({"Granularity": "DAILY", "StartTime": date_str, "EndTime": date_str}).to_string(),
+        ),
+        ("DimensionType".into(), "BILLING_ITEM".into()),
+        ("MaxResults".into(), "100".into()),
+    ]);
+    let mut lines = Vec::new();
+    let mut seen_tokens = HashSet::new();
+    let mut seen_rows = HashSet::new();
+
     loop {
-        let mut params = BTreeMap::new();
-        params.insert("Action".into(), "DescribeInstanceBill".into());
-        params.insert("Version".into(), BSS_VERSION.into());
-        params.insert("BillingCycle".into(), cycle.into());
-        params.insert("BillingDate".into(), date.into());
-        params.insert("Granularity".into(), "DAILY".into());
-        params.insert("MaxResults".into(), "100".into());
-        if let Some(ref value) = token {
-            params.insert("NextToken".into(), value.clone());
+        let body = call(params.clone()).await?;
+        let page = body["Data"].as_array().ok_or_else(|| {
+            AppError::Cloud(format!(
+                "Aliyun {BSS_ACTION} did not return a Data array for {date}"
+            ))
+        })?;
+        for row in page {
+            if let Some(hash_key) = field(row, "HashKey") {
+                if !seen_rows.insert(hash_key.to_owned()) {
+                    return Err(AppError::Cloud(format!(
+                        "Aliyun {BSS_ACTION} returned a repeated billing row for {date}"
+                    )));
+                }
+            }
+            lines.push(parse_bss_row(row, date)?);
         }
 
-        let body = call(params).await?;
-        if let Some(page) = body["Data"]["Items"]["Item"]
-            .as_array()
-            .or_else(|| body["Data"]["Items"].as_array())
-            .or_else(|| body["Items"]["Item"].as_array())
-            .or_else(|| body["Items"].as_array())
-        {
-            rows.extend(page.iter().cloned());
-        }
-
-        token = body["Data"]["NextToken"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        match &token {
-            None => break,
-            Some(value) if !seen_tokens.insert(value.clone()) => {
-                return Err(crate::error::AppError::Internal(anyhow!(
-                    "Aliyun BSS returned a repeated pagination token"
+        match &body["NextToken"] {
+            Value::Null => return Ok(lines),
+            Value::String(token) if token.is_empty() => return Ok(lines),
+            Value::String(token) if seen_tokens.insert(token.clone()) => {
+                params.insert("NextToken".into(), token.clone());
+            }
+            _ => {
+                return Err(AppError::Cloud(format!(
+                    "Aliyun {BSS_ACTION} returned an invalid or repeated pagination token for {date}"
                 )));
             }
-            Some(_) => {}
         }
     }
-    Ok(rows)
 }
 
 /// Import BSS line items for a cloud account (insert into `raw_expenses`
@@ -423,13 +402,24 @@ pub async fn import_line_items(
     items: Vec<BssLineItem>,
     progress: Option<&mut (dyn FnMut(usize, usize) -> bool + Send)>,
 ) -> AppResult<u32> {
-    let lines = items
+    super::ingest::import_daily(
+        state,
+        org_id,
+        account_id,
+        normalize_mock_items(items),
+        progress,
+    )
+    .await
+}
+
+pub(super) fn normalize_mock_items(items: Vec<BssLineItem>) -> Vec<BillingLine> {
+    items
         .into_iter()
         .map(|item| {
             let evidence = serde_json::json!(item);
             let resource_type =
                 classify_bss_type(&item.product_code, item.product_name.as_deref()).to_string();
-            super::ingest::BillingLine {
+            BillingLine {
                 evidence,
                 resource_id: item.instance_id,
                 resource_name: item.instance_name,
@@ -442,8 +432,7 @@ pub async fn import_line_items(
                 tags: item.tags,
             }
         })
-        .collect();
-    super::ingest::import_daily(state, org_id, account_id, lines, progress).await
+        .collect()
 }
 
 /// Re-aggregate raw_expenses → expenses for the given account.
@@ -503,35 +492,87 @@ fn seed_factor(seed: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    fn billing_date() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()
+    }
+
+    fn bill(hash: &str) -> Value {
+        json!({
+            "BillingDate": "2026-10-01",
+            "ProductCode": "ecs",
+            "Currency": "CNY",
+            "RequireAmount": "1.2300000000",
+            "HashKey": hash,
+        })
+    }
 
     #[tokio::test]
     async fn follows_bss_tokens_until_exhausted() {
         let requests = std::cell::RefCell::new(Vec::new());
-        let rows = fetch_bss_pages("2026-08", "2026-08-15", |params| {
+        let rows = fetch_bss_pages(billing_date(), |params| {
             let token = params.get("NextToken").cloned();
             requests.borrow_mut().push(params);
             std::future::ready(Ok(match token.as_deref() {
-                None => json!({"Data": {"Items": [{"InstanceID": "first"}], "TotalCount": 1, "NextToken": "next"}}),
-                Some("next") => json!({"Data": {"Items": [{"InstanceID": "second"}], "NextToken": ""}}),
+                None => json!({"Data": [bill("first")], "NextToken": "next"}),
+                Some("next") => json!({"Data": [bill("second")], "NextToken": ""}),
                 _ => panic!("unexpected token"),
             }))
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1]["InstanceID"], "second");
+        assert_eq!(rows[1].evidence["hash_key"], "second");
         let requests = requests.borrow();
         assert_eq!(requests[0]["MaxResults"], "100");
+        assert_eq!(requests[0]["DimensionType"], "BILLING_ITEM");
+        assert_eq!(
+            serde_json::from_str::<Value>(&requests[0]["Period"]).unwrap(),
+            json!({"Granularity": "DAILY", "StartTime": "2026-10-01", "EndTime": "2026-10-01"}),
+        );
         assert!(!requests[0].contains_key("NextToken"));
-        assert_eq!(requests[1]["NextToken"], "next");
+        let mut expected = requests[0].clone();
+        expected.insert("NextToken".into(), "next".into());
+        assert_eq!(requests[1], expected);
     }
 
     #[tokio::test]
     async fn rejects_repeated_bss_pagination_tokens() {
-        let result = fetch_bss_pages("2026-08", "2026-08-15", |_| {
-            std::future::ready(Ok(json!({"Data": {"Items": [], "NextToken": "same"}})))
+        let result = fetch_bss_pages(billing_date(), |_| {
+            std::future::ready(Ok(json!({"Data": [], "NextToken": "same"})))
         })
         .await;
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Err(AppError::Cloud(message)) if message.contains("pagination token"))
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_pages_and_repeated_rows() {
+        let empty = fetch_bss_pages(billing_date(), |_| {
+            std::future::ready(Ok(json!({"Data": []})))
+        })
+        .await
+        .unwrap();
+        assert!(empty.is_empty());
+
+        let invalid = fetch_bss_pages(billing_date(), |_| {
+            std::future::ready(Ok(json!({"Data": {"Items": []}})))
+        })
+        .await;
+        assert!(matches!(invalid, Err(AppError::Cloud(message)) if message.contains("Data array")));
+
+        let repeated = fetch_bss_pages(billing_date(), |params| {
+            let next = if params.contains_key("NextToken") {
+                ""
+            } else {
+                "next"
+            };
+            std::future::ready(Ok(json!({"Data": [bill("same")], "NextToken": next})))
+        })
+        .await;
+        assert!(
+            matches!(repeated, Err(AppError::Cloud(message)) if message.contains("repeated billing row"))
+        );
     }
 
     #[test]
@@ -574,35 +615,46 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_bss_row_full_fixture() {
-        let row = json!({
-            "InstanceID": "i-bp1abc",
-            "InstanceName": "web-01",
-            "ProductCode": "ecs",
-            "ProductName": "云服务器 ECS",
-            "BillingDate": "2026-08-01",
-            "PretaxAmount": "42.00",
-            "Currency": "CNY",
-            "Region": "cn-hangzhou",
-            "Zone": "cn-hangzhou-b",
-            "SubscriptionType": "PayAsYouGo",
-            "Item": "云盘",
-            "Tags": { "TagList": { "Tag": [ { "TagKey": "env", "TagValue": "prod" } ] } }
-        });
-        let item = parse_bss_row(&row).expect("row parses");
-        assert_eq!(item.instance_id, "i-bp1abc");
-        assert_eq!(item.resource_type.as_deref(), Some("instance"));
-        assert_eq!(item.pretax_amount, 42.0);
-        assert_eq!(item.zone.as_deref(), Some("cn-hangzhou-b"));
-        assert_eq!(item.subscription_type.as_deref(), Some("PayAsYouGo"));
-        assert_eq!(item.billing_item.as_deref(), Some("云盘"));
-        assert_eq!(item.tags["env"], "prod");
+    fn maps_resource_id_and_signed_payable_amount() {
+        let mut row = bill("summary-key");
+        row["ResourceId"] = json!("i-bp1abc");
+        row["InstanceId"] = json!("i-bp1abc-meter");
+        row["InstanceName"] = json!("web-01");
+        row["ProductName"] = json!("云服务器 ECS");
+        row["RequireAmount"] = json!("-42.2500000000");
+        row["ListPrice"] = json!("100");
+        row["Currency"] = json!("USD");
+        row["RegionCode"] = json!("cn-hangzhou");
+        row["BillingItemName"] = json!("云盘");
+        let line = parse_bss_row(&row, billing_date()).unwrap();
+        assert_eq!(line.resource_id, "i-bp1abc");
+        assert_eq!(line.resource_type, "instance");
+        assert_eq!(line.amount, -42.25);
+        assert_eq!(line.currency, "USD");
+        assert_eq!(line.region.as_deref(), Some("cn-hangzhou"));
+        assert_eq!(line.evidence["billing_item"], "云盘");
+        assert_eq!(line.evidence["instance_id"], "i-bp1abc-meter");
+        assert_eq!(line.evidence["require_amount"], "-42.2500000000");
     }
 
     #[test]
-    fn test_parse_bss_tags_flat_array_variant() {
-        let tags = parse_bss_tags(&json!([ { "Key": "team", "Value": "data" } ]));
-        assert_eq!(tags["team"], "data");
-        assert!(parse_bss_tags(&json!({})).as_object().unwrap().is_empty());
+    fn handles_unallocated_charges_and_rejects_incomplete_rows() {
+        let mut row = bill("summary-key");
+        assert_eq!(
+            parse_bss_row(&row, billing_date()).unwrap().resource_id,
+            "aliyun-unallocated:ecs"
+        );
+        row["ResourceId"] = json!("");
+        row["InstanceId"] = json!("i-fallback");
+        assert_eq!(
+            parse_bss_row(&row, billing_date()).unwrap().resource_id,
+            "i-fallback"
+        );
+        assert!(parse_bss_row(&row, billing_date().succ_opt().unwrap()).is_err());
+
+        for bad_amount in [Value::Null, json!("NaN"), json!("")] {
+            row["RequireAmount"] = bad_amount;
+            assert!(parse_bss_row(&row, billing_date()).is_err());
+        }
     }
 }

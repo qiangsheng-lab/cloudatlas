@@ -86,14 +86,10 @@ export default function Login() {
   }
 
   return (
-    <AuthShell>
-      <div className="mb-9">
-        <h1 className="text-[30px] font-semibold tracking-[-1px] text-primary">
-          {t('design.welcomeBack')}
-        </h1>
-        <p className="mt-3 text-[13px] leading-relaxed text-secondary">
-          {t('design.signInDescription')}
-        </p>
+    <AuthShell showProductOverview>
+      <div className="page-heading">
+        <h1 className="page-title">{t('design.welcomeBack')}</h1>
+        <p className="page-description">{t('design.signInDescription')}</p>
       </div>
       {error && (
         <div

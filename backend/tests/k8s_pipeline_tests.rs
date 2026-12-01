@@ -370,6 +370,110 @@ async fn rightsizing_scope_uses_all_namespaces_and_matches_the_workload_filter()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ack_service_cost_reserves_idle_and_already_attributed_cost() {
+    let Some((app, pool)) = setup().await else {
+        return;
+    };
+    let (_, org_id) = register_and_org(&app).await;
+    let org = Uuid::parse_str(&org_id).expect("org id");
+    let mut tx = pool.begin().await.expect("begin test");
+    let account: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO cloud_accounts (organization_id,name,provider,credentials_enc)
+           VALUES ($1,'ACK cost test','alibaba','fixture') RETURNING id"#,
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("test account");
+    let cluster: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO k8s_clusters
+              (organization_id,cloud_account_id,name,provider,total_vcpu,total_memory_gb,meta,last_synced_at)
+           VALUES ($1,$2,'cost-test','alibaba',2,2,'{"cluster_id":"c-allocation-fixture"}',now())
+           RETURNING id"#,
+    )
+    .bind(org)
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("test cluster");
+    sqlx::query(
+        r#"INSERT INTO cis (organization_id,cloud_account_id,ci_type_id,cloud_resource_id,name,meta,discovered_at)
+           SELECT $1,$2,ty.id,asset.resource_id,asset.name,asset.meta::jsonb,now()
+           FROM (VALUES
+             ('k8s_cluster','ack:c-allocation-fixture','Cost cluster','{}'),
+             ('k8s_workload','k8s/wl/cost-test/default/a/Deployment','A',
+              '{"replicas":1,"cpu_request_m":500,"mem_request_mi":512}'),
+             ('k8s_workload','k8s/wl/cost-test/default/b/Deployment','B',
+              '{"replicas":1,"cpu_request_m":500,"mem_request_mi":512}')
+           ) asset(kind,resource_id,name,meta)
+           JOIN ci_types ty ON ty.name=asset.kind AND ty.organization_id IS NULL"#,
+    )
+    .bind(org)
+    .bind(account)
+    .execute(&mut *tx)
+    .await
+    .expect("workload inventory");
+    sqlx::query(
+        r#"INSERT INTO expenses (organization_id,cloud_account_id,cloud_resource_id,service_name,date,cost,currency)
+           VALUES ($1,$2,'c-allocation-fixture','csk',(now() AT TIME ZONE 'Asia/Shanghai')::date,100,'CNY')"#,
+    )
+    .bind(org)
+    .bind(account)
+    .execute(&mut *tx)
+    .await
+    .expect("actual provider cost");
+
+    let totals_sql = r#"SELECT source_cost::float8,workload_cost::float8,unallocated_cost::float8,workload_count
+                        FROM service_cost_k8s_coverage WHERE organization_id=$1 AND cluster_id=$2"#;
+    let initial: (f64, f64, f64, i64) = sqlx::query_as(totals_sql)
+        .bind(org)
+        .bind(cluster)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("coverage includes idle");
+    assert_eq!(initial, (100.0, 50.0, 50.0, 2));
+
+    sqlx::query(
+        r#"INSERT INTO expenses (organization_id,cloud_account_id,cloud_resource_id,service_name,date,cost,currency)
+           VALUES ($1,$2,'k8s/wl/cost-test/default/b/Deployment','csk',
+                   (now() AT TIME ZONE 'Asia/Shanghai')::date,4,'CNY')"#,
+    )
+    .bind(org)
+    .bind(account)
+    .execute(&mut *tx)
+    .await
+    .expect("directly billed workload");
+    let adjusted: (f64, f64, f64, i64) = sqlx::query_as(totals_sql)
+        .bind(org)
+        .bind(cluster)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("direct bill keeps its share out of allocation");
+    assert_eq!(adjusted, (100.0, 25.0, 75.0, 1));
+
+    sqlx::query(
+        r#"WITH owner AS (
+               INSERT INTO services (organization_id,name) VALUES ($1,'ACK direct owner') RETURNING id
+           )
+           INSERT INTO service_cis (service_id,ci_id)
+           SELECT owner.id,c.id FROM owner,cis c WHERE c.organization_id=$1
+             AND c.cloud_resource_id='ack:c-allocation-fixture'"#,
+    )
+    .bind(org)
+    .execute(&mut *tx)
+    .await
+    .expect("explicit cluster charge owner");
+    let reassigned: Option<(f64, f64, f64, i64)> = sqlx::query_as(totals_sql)
+        .bind(org)
+        .bind(cluster)
+        .fetch_optional(&mut *tx)
+        .await
+        .expect("assigned source stays direct");
+    assert!(reassigned.is_none());
+    tx.rollback().await.expect("discard fixture");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn k8s_pipeline_persists_and_recomputes() {
     let Some((app, pool)) = setup().await else {
         return; // DB unreachable and no explicit DATABASE_URL — skipped

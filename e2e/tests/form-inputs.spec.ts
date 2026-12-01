@@ -23,13 +23,14 @@ test('help search preserves fast typing, article links and browser history', asy
 
 test('help search keeps its selection when the first workspace loads', async ({ page }) => {
   await page.addInitScript(() => localStorage.removeItem('cloudatlas-org'));
+  const workspaceContext = '/api/v1/workspaces/context';
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/api/v1/organizations', async route => {
+  await page.route(`**${workspaceContext}`, async route => {
     await pending;
     await route.continue();
   });
-  const loaded = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/organizations');
+  const loaded = page.waitForResponse(r => new URL(r.url()).pathname === workspaceContext);
   await page.goto('/help?article=cmdb&q=cost');
   const field = page.getByRole('searchbox');
   try {
@@ -39,7 +40,7 @@ test('help search keeps its selection when the first workspace loads', async ({ 
   } finally {
     release();
   }
-  const { data: [org] } = await (await loaded).json();
+  const { data: { organizations: [org] } } = await (await loaded).json();
   await expect(page.getByRole('button', { name: 'Switch workspace' })).toContainText(org.workspace?.name ?? org.name);
   await expect(field).toBeFocused();
   await page.keyboard.type('missing-guide');

@@ -7,10 +7,12 @@ import { Cloud, RefreshCw } from 'lucide-react'
 import { listJobs } from '../lib/api'
 import { useOrgStore } from '../store/orgStore'
 import { useActiveJobs } from '../lib/hooks/useJobs'
-import type { AccountJob } from '../types'
+import { isJobTerminal, type AccountJob } from '../types'
+import DiscoveryJobResult from './DiscoveryJobResult'
 
 const STATUS_DOT: Record<string, string> = {
   succeeded: 'bg-success-solid',
+  partial: 'bg-warning-solid',
   failed: 'bg-danger-solid',
   cancelled: 'bg-warning-solid',
 }
@@ -54,9 +56,7 @@ export default function BackgroundJobsIndicator() {
     queryFn: () => listJobs(orgId!, { limit: 20 }),
     refetchInterval: open ? 5000 : (q) => (q.state.data?.length ? 15000 : false),
   })
-  const recentTerminal = recentJobs.filter((j) =>
-    ['succeeded', 'failed', 'cancelled'].includes(j.status),
-  )
+  const recentTerminal = recentJobs.filter(isJobTerminal)
 
   // Close on outside click (same pattern as NotificationBell).
   useEffect(() => {
@@ -151,26 +151,24 @@ export default function BackgroundJobsIndicator() {
               )
             })}
             {recentTerminal.slice(0, 5).map((job) => (
-              <button
-                key={job.id}
-                onClick={() => goTo(job)}
-                className="w-full text-left px-4 py-2.5 border-b border-edge last:border-0 hover:bg-subtle/50 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${STATUS_DOT[job.status] ?? 'bg-emphasis'}`} />
-                  <span className="text-xs text-secondary truncate">
-                    {job.account_name ?? job.cloud_account_id.slice(0, 8)}
+              <div key={job.id} className="border-b border-edge last:border-0">
+                <button onClick={() => goTo(job)} className="w-full px-4 py-2.5 text-left hover:bg-subtle/50">
+                  <span className="flex items-center gap-2">
+                    <span aria-hidden="true" className={`w-2 h-2 rounded-full shrink-0 ${STATUS_DOT[job.status] ?? 'bg-emphasis'}`} />
+                    <span className="text-xs text-secondary truncate">{job.account_name ?? job.cloud_account_id.slice(0, 8)}</span>
+                    <span className="ml-auto text-[10px] text-muted shrink-0">
+                      {job.completed_at ? new Date(job.completed_at).toLocaleTimeString() : ''}
+                    </span>
                   </span>
-                  <span className="text-[10px] text-muted shrink-0">
-                    {job.job_kind === 'billing_import'
-                      ? t('jobs.kind.billingImport')
-                      : t('jobs.kind.discovery')}
-                  </span>
-                  <span className="ml-auto text-[10px] text-muted shrink-0">
-                    {job.completed_at ? new Date(job.completed_at).toLocaleTimeString() : ''}
-                  </span>
-                </div>
-              </button>
+                  <span className="ml-4 text-xs text-secondary">{t(job.job_kind === 'billing_import' ? 'jobs.kind.billingImport' : 'jobs.kind.discovery')} · {t(`jobs.status.${job.status}`, { defaultValue: job.status })}</span>
+                </button>
+                {job.job_kind === 'discovery' && (job.status === 'partial' || job.status === 'failed') && (
+                  <details className="px-4 pb-2 text-xs text-secondary">
+                    <summary className="cursor-pointer">{t('jobs.discoveryDetails')}</summary>
+                    <DiscoveryJobResult job={job} />
+                  </details>
+                )}
+              </div>
             ))}
           </div>
         </div>

@@ -5,6 +5,7 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
+import { CLOUD_RESOURCE_TYPES } from '../lib/resourceTypes'
 import { cloudServiceLabel, recommendationTitle, storageRecommendationType } from '../lib/objectStorage'
 import { chartColors, chartAxis, chartGrid } from '../lib/chartTheme'
 import { useMoneyFormatter } from '../lib/format'
@@ -54,7 +55,7 @@ interface RawExpense {
   service_name: string
 }
 
-const RESOURCE_TYPES = ['instance', 'volume', 'snapshot', 'bucket', 'rds_instance', 'load_balancer', 'ip_address', 'k8s_pod', 'k8s_cluster']
+const RESOURCE_TYPES = [...CLOUD_RESOURCE_TYPES, 'k8s_pod', 'k8s_cluster']
 
 const typeBadges: Record<string, BadgeVariant> = {
   instance: 'info',
@@ -203,8 +204,8 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
           {/* Metadata */}
           <div className="grid grid-cols-2 gap-2 text-sm">
             {[
-              [t('common.type'), r.resource_type],
-              [t('cmdb.provider'), providerLabel(r.provider)],
+              [t('common.type'), t(`resType.${r.resource_type}`, { defaultValue: r.resource_type })],
+              [t('providers.field'), providerLabel(r.provider, t)],
               [t('resources.metaService'), cloudServiceLabel(r.service_name)],
               [t('cmdb.region'), r.cloud_region],
               [t('resources.metaFirstSeen'), r.first_seen?.slice(0, 10) ?? '—'],
@@ -442,7 +443,7 @@ export default function Resources() {
           <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
             <Table.Header variant="compact">
               <Table.Row className="border-b border-strong">
-                {[t('resources.colNameId'), t('common.type'), t('cmdb.provider'), t('cmdb.region'), t('resources.colService'), t('resources.colPool'), t('resources.colTotalCost'), t('resources.colLastMonth'), t('common.status')].map(h => (
+                {[t('resources.colNameId'), t('common.type'), t('providers.field'), t('cmdb.region'), t('resources.colService'), t('resources.colPool'), t('resources.colTotalCost'), t('resources.colLastMonth'), t('common.status')].map(h => (
                   <Table.Head key={h} className="px-4 py-3 text-left">{h}</Table.Head>
                 ))}
               </Table.Row>

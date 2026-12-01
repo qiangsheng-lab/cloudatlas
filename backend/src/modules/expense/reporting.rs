@@ -87,62 +87,32 @@ pub async fn data_flow(
 ) -> AppResult<Json<Value>> {
     super::handlers::ensure_org_member(&state.db, org_id, claims.user_id()?).await?;
     let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
-    // Aggregate each relation once; joining raw bills to expenses would multiply
-    // costs. Every identity match includes organization, account and resource.
-    let accounts: Vec<Value> = sqlx::query_scalar(
-        r#"WITH linked AS (
-               SELECT DISTINCT cloud_account_id, cloud_resource_id FROM ci_finops_resource_ids
-               WHERE organization_id = $1 AND cloud_account_id IS NOT NULL
-           ), inventory AS (
-               SELECT r.cloud_account_id, COUNT(*) AS resources,
-                      COUNT(l.cloud_resource_id) AS linked_resources
-               FROM resources r LEFT JOIN linked l ON l.cloud_account_id = r.cloud_account_id
-                   AND l.cloud_resource_id = r.cloud_resource_id
-               WHERE r.organization_id = $1 AND r.active GROUP BY r.cloud_account_id
-           ), ci_counts AS (
-               SELECT cloud_account_id, COUNT(*) AS cis FROM cis
-               WHERE organization_id = $1 AND deleted_at IS NULL GROUP BY cloud_account_id
-           ), raw AS (
-               SELECT cloud_account_id, COUNT(*) AS raw_rows, MAX(imported_at) AS last_import_at
-               FROM raw_expenses WHERE organization_id = $1 AND billing_period BETWEEN CURRENT_DATE - 29 AND CURRENT_DATE
-               GROUP BY cloud_account_id
-           ), costs AS (
-               SELECT e.cloud_account_id, COUNT(*) AS expense_rows, MAX(e.date) AS latest_expense_date,
-                      COUNT(*) FILTER (WHERE currency <> $2) AS currency_mismatch_rows,
-                      COUNT(*) FILTER (WHERE l.cloud_resource_id IS NULL) AS unmatched_rows,
-                      COALESCE(SUM(e.cost) FILTER (WHERE e.currency = $2), 0) AS total_cost,
-                      COALESCE(SUM(e.cost) FILTER (WHERE l.cloud_resource_id IS NULL AND e.currency = $2), 0) AS unmatched_cost,
-                      COALESCE(SUM(e.cost) FILTER (WHERE p.id IS NULL AND e.currency = $2), 0) AS unallocated_cost
-               FROM expenses e LEFT JOIN linked l ON l.cloud_account_id = e.cloud_account_id
-                   AND l.cloud_resource_id = e.cloud_resource_id
-               LEFT JOIN pools p ON p.id = e.pool_id AND p.organization_id = $1 AND p.deleted_at IS NULL
-               WHERE e.organization_id = $1 AND e.date BETWEEN CURRENT_DATE - 29 AND CURRENT_DATE
-               GROUP BY e.cloud_account_id
-           ), recent_jobs AS (
-               SELECT DISTINCT ON (cloud_account_id, job_kind)
-                      cloud_account_id, job_kind, id, status::text, phase, created_at, completed_at, error_message
-               FROM sync_jobs WHERE organization_id = $1
-               ORDER BY cloud_account_id, job_kind, created_at DESC, id DESC
-           )
-           SELECT jsonb_build_object(
-               'id', a.id, 'name', a.name, 'provider', a.provider, 'is_active', a.is_active,
-               'resources', COALESCE(i.resources, 0), 'linked_resources', COALESCE(i.linked_resources, 0),
-               'cis', COALESCE(c.cis, 0), 'raw_rows', COALESCE(r.raw_rows, 0), 'last_import_at', r.last_import_at,
-               'expense_rows', COALESCE(e.expense_rows, 0), 'latest_expense_date', e.latest_expense_date,
-               'currency_mismatch_rows', COALESCE(e.currency_mismatch_rows, 0),
-               'unmatched_rows', COALESCE(e.unmatched_rows, 0),
-               'total_cost', COALESCE(e.total_cost, 0), 'unmatched_cost', COALESCE(e.unmatched_cost, 0),
-               'unallocated_cost', COALESCE(e.unallocated_cost, 0),
-               'discovery_job', (SELECT to_jsonb(j) - 'cloud_account_id' FROM recent_jobs j WHERE j.cloud_account_id = a.id AND j.job_kind = 'discovery'),
-               'billing_job', (SELECT to_jsonb(j) - 'cloud_account_id' FROM recent_jobs j WHERE j.cloud_account_id = a.id AND j.job_kind = 'billing_import')
-           )
-           FROM cloud_accounts a LEFT JOIN inventory i ON i.cloud_account_id = a.id
-           LEFT JOIN ci_counts c ON c.cloud_account_id = a.id LEFT JOIN raw r ON r.cloud_account_id = a.id
-           LEFT JOIN costs e ON e.cloud_account_id = a.id
-           WHERE a.organization_id = $1 AND a.deleted_at IS NULL ORDER BY a.name, a.id"#,
-    ).bind(org_id).bind(&currency).fetch_all(&state.db).await?;
+    let mut db = state.db.acquire().await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM cloud_accounts WHERE organization_id=$1 AND deleted_at IS NULL",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *db)
+    .await?;
+    let rows = flow_accounts(&mut db, &ids, &ids, None).await?;
     Ok(Json(
-        json!({ "data": { "accounts": accounts, "currency": currency,
-        "period_days": 30, "as_of": chrono::Utc::now() } }),
+        json!({"data":{"accounts":rows,"currency":currency,"period_days":30,"as_of":chrono::Utc::now()}}),
     ))
+}
+
+/// Join each account to its own inventory and ledger. The legacy report has local
+/// organization access. Workspace readers see the same CIs as the inventory page.
+pub(crate) async fn flow_accounts(
+    db: &mut sqlx::PgConnection,
+    ids: &[Uuid],
+    financial_ids: &[Uuid],
+    workspace: Option<(Uuid, Uuid)>,
+) -> AppResult<Vec<Value>> {
+    Ok(sqlx::query_scalar(include_str!("data_flow.sql"))
+        .bind(ids)
+        .bind(financial_ids)
+        .bind(workspace.map(|(w, _)| w))
+        .bind(workspace.map(|(_, u)| u))
+        .fetch_all(db)
+        .await?)
 }

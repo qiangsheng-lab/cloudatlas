@@ -37,10 +37,10 @@ export class PoolsPage extends BasePage {
     await this.formHeading.waitFor({ state: 'visible' });
   }
 
-  async createPool(name: string, type = 'project'): Promise<void> {
+  async createPool(name: string, typeLabel = 'Project'): Promise<void> {
     await this.openCreateModal();
     await this.nameInput.fill(name);
-    if (await this.typeSelect.isVisible()) await chooseOption(this.typeSelect, type);
+    await chooseOption(this.typeSelect, typeLabel);
     await this.createPoolBtn.click();
     await this.formHeading.waitFor({ state: 'hidden', timeout: 10_000 });
   }

@@ -32,7 +32,7 @@ async fn scope(db: &PgPool, org: Uuid, user: Uuid) -> AppResult<Scope> {
         .ok_or_else(|| AppError::NotFound("Business workspace not found".into()))
 }
 
-async fn editor(db: &PgPool, org: Uuid, user: Uuid) -> AppResult<Uuid> {
+pub(super) async fn editor(db: &PgPool, org: Uuid, user: Uuid) -> AppResult<Uuid> {
     let s = scope(db, org, user).await?;
     if !s.editor {
         return Err(AppError::Forbidden(
@@ -49,7 +49,7 @@ fn missing() -> AppError {
 fn write_error(err: sqlx::Error) -> AppError {
     if let sqlx::Error::Database(ref db) = err {
         if db.is_unique_violation() {
-            return AppError::Conflict("The name or deployment is already in use".into());
+            return AppError::Conflict("The name, code or deployment is already in use".into());
         }
         if db.is_foreign_key_violation() {
             return AppError::Conflict(
@@ -84,7 +84,10 @@ pub async fn get(
         Err(AppError::Forbidden(_)) => false,
         Err(err) => return Err(err),
     };
-    let data: Value = sqlx::query_scalar(r#"
+    let mut tx = super::scoped_read::begin(&state.db, org, user).await?;
+    let writable = writable && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM cmdb_business_readers WHERE organization_id=$1 AND user_id=$2)")
+        .bind(org).bind(user).fetch_one(&mut *tx).await?;
+    let mut data: Value = sqlx::query_scalar(r#"
         WITH local_deployments AS (
             SELECT d.id, d.name, d.display_name, d.description, m.catalog_service_id, COALESCE(m.is_default,false) AS is_default,
                 (SELECT count(*) FROM service_cis sc JOIN cis c ON c.id=sc.ci_id
@@ -95,13 +98,19 @@ pub async fn get(
         SELECT jsonb_build_object(
             'teams', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY name,id)
                 FROM workspace_teams WHERE workspace_id=$1),'[]'),
-            'services', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,
-                'team_id',team_id,'system_name',system_name) ORDER BY name,id)
-                FROM workspace_services WHERE workspace_id=$1),'[]'),
+            'products', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,'code',code,'team_id',team_id) ORDER BY name,id)
+                FROM workspace_products WHERE workspace_id=$1),'[]'),
+            'applications', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,'code',code,'product_id',product_id) ORDER BY name,id)
+                FROM workspace_applications WHERE workspace_id=$1),'[]'),
+            'services', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,'code',code,'application_id',application_id,
+                'team_id',team_id,'system_name',system_name,'service_class',service_class,'enum_values',enum_values) || jsonb_strip_nulls(jsonb_build_object(
+                'default_contact_id',CASE WHEN $3 THEN (SELECT w.default_contact_id FROM public.workspace_services w WHERE w.id=business_service_fields.id) END)) ORDER BY name,id)
+                FROM business_service_fields WHERE workspace_id=$1),'[]'),
             'deployments', COALESCE((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.name,d.id) FROM local_deployments d),'[]'),
-            'can_edit_catalog',$3::boolean,'can_edit_deployments',$4::boolean)
-        "#).bind(s.workspace_id).bind(org).bind(s.editor && writable).bind(writable)
-        .fetch_one(&state.db).await?;
+            'can_edit_catalog',$3::boolean,'can_edit_deployments',$4::boolean,'can_manage_grants',cmdb_maintenance_admin($1,$5))
+        "#).bind(s.workspace_id).bind(org).bind(s.editor && writable).bind(writable).bind(user)
+        .fetch_one(&mut *tx).await?;
+    data["hierarchy"] = super::catalog_blueprints::read_layout(&mut tx, s.workspace_id).await?;
     Ok(Json(json!({"data":data})))
 }
 
@@ -111,10 +120,64 @@ pub struct TeamInput {
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
-pub struct ServiceInput {
+pub struct ProductInput {
     pub name: String,
-    pub team_id: Option<Uuid>,
-    pub system_name: Option<String>,
+    pub code: String,
+    pub team_id: Uuid,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ApplicationInput {
+    pub name: String,
+    pub code: String,
+    pub product_id: Uuid,
+}
+
+// Serde's default represents an omitted key. An explicit JSON null clears the link/code.
+fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
+fn catalog_code(value: &str) -> AppResult<&str> {
+    let code = value.trim();
+    if code.is_empty() || code.chars().count() > 160 {
+        return Err(AppError::Validation(
+            "A code of 1–160 characters is required".into(),
+        ));
+    }
+    Ok(code)
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct CreateCatalogServiceInput {
+    pub name: String,
+    #[serde(flatten)]
+    pub fields: CatalogServiceFields,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ServiceInput {
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub fields: CatalogServiceFields,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct CatalogServiceFields {
+    pub service_class: Option<String>,
+    pub enum_values: Option<std::collections::BTreeMap<String, Option<String>>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    pub team_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    pub system_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    pub code: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    pub application_id: Option<Option<Uuid>>,
 }
 
 #[utoipa::path(post, path="/api/v1/orgs/{org_id}/catalog/teams",request_body=TeamInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=201,description="Team created")))]
@@ -176,10 +239,152 @@ pub async fn delete_team(
     Ok(StatusCode::NO_CONTENT)
 }
 
-impl ServiceInput {
+#[utoipa::path(post, path="/api/v1/orgs/{org_id}/catalog/products",request_body=ProductInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=201,description="Product created")))]
+pub async fn create_product(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(org): Path<Uuid>,
+    Json(body): Json<ProductInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let ws = editor(&s.db, org, c.user_id()?).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspace_products(workspace_id,name,code,team_id) VALUES ($1,$2,$3,$4) RETURNING id",
+    )
+    .bind(ws)
+    .bind(name(&body.name)?)
+    .bind(catalog_code(&body.code)?)
+    .bind(body.team_id)
+    .fetch_one(&s.db)
+    .await
+    .map_err(write_error)?;
+    Ok((StatusCode::CREATED, Json(json!({"data":{"id":id}}))))
+}
+
+#[utoipa::path(put, path="/api/v1/orgs/{org_id}/catalog/products/{id}",request_body=ProductInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=204,description="Product updated")))]
+pub async fn update_product(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ProductInput>,
+) -> AppResult<StatusCode> {
+    let ws = editor(&s.db, org, c.user_id()?).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE workspace_products SET name=$3,code=$4,team_id=$5 WHERE workspace_id=$1 AND id=$2 RETURNING id",
+    )
+    .bind(ws)
+    .bind(id)
+    .bind(name(&body.name)?)
+    .bind(catalog_code(&body.code)?)
+    .bind(body.team_id)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(write_error)?
+    .ok_or_else(missing)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete, path="/api/v1/orgs/{org_id}/catalog/products/{id}",tag="cmdb",security(("bearer_auth"=[])),responses((status=204,description="Unused product deleted")))]
+pub async fn delete_product(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    let ws = editor(&s.db, org, c.user_id()?).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "DELETE FROM workspace_products WHERE workspace_id=$1 AND id=$2 RETURNING id",
+    )
+    .bind(ws)
+    .bind(id)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(write_error)?
+    .ok_or_else(missing)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path="/api/v1/orgs/{org_id}/catalog/applications",request_body=ApplicationInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=201,description="Application created")))]
+pub async fn create_application(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(org): Path<Uuid>,
+    Json(body): Json<ApplicationInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let ws = editor(&s.db, org, c.user_id()?).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspace_applications(workspace_id,name,code,product_id) VALUES ($1,$2,$3,$4) RETURNING id",
+    )
+    .bind(ws)
+    .bind(name(&body.name)?)
+    .bind(catalog_code(&body.code)?)
+    .bind(body.product_id)
+    .fetch_one(&s.db)
+    .await
+    .map_err(write_error)?;
+    Ok((StatusCode::CREATED, Json(json!({"data":{"id":id}}))))
+}
+
+#[utoipa::path(put, path="/api/v1/orgs/{org_id}/catalog/applications/{id}",request_body=ApplicationInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=204,description="Application updated")))]
+pub async fn update_application(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ApplicationInput>,
+) -> AppResult<StatusCode> {
+    let ws = editor(&s.db, org, c.user_id()?).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE workspace_applications SET name=$3,code=$4,product_id=$5 WHERE workspace_id=$1 AND id=$2 RETURNING id",
+    )
+    .bind(ws)
+    .bind(id)
+    .bind(name(&body.name)?)
+    .bind(catalog_code(&body.code)?)
+    .bind(body.product_id)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(write_error)?
+    .ok_or_else(missing)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete, path="/api/v1/orgs/{org_id}/catalog/applications/{id}",tag="cmdb",security(("bearer_auth"=[])),responses((status=204,description="Unused application deleted")))]
+pub async fn delete_application(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    let ws = editor(&s.db, org, c.user_id()?).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "DELETE FROM workspace_applications WHERE workspace_id=$1 AND id=$2 RETURNING id",
+    )
+    .bind(ws)
+    .bind(id)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(write_error)?
+    .ok_or_else(missing)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+impl CatalogServiceFields {
+    fn class(&self) -> AppResult<Option<&str>> {
+        let v = self.service_class.as_deref();
+        if v.is_some_and(|s| !matches!(s, "critical" | "standard" | "support")) {
+            return Err(AppError::Validation("Unknown service class".into()));
+        }
+        Ok(v)
+    }
+    fn code(&self) -> AppResult<Option<&str>> {
+        self.code
+            .as_ref()
+            .and_then(Option::as_deref)
+            .map(catalog_code)
+            .transpose()
+    }
+
     fn system(&self) -> AppResult<Option<&str>> {
         self.system_name
-            .as_deref()
+            .as_ref()
+            .and_then(Option::as_deref)
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(name)
@@ -187,16 +392,30 @@ impl ServiceInput {
     }
 }
 
-#[utoipa::path(post, path="/api/v1/orgs/{org_id}/catalog/services",request_body=ServiceInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=201,description="Logical service created")))]
+#[utoipa::path(post, path="/api/v1/orgs/{org_id}/catalog/services",request_body=CreateCatalogServiceInput,tag="cmdb",security(("bearer_auth"=[])),responses((status=201,description="Logical service created")))]
 pub async fn create_service(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
     Path(org): Path<Uuid>,
-    Json(body): Json<ServiceInput>,
+    Json(body): Json<CreateCatalogServiceInput>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    let ws = editor(&s.db, org, c.user_id()?).await?;
-    let id:Uuid=sqlx::query_scalar("INSERT INTO workspace_services(workspace_id,name,team_id,system_name) VALUES ($1,$2,$3,$4) RETURNING id")
-        .bind(ws).bind(name(&body.name)?).bind(body.team_id).bind(body.system()?).fetch_one(&s.db).await.map_err(write_error)?;
+    let user = c.user_id()?;
+    let ws = editor(&s.db, org, user).await?;
+    let mut fields = body.fields;
+    let patch = fields.enum_values.take().unwrap_or_default();
+    if !patch.is_empty() {
+        super::template_revisions::writer(&s.db, org, user).await?;
+    }
+    let mut tx = s.db.begin().await?;
+    super::business_enums::validate_patch(&mut tx, ws, &patch).await?;
+    let id:Uuid=sqlx::query_scalar(
+        "INSERT INTO workspace_services(workspace_id,name,team_id,system_name,code,application_id,service_class,enum_values)
+         VALUES ($1,$2,$3,$4,$5,$6,coalesce($7,'standard'),jsonb_strip_nulls($8)) RETURNING id",
+    )
+    .bind(ws).bind(name(&body.name)?).bind(fields.team_id.flatten())
+    .bind(fields.system()?).bind(fields.code()?).bind(fields.application_id.flatten()).bind(fields.class()?).bind(json!(patch))
+    .fetch_one(&mut *tx).await.map_err(write_error)?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({"data":{"id":id}}))))
 }
 
@@ -207,9 +426,43 @@ pub async fn update_service(
     Path((org, id)): Path<(Uuid, Uuid)>,
     Json(body): Json<ServiceInput>,
 ) -> AppResult<StatusCode> {
-    let ws = editor(&s.db, org, c.user_id()?).await?;
-    sqlx::query_scalar::<_,Uuid>("UPDATE workspace_services SET name=$3,team_id=$4,system_name=$5 WHERE workspace_id=$1 AND id=$2 RETURNING id")
-        .bind(ws).bind(id).bind(name(&body.name)?).bind(body.team_id).bind(body.system()?).fetch_optional(&s.db).await.map_err(write_error)?.ok_or_else(missing)?;
+    let user = c.user_id()?;
+    let ws = editor(&s.db, org, user).await?;
+    let mut fields = body.fields;
+    let patch = fields.enum_values.take().unwrap_or_default();
+    if !patch.is_empty() {
+        super::template_revisions::writer(&s.db, org, user).await?;
+    }
+    let mut tx = s.db.begin().await?;
+    super::business_enums::validate_patch(&mut tx, ws, &patch).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE workspace_services SET name=coalesce($3,name),
+           team_id=CASE WHEN $12 THEN $4 ELSE team_id END,
+           system_name=CASE WHEN $13 THEN $5 ELSE system_name END,
+           code=CASE WHEN $6 THEN $7 ELSE code END,
+           application_id=CASE WHEN $8 THEN $9 ELSE application_id END,
+           service_class=coalesce($10,service_class),
+           enum_values=jsonb_strip_nulls(enum_values || $11::jsonb)
+         WHERE workspace_id=$1 AND id=$2 RETURNING id",
+    )
+    .bind(ws)
+    .bind(id)
+    .bind(body.name.as_deref().map(name).transpose()?)
+    .bind(fields.team_id.flatten())
+    .bind(fields.system()?)
+    .bind(fields.code.is_some())
+    .bind(fields.code()?)
+    .bind(fields.application_id.is_some())
+    .bind(fields.application_id.flatten())
+    .bind(fields.class()?)
+    .bind(json!(patch))
+    .bind(fields.team_id.is_some())
+    .bind(fields.system_name.is_some())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(write_error)?
+    .ok_or_else(missing)?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

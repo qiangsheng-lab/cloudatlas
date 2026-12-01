@@ -1,7 +1,6 @@
-import { Badge } from '@cloudflare/kumo/components/badge'
+import { useVisibilityRevision } from '../features/cmdb/useVisibilityRevision'
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
 import { Button } from '@cloudflare/kumo/components/button'
-import { SelectField } from './shared/SelectField'
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { CircleHelp, ChevronDown, ChevronsUpDown, Globe, Check, Search, Sun, Moon, Menu, X, LogOut } from 'lucide-react'
@@ -15,7 +14,7 @@ import { setOrgCurrency, useOrgCurrency } from '../lib/format'
 import { auth } from '../lib/auth'
 import api from '../lib/api'
 import { changeAppLanguage, WORKSPACE_NAMESPACE } from '../i18n'
-import { useOrgStore } from '../store/orgStore'
+import { OperationOrganization, useOrgStore, workspaceChoices, workspaceKey, type WorkspaceIdentity } from '../store/orgStore'
 import { useThemeStore } from '../store/themeStore'
 import Brand from './Brand'
 import { helpForPath } from '../lib/help'
@@ -82,13 +81,27 @@ function NavSection({
 export default function Layout() {
   useOrgCurrency()
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const { t, i18n } = useTranslation(['translation', WORKSPACE_NAMESPACE])
   if (!i18n.languages.some(language => i18n.hasResourceBundle(language, WORKSPACE_NAMESPACE))) {
     throw new Error('Workspace translations could not be loaded')
   }
-  const { organizations, currentOrg, setOrganizations, setCurrentOrg } =
-    useOrgStore()
+  const {organizations,directories,workspaceId:selectedId,currentOrg:defaultOrg,setMemberships,selectWorkspace} = useOrgStore()
+  const workspaces=workspaceChoices(organizations,directories)
+  const work=workspaces.find(w=>w.id===selectedId)
+  const routeKey=selectedId + pathname
+  const explicitTarget=new URLSearchParams(search).get('org')
+  const [recentTarget,rememberTarget]=useState<{route:string;id:string}|null>(null)
+  useEffect(()=>{
+    if(explicitTarget!==null)rememberTarget({route:routeKey,id:explicitTarget})
+    else if(recentTarget && recentTarget.route!==routeKey)rememberTarget(null)
+  },[routeKey,explicitTarget,recentTarget?.route])
+  const requestedOrg=explicitTarget ?? (recentTarget?.route===routeKey ? recentTarget.id : undefined)
+  const currentOrg=requestedOrg
+    ? organizations.find(o=>workspaceKey(o)===selectedId && o.id===requestedOrg) || null
+    : defaultOrg
+  const [membershipError,setMembershipError]=useState(false)
+  const [membershipAttempt,retryMemberships]=useState(0)
   const { theme, toggleTheme } = useThemeStore()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -99,6 +112,7 @@ export default function Layout() {
   )
   const mainRef = useRef<HTMLElement>(null)
   const currentItem = routeForPath(pathname)
+  const workspaceIndependent = currentItem?.workspaceIndependent
   const currentSection = navSections.find((section) => section.key === currentItem?.section)
 
   useEffect(() => {
@@ -122,25 +136,23 @@ export default function Layout() {
 
   useEffect(() => {
     let active = true
-    api
-      .get<{ data: Organization[] }>('/organizations')
-      .then((res) => {
-        if (!active) return
-        const orgs = res.data.data ?? []
-        setOrganizations(orgs)
-      })
-      .catch(() => {
-        /* Some pages can be used without an organization. */
-      })
-    return () => { active = false }
-  }, [setOrganizations])
+    setMembershipError(false)
+    const abort=new AbortController()
+    api.get<{data:{organizations:Organization[];workspaces:WorkspaceIdentity[]}}>('/workspaces/context',{signal:abort.signal})
+      .then(({data:{data}})=>{ if(active)setMemberships(data.organizations,data.workspaces) })
+      .catch(()=>{ if(active)setMembershipError(true) })
+    return () => { active=false;abort.abort() }
+  }, [setMemberships,membershipAttempt])
 
   const workspaceId = currentOrg?.id
+  const visibilityRevision = useVisibilityRevision(workspaceId)
   // Resolving the first workspace keeps the mounted page and its focused
   // inputs. Switching or clearing an established workspace discards its drafts.
   const [firstWorkspaceId, setFirstWorkspaceId] = useState(workspaceId)
   if (firstWorkspaceId === undefined && workspaceId !== undefined) setFirstWorkspaceId(workspaceId)
   const pageScope = workspaceId === firstWorkspaceId ? 'initial' : workspaceId ?? 'none'
+  const contentKey = workspaceIndependent ? pathname
+    : `${selectedId && !defaultOrg ? selectedId + "/" + pageScope : pageScope}:${visibilityRevision}:${pathname}`
   const workspaceCurrency = currentOrg?.settings?.currency
   useLayoutEffect(() => {
     setOrgCurrency(workspaceCurrency ?? 'USD')
@@ -150,15 +162,15 @@ export default function Layout() {
     if (!id) return
     api.get<{ data: { settings?: { currency?: string } } }>(`/organizations/${id}`)
       .then((res) => {
-        if (active && useOrgStore.getState().currentOrg?.id === id)
+        if (active)
           setOrgCurrency(res.data.data.settings?.currency ?? 'USD')
       })
       .catch(() => {})
     return () => { active = false }
   }, [workspaceId, workspaceCurrency])
 
-  function switchOrg(org: Organization) {
-    setCurrentOrg(org)
+  function switchWorkspace(id: string) {
+    selectWorkspace(id)
     navigate('/dashboard')
   }
 
@@ -174,10 +186,7 @@ export default function Layout() {
     }
   }
 
-  const workspaceName = currentOrg?.workspace?.name || currentOrg?.name
-  const workspaceKey = (org: Organization) => org.workspace?.id || org.id
-  const workspaces = organizations.filter((org, i, all) => all.findIndex(x => workspaceKey(x) === workspaceKey(org)) === i)
-  const environments = organizations.filter(org => org.workspace && org.workspace.id === currentOrg?.workspace?.id)
+  const workspaceName = work?.name || defaultOrg?.workspace?.name || defaultOrg?.name
   const workspace = (
     <div className="workspace-selector">
       <DropdownMenu>
@@ -191,10 +200,10 @@ export default function Layout() {
           {workspaces.length > 1 && <ChevronsUpDown size={14} aria-hidden="true" />}
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="start">
-          {workspaces.map(org => (
-            <DropdownMenu.Item key={org.id} onClick={() => switchOrg(org)}>
-              {org.workspace?.name || org.name}
-              {currentOrg && workspaceKey(org) === workspaceKey(currentOrg) && <Check size={14} className="ml-auto" />}
+          {workspaces.map(w => (
+            <DropdownMenu.Item key={w.id} onClick={() => switchWorkspace(w.id)}>
+              {w.name}
+              {selectedId === w.id && <Check size={14} className="ml-auto" />}
             </DropdownMenu.Item>
           ))}
         </DropdownMenu.Content>
@@ -212,25 +221,6 @@ export default function Layout() {
           </Button>
         </div>
       )}
-      {currentOrg?.workspace && (environments.length > 1 ? (
-        <div className="workspace-environment">
-          <SelectField
-            id="workspace-environment"
-            label={t('design.environment')}
-            value={currentOrg.id}
-            onValueChange={id => {
-              const org = environments.find(item => item.id === id)
-              if (org) switchOrg(org)
-            }}
-            items={environments.map(org => ({ value: org.id, label: org.workspace?.environment }))}
-          />
-        </div>
-      ) : (
-        <div className="workspace-context">
-          <span>{t('design.environment')}</span>
-          <Badge variant="secondary">{currentOrg.workspace.environment}</Badge>
-        </div>
-      ))}
       <nav
         aria-label={t('design.primaryNavigation')}
         className="sidebar-navigation"
@@ -254,7 +244,7 @@ export default function Layout() {
   )
 
   return (
-    <div className="app-shell">
+    <OperationOrganization.Provider value={currentOrg}><div className="app-shell">
       <a href="#main-content" className="skip-link">
         {t('design.skipToContent')}
       </a>
@@ -345,8 +335,8 @@ export default function Layout() {
                 </div>
               }
             >
-              <ErrorBoundary key={`${pageScope}:${pathname}`} resetKey={workspaceId} embedded>
-                <Outlet />
+              <ErrorBoundary key={contentKey} resetKey={workspaceIndependent ? undefined : workspaceId} embedded>
+                {membershipError && !workspaceIndependent ? <div role="alert" className="panel p-4">{t('ws.scopeError')} <Button onClick={()=>retryMemberships(n=>n+1)}>{t('dashboard.retry')}</Button></div> : <Outlet />}
               </ErrorBoundary>
             </Suspense>
           </div>
@@ -374,6 +364,6 @@ export default function Layout() {
       <CopilotFab />
       <CopilotPanel key={currentOrg?.id ?? 'no-workspace'} />
       <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} />
-    </div>
+    </div></OperationOrganization.Provider>
   )
 }

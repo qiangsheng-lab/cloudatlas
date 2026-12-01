@@ -25,6 +25,9 @@ vi.mock('../lib/api', () => ({
 
 import { useActiveJobs, useJob } from '../lib/hooks/useJobs'
 import BillingImport from '../pages/BillingImport'
+import CloudAccounts from '../pages/CloudAccounts'
+import NotificationBell from '../components/NotificationBell'
+import api from '../lib/api'
 
 const org: Organization = { id: 'org-001', name: 'Acme Corp', slug: 'acme' }
 
@@ -77,10 +80,10 @@ describe('useJob polling', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
-  it('polls while running and stops once terminal', async () => {
+  it.each(['succeeded', 'partial'])('stops polling at terminal status %s', async (terminal) => {
     // Default (post-sequence) resolves terminal so polling provably stops.
     const done = runningJob({
-      status: 'succeeded',
+      status: terminal,
       phase: null,
       progress_current: null,
       progress_total: null,
@@ -98,10 +101,10 @@ describe('useJob polling', () => {
 
     // Drive the fake clock until the terminal state lands (the interval is
     // only armed after the first fetch resolves, so poll in small steps).
-    for (let i = 0; i < 30 && result.current.data?.status !== 'succeeded'; i++) {
+    for (let i = 0; i < 30 && result.current.data?.status !== terminal; i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(500) })
     }
-    expect(result.current.data?.status).toBe('succeeded')
+    expect(result.current.data?.status).toBe(terminal)
 
     const callsAtTerminal = mocks.getJob.mock.calls.length
     expect(callsAtTerminal).toBeGreaterThanOrEqual(3)
@@ -272,6 +275,7 @@ describe('async jobs i18n keys', () => {
     'jobs.status.running',
     'jobs.status.succeeded',
     'jobs.status.failed',
+    'jobs.status.partial',
     'jobs.status.cancelled',
     'jobs.phase.discovering',
     'jobs.phase.upserting',
@@ -337,5 +341,46 @@ describe('job-result cache reconciliation', () => {
     rerender({ orgId: 'other-org' })
     await waitFor(() => expect(result.current.data).toHaveLength(0))
     expect(qc.getQueryState(['cmdb', 'other-org'])?.isInvalidated).toBe(false)
+  })
+})
+
+
+describe('partial discovery results', () => {
+  it('opens the correct account’s partial job with its count, message and incomplete sources', async () => {
+    mocks.get.mockResolvedValue({ data: { data: [{ id: 'acct-1', name: 'pre inventory', provider: 'alibaba',
+      is_active: true, currency: 'CNY', resource_count: 42, last_sync_status: 'partial' }] } })
+    mocks.listJobs.mockImplementation((_org: string, params: { status?: string }) =>
+      Promise.resolve(params.status === 'partial' ? [runningJob({
+        job_kind: 'discovery', status: 'partial', resources_discovered: 42,
+        result: { incomplete_sources: ['NAS (cn-hangzhou)'] }, error_message: 'Some providers could not be read',
+      })] : []))
+    render(<CloudAccounts />, { wrapper: wrapper() })
+    const summary = await screen.findByText('Partially completed')
+    fireEvent.click(summary)
+    expect(await screen.findByText('Resources discovered: 42')).toBeVisible()
+    expect(screen.getByText('Some providers could not be read')).toBeVisible()
+    expect(screen.getByText('NAS (cn-hangzhou)')).toBeVisible()
+    expect(mocks.listJobs).toHaveBeenCalledWith(org.id, { kind: 'discovery', cloud_account_id: 'acct-1', status: 'partial', limit: 1 })
+  })
+
+  it('displays one aggregated partial notice with its latest timestamp, while retaining separate failures', async () => {
+    const latest = '2026-09-10T03:00:00Z'
+    mocks.get.mockResolvedValue({ data: { unread: 1, data: [
+      { id: 'p', kind: 'sync', job_status: 'partial', title: 'Coverage issue', body: 'Source details',
+        occurrences: 3, created_at: '2026-09-09T03:00:00Z', last_seen_at: latest, read_at: null },
+      { id: 'f', kind: 'sync', job_status: 'failed', title: 'Connection failed', body: 'Timeout',
+        occurrences: 1, created_at: '2026-09-09T03:00:00Z', read_at: latest },
+    ] } })
+    vi.mocked(api.patch).mockResolvedValue({})
+    render(<NotificationBell />, { wrapper: wrapper() })
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    const notice = await screen.findByRole('button', { name: /coverage issue/i })
+    expect(notice).toHaveTextContent('Partially completed')
+    expect(notice).toHaveTextContent('3 occurrences')
+    expect(notice).toHaveTextContent(new Date(latest).toLocaleString())
+    fireEvent.click(notice)
+    expect(notice).toHaveAttribute('aria-expanded', 'true')
+    expect(api.patch).toHaveBeenCalledWith('/orgs/org-001/notifications/p/read')
+    expect(screen.getByRole('button', { name: /connection failed/i })).toHaveTextContent('Failed')
   })
 })

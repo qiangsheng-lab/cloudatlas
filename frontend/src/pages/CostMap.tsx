@@ -2,7 +2,8 @@ import { PageTabs } from '../components/shared/PageTabs'
 import { Table } from '@cloudflare/kumo/components/table'
 import { SelectField } from '../components/shared/SelectField'
 import { cloudServiceLabel } from '../lib/objectStorage'
-import { chartColors, chartPalette, chartAxis, chartTooltipStyle, providerChartColors } from '../lib/chartTheme'
+import { providerKey, providerLabel } from '../lib/providers'
+import { chartPalette, chartAxis, chartTooltipStyle, providerChartColor, providerChartColors } from '../lib/chartTheme'
 import { useState, useCallback, useMemo, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Globe, Map as MapIcon } from 'lucide-react'
@@ -40,8 +41,6 @@ const DATE_RANGES = [
   { label: '90d', days: 90 },
   { label: 'MTD', days: null },
 ]
-
-const PROVIDER_COLORS = providerChartColors
 
 const TREEMAP_COLORS = chartPalette
 
@@ -118,6 +117,7 @@ function MapTooltip({
 }) {
   const { t } = useTranslation()
   if (!entry) return null
+  const color = providerChartColor(entry.cloud_type)
   return (
     <div
       className="pointer-events-none absolute z-50 bg-surface border border-strong rounded-lg px-3 py-2 text-xs shadow-lg min-w-[160px]"
@@ -141,11 +141,11 @@ function MapTooltip({
         <span
           className="inline-block rounded px-1.5 py-0.5 text-[10px] font-medium"
           style={{
-            background: `color-mix(in srgb, ${PROVIDER_COLORS[entry.cloud_type] ?? chartColors.muted} 12%, transparent)`,
-            color: PROVIDER_COLORS[entry.cloud_type] ?? chartColors.muted,
+            background: `color-mix(in srgb, ${color} 12%, transparent)`,
+            color,
           }}
         >
-          {entry.cloud_type.toUpperCase()}
+          {providerLabel(entry.cloud_type, t)}
         </span>
       </p>
     </div>
@@ -223,7 +223,7 @@ export default function CostMap() {
     service: t('costMap.dimService'),
     region: t('cmdb.region'),
     resource_type: t('costMap.resourceType'),
-    cloud: t('costMap.dimCloud'),
+    cloud: t('providers.field'),
     pool: t('costMap.dimPool'),
   }
 
@@ -377,20 +377,28 @@ export default function CostMap() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoZoom, autoCenter[0], autoCenter[1]])
 
-  // Group expenses by cloud provider for the provider bar chart
-  const byProvider = Object.entries(
-    expenses.reduce<Record<string, number>>((acc, e) => {
-      acc[e.cloud_type] = (acc[e.cloud_type] ?? 0) + e.total_cost
-      return acc
-    }, {}),
-  )
-    .map(([name, cost]) => ({ name: name.toUpperCase(), cost: Math.round(cost * 100) / 100 }))
+  const providerTotals = new Map<string, number>()
+  for (const expense of expenses) {
+    const key = providerKey(expense.cloud_type) ?? expense.cloud_type
+    providerTotals.set(key, (providerTotals.get(key) ?? 0) + expense.total_cost)
+  }
+  const byProvider = Array.from(providerTotals, ([key, cost]) => ({
+    key,
+    name: providerLabel(key, t),
+    cost: Math.round(cost * 100) / 100,
+  }))
     .sort((a, b) => b.cost - a.cost)
 
+  function dimensionLabel(dim: string, value: string) {
+    if (dim === 'cloud') return providerLabel(value, t)
+    if (dim === 'service') return cloudServiceLabel(value)
+    return value
+  }
+
   const treemapNodes = (costMapData?.nodes ?? []).map((n, i) => ({
-    name: primaryDim === 'service' ? cloudServiceLabel(n.label) : n.label,
+    name: dimensionLabel(primaryDim, n.label),
     value: n.cost,
-    children: n.children?.map((c, j) => ({ name: secondaryDim === 'service' ? cloudServiceLabel(c.label) : c.label, value: c.cost, index: j })),
+    children: n.children?.map((c, j) => ({ name: dimensionLabel(secondaryDim, c.label), value: c.cost, index: j })),
     index: i,
   }))
 
@@ -471,10 +479,10 @@ export default function CostMap() {
                   </div>
                   <div className="px-3 pb-3">
                     <div className="flex flex-wrap gap-x-3 gap-y-2">
-                      {Object.entries(PROVIDER_COLORS).filter(([k]) => k !== 'unknown').map(([k, c]) => (
+                      {Object.entries(providerChartColors).filter(([k]) => k !== 'unknown').map(([k, c]) => (
                         <span key={k} className="flex items-center gap-1.5 text-xs text-secondary">
                           <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: c }} />
-                          {k.toUpperCase()}
+                          {providerLabel(k, t)}
                         </span>
                       ))}
                     </div>
@@ -526,7 +534,7 @@ export default function CostMap() {
 
                             {mappedRegions.map((entry) => {
                               const r = bubbleRadius(entry.total_cost, maxCost)
-                              const color = PROVIDER_COLORS[entry.cloud_type] ?? chartColors.muted
+                              const color = providerChartColor(entry.cloud_type)
                               return (
                                 <Marker
                                   key={`${entry.region}-${entry.cloud_type}`}
@@ -592,7 +600,7 @@ export default function CostMap() {
                     <ResponsiveContainer width="100%" height={120}>
                       <BarChart data={byProvider} layout="vertical" margin={{ left: 16, right: 24 }}>
                         <XAxis {...chartAxis} type="number" tick={mapTheme.axisTickStyle} tickFormatter={formatCost} />
-                        <YAxis {...chartAxis} type="category" dataKey="name" tick={mapTheme.axisTickStyle} width={70} />
+                        <YAxis {...chartAxis} type="category" dataKey="name" tick={mapTheme.axisTickStyle} width={116} />
                         <Tooltip
                           contentStyle={mapTheme.tooltip}
                           formatter={(v: number) => [formatCost(v), t('costMap.cost')]}
@@ -600,8 +608,8 @@ export default function CostMap() {
                         <Bar isAnimationActive={false} maxBarSize={32} dataKey="cost" radius={[0, 4, 4, 0]}>
                           {byProvider.map((entry) => (
                             <Cell
-                              key={entry.name}
-                              fill={PROVIDER_COLORS[entry.name.toLowerCase()] ?? chartColors.blue}
+                              key={entry.key}
+                              fill={providerChartColor(entry.key)}
                             />
                           ))}
                         </Bar>
@@ -643,11 +651,11 @@ export default function CostMap() {
                                 <span
                                   className="inline-block rounded px-2 py-0.5 text-xs font-medium"
                                   style={{
-                                    background: `color-mix(in srgb, ${PROVIDER_COLORS[e.cloud_type] ?? chartColors.muted} 12%, transparent)`,
-                                    color: PROVIDER_COLORS[e.cloud_type] ?? chartColors.muted,
+                                    background: `color-mix(in srgb, ${providerChartColor(e.cloud_type)} 12%, transparent)`,
+                                    color: providerChartColor(e.cloud_type),
                                   }}
                                 >
-                                  {e.cloud_type.toUpperCase()}
+                                  {providerLabel(e.cloud_type, t)}
                                 </span>
                               </Table.Cell>
                               <Table.Cell className="px-5 py-3 text-right text-secondary">{e.resource_count}</Table.Cell>
@@ -706,7 +714,7 @@ export default function CostMap() {
                 <div className="flex items-center gap-2 ml-auto">
                   <span className="text-xs text-muted">{t('costMap.filteredBy')}</span>
                   <span className="px-2 py-0.5 rounded bg-accent-soft/60 text-accent text-xs font-medium">
-                    {dimLabels[drillFilter.dim] ?? drillFilter.dim}: {drillFilter.dim === 'service' ? cloudServiceLabel(drillFilter.val) : drillFilter.val}
+                    {dimLabels[drillFilter.dim] ?? drillFilter.dim}: {dimensionLabel(drillFilter.dim, drillFilter.val)}
                   </span>
                   <button
                     onClick={() => setDrillFilter(null)}
@@ -762,7 +770,7 @@ export default function CostMap() {
                           className="border-b border-edge/50 hover:bg-subtle/40 cursor-pointer transition-colors"
                           onClick={() => setDrillFilter({ dim: primaryDim, val: n.key })}
                         >
-                          <Table.Cell className="px-5 py-3 text-primary">{primaryDim === 'service' ? cloudServiceLabel(n.label) : n.label}</Table.Cell>
+                          <Table.Cell className="px-5 py-3 text-primary">{dimensionLabel(primaryDim, n.label)}</Table.Cell>
                           <Table.Cell className="px-5 py-3 text-right text-secondary">{n.resource_count}</Table.Cell>
                           <Table.Cell className="px-5 py-3 text-right font-semibold text-primary">
                             {formatCost(n.cost)}

@@ -41,6 +41,29 @@ pub async fn create_notification(
     .await;
 }
 
+/// Associate notifications with their job even when several accounts share a name.
+pub async fn create_job_notification(
+    db: &sqlx::PgPool,
+    job: &crate::modules::jobs::JobRow,
+    title: &str,
+    body: &str,
+) {
+    let inserted = sqlx::query(
+        r#"INSERT INTO notifications (organization_id,kind,title,body,sync_job_id,sync_incident_key)
+           SELECT j.organization_id,'sync',$2,$3,j.id,sync_inbox_incident(j)
+           FROM sync_jobs j WHERE j.id=$1
+           ON CONFLICT (sync_job_id) WHERE sync_job_id IS NOT NULL DO NOTHING"#,
+    )
+    .bind(job.id)
+    .bind(title)
+    .bind(body)
+    .execute(db)
+    .await;
+    if let Err(error) = inserted {
+        tracing::warn!(job_id=%job.id,%error,"Could not record job notification");
+    }
+}
+
 /// GET /orgs/{id}/notifications — inbox for the caller (their own + org-wide).
 pub async fn list_notifications(
     State(state): State<AppState>,
@@ -59,8 +82,8 @@ pub async fn list_notifications(
     let bounds = page.resolve(50, 200);
 
     let rows = sqlx::query(
-        r#"SELECT id, kind, title, body, read_at, created_at
-           FROM notifications
+        r#"SELECT id, kind, title, body, read_at, created_at, last_seen_at, occurrences, job_status
+           FROM notification_inbox
            WHERE organization_id = $1 AND (user_id IS NULL OR user_id = $2)
            ORDER BY created_at DESC, id DESC
            LIMIT $3 OFFSET $4"#,
@@ -73,30 +96,31 @@ pub async fn list_notifications(
     .await?;
 
     let unread: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM notifications
+        r#"SELECT COUNT(*) FROM notification_inbox
            WHERE organization_id = $1 AND (user_id IS NULL OR user_id = $2) AND read_at IS NULL"#,
     )
     .bind(org_id)
     .bind(user_id)
     .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .await?;
 
     let total: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM notifications
+        r#"SELECT COUNT(*) FROM notification_inbox
            WHERE organization_id = $1 AND (user_id IS NULL OR user_id = $2)"#,
     )
     .bind(org_id)
     .bind(user_id)
     .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .await?;
 
     let data: Vec<Value> = rows
         .iter()
         .map(|r| {
             json!({
                 "id": r.get::<Uuid, _>("id"),
+                "occurrences": r.get::<i64, _>("occurrences"),
+                "last_seen_at": r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen_at"),
+                "job_status": r.get::<Option<String>, _>("job_status"),
                 "kind": r.get::<String, _>("kind"),
                 "title": r.get::<String, _>("title"),
                 "body": r.get::<String, _>("body"),
@@ -148,7 +172,8 @@ pub async fn mark_all_read(
 
     let result = sqlx::query(
         r#"UPDATE notifications SET read_at = NOW()
-           WHERE organization_id = $1 AND (user_id IS NULL OR user_id = $2) AND read_at IS NULL"#,
+           WHERE id IN (SELECT id FROM notification_inbox WHERE organization_id = $1
+             AND (user_id IS NULL OR user_id = $2) AND read_at IS NULL)"#,
     )
     .bind(org_id)
     .bind(user_id)

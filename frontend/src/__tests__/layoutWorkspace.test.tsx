@@ -39,7 +39,7 @@ beforeEach(() => {
   setOrgCurrency('USD')
   vi.mocked(api.get).mockReset()
   vi.mocked(api.get).mockImplementation((url) => Promise.resolve({
-    data: { data: url === '/organizations' ? organizations : { settings: { currency: url.endsWith('org-002') ? 'EUR' : 'USD' } } },
+    data: { data: url === '/workspaces/context' ? {organizations,workspaces:[]} : { settings: { currency: url.endsWith('org-002') ? 'EUR' : 'USD' } } },
   }))
   vi.stubGlobal('matchMedia', vi.fn(() => ({
     matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -57,7 +57,7 @@ afterEach(() => {
 describe('workspace selection in Layout', () => {
   it('uses the workspace currency from the organization list before rendering costs', async () => {
     const workspace = { ...organizations[0], settings: { currency: 'CNY' } }
-    vi.mocked(api.get).mockResolvedValue({ data: { data: [workspace] } })
+    vi.mocked(api.get).mockResolvedValue({ data: { data: {organizations:[workspace],workspaces:[]} } })
     useOrgStore.getState().setCurrentOrg(workspace)
     renderLayout()
 
@@ -73,7 +73,7 @@ describe('workspace selection in Layout', () => {
 
     view.unmount()
     renderLayout()
-    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([url])=>!url.endsWith('/cmdb/visibility'))).toHaveLength(4))
     expect(screen.getByRole('button', { name: 'Switch workspace' })).toHaveTextContent('Beta Inc')
     expect(getOrgCurrency()).toBe('EUR')
     expect(api.get).not.toHaveBeenCalledWith('/organizations/org-001')
@@ -88,12 +88,11 @@ describe('workspace selection in Layout', () => {
     await waitFor(() => expect(getOrgCurrency()).toBe('EUR'))
 
     const saved = JSON.parse(localStorage.getItem('cloudatlas-org')!)
-    expect(saved.state.currentOrg.id).toBe('org-002')
-    expect(saved.state.organizations).toEqual(organizations)
+    expect(saved.state).toEqual({ workspaceId: 'org-002' })
     view.unmount()
     await useOrgStore.persist.rehydrate()
     renderLayout()
-    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(5))
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([url])=>!url.endsWith('/cmdb/visibility'))).toHaveLength(5))
     expect(screen.getByRole('button', { name: 'Switch workspace' })).toHaveTextContent('Beta Inc')
   })
 
@@ -132,7 +131,7 @@ describe('workspace selection in Layout', () => {
     const first = new Promise((resolve) => { finishFirst = resolve })
     vi.mocked(api.get).mockImplementation((url) => {
       if (url === '/organizations/org-001') return first as ReturnType<typeof api.get>
-      return Promise.resolve({ data: { data: url === '/organizations' ? organizations : { settings: { currency: 'EUR' } } } })
+      return Promise.resolve({ data: { data: url === '/workspaces/context' ? {organizations,workspaces:[]} : { settings: { currency: 'EUR' } } } })
     })
     renderLayout()
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/organizations/org-001'))
@@ -149,7 +148,7 @@ describe('workspace selection in Layout', () => {
     vi.mocked(api.get).mockReturnValue(new Promise((resolve) => { finish = resolve }) as ReturnType<typeof api.get>)
     const view = renderLayout()
     view.unmount()
-    await act(async () => finish({ data: { data: organizations } }))
+    await act(async () => finish({ data: { data: {organizations,workspaces:[]} } }))
     expect(useOrgStore.getState().currentOrg).toBeNull()
   })
 

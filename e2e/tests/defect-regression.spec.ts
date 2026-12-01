@@ -81,7 +81,7 @@ test.describe('defect regression', () => {
       await chooseOption(typeSelect, `E2E D4 Type ${RUN}`);
 
       // D-4: the attribute input appears once the type is chosen.
-      const attrInput = page.getByPlaceholder('app_version');
+      const attrInput = page.getByRole('textbox', { name: 'App Version *', exact: true });
       await expect(attrInput).toBeVisible({ timeout: 10_000 });
       await attrInput.fill('v9.9.9');
       await page.getByRole('button', { name: 'Create CI' }).click();

@@ -83,7 +83,9 @@ export default function CopilotPanel() {
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       const shortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'i'
-      const dismiss = open && desktop && event.key === 'Escape'
+      // Chromium can deliver Escape after keyboard focus returns without issuing a native cancel event.
+      const dismiss = open && event.key === 'Escape' && (desktop ||
+        (event.target instanceof Node && document.getElementById('copilot-window')?.contains(event.target)))
       if (!shortcut && !dismiss) return
       if (document.querySelector('dialog:modal:not(#copilot-window), [role="dialog"][aria-modal="true"]')) return
       event.preventDefault()

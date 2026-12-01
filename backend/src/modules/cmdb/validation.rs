@@ -36,6 +36,12 @@ pub struct AttrDef {
 /// Load all attribute definitions for a CI type (builtin + custom — the table
 /// is keyed by ci_type_id only).
 pub async fn load_attr_defs(db: &sqlx::PgPool, ci_type_id: Uuid) -> AppResult<Vec<AttrDef>> {
+    load_attr_defs_on(&mut *db.acquire().await?, ci_type_id).await
+}
+pub(super) async fn load_attr_defs_on(
+    db: &mut sqlx::PgConnection,
+    ci_type_id: Uuid,
+) -> AppResult<Vec<AttrDef>> {
     let rows = sqlx::query(
         r#"SELECT name, attribute_type::text AS attribute_type, is_required, is_unique,
                   enum_values, validation_rule
@@ -409,6 +415,13 @@ pub async fn load_unique_constraints(
     org_id: Uuid,
     ci_type_id: Uuid,
 ) -> AppResult<Vec<UniqueConstraint>> {
+    load_unique_constraints_on(&mut *db.acquire().await?, org_id, ci_type_id).await
+}
+pub(super) async fn load_unique_constraints_on(
+    db: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    ci_type_id: Uuid,
+) -> AppResult<Vec<UniqueConstraint>> {
     let mut result = Vec::new();
 
     let rows = sqlx::query(
@@ -418,7 +431,7 @@ pub async fn load_unique_constraints(
     )
     .bind(org_id)
     .bind(ci_type_id)
-    .fetch_all(db)
+    .fetch_all(&mut *db)
     .await?;
 
     for r in rows {
@@ -436,7 +449,7 @@ pub async fn load_unique_constraints(
 
     // is_unique attributes behave as single-field constraints (same check path,
     // no need to persist a row for them).
-    for attr in load_attr_defs(db, ci_type_id).await? {
+    for attr in load_attr_defs_on(db, ci_type_id).await? {
         if attr.is_unique {
             result.push(UniqueConstraint {
                 id: Uuid::nil(),
@@ -479,7 +492,23 @@ pub async fn check_unique_constraints(
     meta: &Value,
     exclude_ci_id: Option<Uuid>,
 ) -> AppResult<()> {
-    let constraints = load_unique_constraints(db, org_id, ci_type_id).await?;
+    check_unique_constraints_on(
+        &mut *db.acquire().await?,
+        org_id,
+        ci_type_id,
+        meta,
+        exclude_ci_id,
+    )
+    .await
+}
+pub(super) async fn check_unique_constraints_on(
+    db: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    ci_type_id: Uuid,
+    meta: &Value,
+    exclude_ci_id: Option<Uuid>,
+) -> AppResult<()> {
+    let constraints = load_unique_constraints_on(db, org_id, ci_type_id).await?;
     if constraints.is_empty() {
         return Ok(());
     }
@@ -506,12 +535,12 @@ pub async fn check_unique_constraints(
         //   AND id <> $self AND meta->>'k1' = $v1 AND ... LIMIT 1
         // Attribute names are safe to interpolate (identifier charset enforced
         // below); values are bound parameters.
+        if values.iter().any(|(key, _)| !is_safe_attr_key(key)) {
+            tracing::warn!(constraint=%constraint.name, "invalid attribute key in legacy unique constraint");
+            continue;
+        }
         let mut conditions = Vec::with_capacity(values.len());
         for (i, (key, _)) in values.iter().enumerate() {
-            if !is_safe_attr_key(key) {
-                tracing::warn!(constraint = %constraint.name, key = %key, "skipping unsafe attribute key in unique constraint");
-                continue;
-            }
             conditions.push(format!("meta->>'{key}' = ${}", i + 4));
         }
         if conditions.is_empty() {
@@ -537,7 +566,7 @@ pub async fn check_unique_constraints(
             q = q.bind(v);
         }
 
-        if let Ok(Some(existing)) = q.fetch_optional(db).await {
+        if let Some(existing) = q.fetch_optional(&mut *db).await? {
             return Err(AppError::Structured(
                 StatusCode::CONFLICT,
                 "ERR_DUPLICATE".into(),

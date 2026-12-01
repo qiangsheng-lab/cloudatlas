@@ -43,6 +43,8 @@ export default function CopilotChat({ presentation = 'floating', titleSlot, righ
   const { t } = useTranslation()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
+  const scopeRef=useRef(orgId)
+  scopeRef.current=orgId
   const location = useLocation()
 
   const [messages, setMessages] = useState<ChatMsg[]>([])
@@ -147,7 +149,7 @@ export default function CopilotChat({ presentation = 'floating', titleSlot, righ
         `/orgs/${orgId}/ai/conversations/${conv.id}/messages`,
         { params: { per_page: 200 }, signal: historyRequests.current?.signal },
       )
-      if (version !== conversationVersion.current || useOrgStore.getState().currentOrg?.id !== orgId) return
+      if (version !== conversationVersion.current || scopeRef.current !== orgId) return
       setMessages(
         (res.data ?? [])
           .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -164,7 +166,7 @@ export default function CopilotChat({ presentation = 'floating', titleSlot, righ
     const version = conversationVersion.current
     try {
       await api.delete(`/orgs/${orgId}/ai/conversations/${convId}`, { signal: historyRequests.current?.signal })
-      if (version !== conversationVersion.current || useOrgStore.getState().currentOrg?.id !== orgId) return
+      if (version !== conversationVersion.current || scopeRef.current !== orgId) return
       setConversations((list) => list.filter((c) => c.id !== convId))
       if (activeConvId === convId) startNewChat()
     } catch {
@@ -181,7 +183,7 @@ export default function CopilotChat({ presentation = 'floating', titleSlot, righ
     const text = userText.trim()
     if (!text) return
     const version = ++conversationVersion.current
-    const isCurrent = () => version === conversationVersion.current && useOrgStore.getState().currentOrg?.id === orgId
+    const isCurrent = () => version === conversationVersion.current && scopeRef.current === orgId
     setInput('')
     setError('')
     setBusy(true)

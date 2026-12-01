@@ -461,7 +461,7 @@ pub async fn remove_service_ci(
 
 // ─── Service Cost Rollup ─────────────────────────────────────────────────────
 
-/// Returns aggregated expense cost for all CIs belonging to a service (last 30 days).
+/// Returns billed charges and recognized costs for all CIs belonging to a service.
 pub async fn get_service_costs(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
@@ -470,75 +470,51 @@ pub async fn get_service_costs(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    // Verify service exists and belongs to this org
-    let service = sqlx::query(
-        "SELECT id, name FROM services WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL",
+    let mut tx = super::scoped_read::begin(&state.db, org_id, user_id).await?;
+    let service_name: String = sqlx::query_scalar(
+        "SELECT name FROM services WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL",
     )
     .bind(service_id)
     .bind(org_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound(format!("Service {service_id} not found")))?;
-
-    let service_name: String = service.try_get("name").unwrap_or_default();
-    let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
-
-    // A retained legacy CI and its topology CI can both belong to this service.
-    // Count each expense once, preferring its discovered CI over a legacy match.
-    let rows = sqlx::query(
-        r#"WITH members AS (
-               SELECT c.id, c.name, c.cloud_resource_id FROM service_cis sc
-               JOIN cis c ON c.id = sc.ci_id AND c.deleted_at IS NULL
-               WHERE sc.service_id = $1 AND c.organization_id = $2
-           ), matched AS (
-               SELECT DISTINCT ON (e.id) e.id, c.id AS ci_id, e.cost
-               FROM members c JOIN ci_finops_resource_ids i ON i.ci_id = c.id
-               JOIN expenses e ON e.organization_id = i.organization_id AND e.cloud_resource_id = i.cloud_resource_id
-                   AND (i.cloud_account_id IS NULL OR e.cloud_account_id = i.cloud_account_id)
-               WHERE e.currency = $3 AND e.date >= (CURRENT_DATE - INTERVAL '30 days')
-               ORDER BY e.id, (i.cloud_account_id IS NOT NULL) DESC,
-                   (i.cloud_resource_id IS DISTINCT FROM c.cloud_resource_id) DESC, c.id
-           ) SELECT
-               c.id AS ci_id,
-               c.name AS ci_name,
-               c.cloud_resource_id,
-               COALESCE(SUM(e.cost), 0)::float8 AS total_cost,
-               COUNT(e.id) AS expense_rows
-           FROM members c LEFT JOIN matched e ON e.ci_id = c.id
-           GROUP BY c.id, c.name, c.cloud_resource_id
-           ORDER BY total_cost DESC"#,
+    let currency: String = sqlx::query_scalar(
+        "SELECT coalesce(settings->>'currency','USD') FROM organizations WHERE id=$1",
     )
-    .bind(service_id)
     .bind(org_id)
-    .bind(&currency)
-    .fetch_all(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
-    let mut grand_total: f64 = 0.0;
-    let ci_costs: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let cost: f64 = r.try_get("total_cost").unwrap_or(0.0);
-            grand_total += cost;
-            json!({
-                "ci_id":            r.try_get::<Uuid, _>("ci_id").ok(),
-                "ci_name":          r.try_get::<String, _>("ci_name").unwrap_or_default(),
-                "cloud_resource_id":r.try_get::<Option<String>, _>("cloud_resource_id").unwrap_or(None),
-                "total_cost":       cost,
-                "expense_rows":     r.try_get::<i64, _>("expense_rows").unwrap_or(0),
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "data": {
-            "service_id":       service_id,
-            "service_name":     service_name,
-            "period_days":      30,
-            "total_cost":       grand_total,
-            "currency":         currency,
-            "ci_count":         ci_costs.len(),
-            "ci_costs":         ci_costs,
-        }
-    })))
+    let shared = include_str!("service_cost.sql");
+    let sql = format!(
+        "WITH members AS (
+             SELECT c.id,c.name,c.cloud_resource_id,c.ci_type_id,c.cloud_account_id
+             FROM service_cis b JOIN cis c ON c.id=b.ci_id
+             WHERE b.service_id=$2 AND c.organization_id=$1 AND c.deleted_at IS NULL
+         ){shared}
+         SELECT data || jsonb_build_object(
+             'service_id', $2::uuid, 'service_name', $3::text,
+             'period_days', 30, 'total_cost', coalesce(data->>'billed_amount','0')::numeric,
+             'ci_count', (SELECT count(*) FROM members),
+             'ci_costs', coalesce((
+                 SELECT jsonb_agg(
+                     jsonb_build_object(
+                         'ci_id', ci_id, 'ci_name', ci_name, 'cloud_resource_id', cloud_resource_id,
+                         'total_cost', coalesce(billed_amount, 0), 'expense_rows', expense_rows,
+                         'service_cost', service_cost, 'direct', direct,
+                         'amortized_prepaid', amortized_prepaid, 'allocated_k8s', allocated_k8s
+                     ) ORDER BY service_cost DESC NULLS LAST, billed_amount DESC NULLS LAST, ci_id
+                 ) FROM costs_by_ci
+             ), '[]'::jsonb)
+         ) FROM cost_summary"
+    );
+    let data: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(&*sql))
+        .bind(org_id)
+        .bind(service_id)
+        .bind(service_name)
+        .bind(currency)
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok(Json(json!({"data":data})))
 }

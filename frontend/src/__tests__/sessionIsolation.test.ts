@@ -63,7 +63,7 @@ describe('session data isolation', () => {
     expect(useCopilotStore.getState().layout).toEqual(layout)
     expect(getOrgCurrency()).toBe('USD')
     expect(localStorage.getItem('ca_access_token')).toBeNull()
-    expect(JSON.parse(localStorage.getItem('cloudatlas-org')!).state.currentOrg).toBeNull()
+    expect(JSON.parse(localStorage.getItem('cloudatlas-org')!).state.workspaceId).toBeNull()
     expect(localStorage.getItem('cloudatlas-theme')).toBe('saved-theme')
     localStorage.removeItem('cloudatlas-theme')
   })
