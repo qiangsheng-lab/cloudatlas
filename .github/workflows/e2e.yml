@@ -114,19 +114,6 @@ jobs:
           docker load -i /tmp/backend.tar
           docker load -i /tmp/frontend.tar
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: e2e/package-lock.json
-
-      - name: Install Playwright + dependencies
-        working-directory: e2e
-        run: |
-          npm ci
-          npx playwright install chromium webkit --with-deps
-
       - name: Start application stack
         run: |
           docker compose -f docker-compose.e2e.yml up -d --build postgres migrate
@@ -159,14 +146,10 @@ jobs:
           done
 
       - name: Run smoke tests
-        working-directory: e2e
-        env:
-          CI: true
-          E2E_BASE_URL: http://localhost:3000
-          E2E_API_URL: http://localhost:8080
-          E2E_ADMIN_EMAIL: admin@acme.com
-          E2E_ADMIN_PASS: Password123!
-        run: npx playwright test --grep @smoke --project=chromium --project=mobile-webkit
+        run: |
+          docker compose -f docker-compose.e2e.yml run --rm --no-deps -T e2e \
+            sh -c 'npm ci && npx playwright test "$@"' -- \
+            --grep @smoke --project=chromium --project=mobile-webkit
 
       - name: Upload smoke report
         uses: actions/upload-artifact@v7
@@ -222,20 +205,6 @@ jobs:
           docker load -i /tmp/backend.tar
           docker load -i /tmp/frontend.tar
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: e2e/package-lock.json
-
-      - name: Install Playwright + dependencies
-        working-directory: e2e
-        run: |
-          npm ci
-          # chromium is always needed: the setup project (global-setup) runs on it
-          npx playwright install ${{ matrix.browser }} chromium --with-deps
-
       - name: Start application stack
         run: |
           docker compose -f docker-compose.e2e.yml up -d --build postgres migrate
@@ -267,21 +236,17 @@ jobs:
           done
 
       - name: Run full regression
-        working-directory: e2e
         env:
-          CI: true
-          E2E_BASE_URL: http://localhost:3000
-          E2E_API_URL: http://localhost:8080
-          E2E_ADMIN_EMAIL: admin@acme.com
-          E2E_ADMIN_PASS: Password123!
+          E2E_BROWSER: ${{ matrix.browser }}
+          E2E_SUITE: ${{ inputs.suite }}
         run: |
-          GREP=""
-          if [ "${{ github.event.inputs.suite }}" = "smoke" ]; then
-            GREP="--grep @smoke"
-          elif [ "${{ github.event.inputs.suite }}" = "regression" ]; then
-            GREP="--grep @regression"
-          fi
-          npx playwright test $GREP --project=${{ matrix.browser }}
+          args=(--project="$E2E_BROWSER")
+          case "$E2E_SUITE" in
+            smoke) args+=(--grep @smoke) ;;
+            regression) args+=(--grep @regression) ;;
+          esac
+          docker compose -f docker-compose.e2e.yml run --rm --no-deps -T e2e \
+            sh -c 'npm ci && npx playwright test "$@"' -- "${args[@]}"
 
       - name: Upload regression report
         uses: actions/upload-artifact@v7
