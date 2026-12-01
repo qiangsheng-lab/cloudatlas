@@ -528,6 +528,7 @@ pub(crate) struct NetworkIdentity {
     pub uid: String,
     pub ips: Vec<String>,
     pub instance_id: Option<String>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
     pub active: bool,
 }
 
@@ -602,6 +603,9 @@ fn parse_network_identity(row: &Value, pod: bool) -> Option<NetworkIdentity> {
         uid,
         ips: ips.into_iter().collect(),
         instance_id,
+        created_at: row["metadata"]["creationTimestamp"]
+            .as_str()
+            .and_then(|value| value.parse().ok()),
         active,
     })
 }

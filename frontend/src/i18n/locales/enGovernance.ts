@@ -66,5 +66,16 @@ export default {
   "governance.costs": "Cost",
   "governance.noBills": "No billing rows in this currency",
   "governance.billCoverage": "Direct CIs with billing {{matched}} / {{total}}. Billing rows in other currencies {{other}}.",
+  "governance.serviceCost": "Attributed service cost",
+  "governance.noServiceCost": "No service cost attributed for this period",
+  "governance.noServiceCostEntries": "No entries",
+  "governance.serviceCostDirect": "Direct charges",
+  "governance.serviceCostAmortized": "Amortized prepaid cost",
+  "governance.serviceCostAllocatedK8s": "Allocated ACK cost",
+  "governance.serviceCostBilled": "Directly billed amount for this period",
+  "governance.serviceCostUnresolvedPrepaid_one": "{{count}} prepaid resource needs verified amortization data.",
+  "governance.serviceCostUnresolvedPrepaid_other": "{{count}} prepaid resources need verified amortization data.",
+  "governance.serviceCostUnallocatedWorkloads_one": "{{count}} ACK workload has no allocated cluster charges.",
+  "governance.serviceCostUnallocatedWorkloads_other": "{{count}} ACK workloads have no allocated cluster charges.",
   "governance.currentHistory": "History of currently scoped assets and recorded binding changes."
 }

@@ -14,6 +14,9 @@ use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 
+mod amortized;
+pub(super) use amortized::refresh_subscription_costs;
+
 type HmacSha1 = Hmac<Sha1>;
 
 const BSS_ENDPOINT: &str = "business.aliyuncs.com";
@@ -87,9 +90,15 @@ impl AliyunBssClient {
         mac.finalize().into_bytes().to_vec()
     }
 
-    fn signed_url(&self, mut params: BTreeMap<String, String>) -> String {
-        params.insert("Action".into(), BSS_ACTION.into());
-        params.insert("Version".into(), BSS_VERSION.into());
+    fn signed_url(
+        &self,
+        endpoint: &str,
+        action: &str,
+        version: &str,
+        mut params: BTreeMap<String, String>,
+    ) -> String {
+        params.insert("Action".into(), action.into());
+        params.insert("Version".into(), version.into());
         params.insert("Format".into(), "JSON".into());
         params.insert("AccessKeyId".into(), self.access_key_id.clone());
         params.insert("SignatureMethod".into(), "HMAC-SHA1".into());
@@ -123,23 +132,60 @@ impl AliyunBssClient {
 
         format!(
             "https://{}/?{}&Signature={}",
-            self.endpoint,
+            endpoint,
             canonical,
             Self::rfc3986_encode(&signature)
         )
     }
 
     async fn call(&self, params: BTreeMap<String, String>) -> AppResult<Value> {
-        let url = self.signed_url(params);
-        let resp =
-            self.http.post(&url).send().await.map_err(|e| {
-                AppError::Cloud(format!("Aliyun {BSS_ACTION}: {}", e.without_url()))
+        self.rpc(&self.endpoint, BSS_ACTION, BSS_VERSION, params)
+            .await
+    }
+
+    async fn rpc(
+        &self,
+        endpoint: &str,
+        action: &str,
+        version: &str,
+        params: BTreeMap<String, String>,
+    ) -> AppResult<Value> {
+        self.rpc_attempt(endpoint, action, version, params)
+            .await
+            .map_err(|(error, _retryable)| error)
+    }
+
+    async fn rpc_attempt(
+        &self,
+        endpoint: &str,
+        action: &str,
+        version: &str,
+        params: BTreeMap<String, String>,
+    ) -> Result<Value, (AppError, bool)> {
+        let url = self.signed_url(endpoint, action, version, params);
+        let resp = self
+            .http
+            .post(&url)
+            .send()
+            .await
+            .map_err(|error| {
+                let retryable = !error.is_builder()
+                    && !error.is_redirect()
+                    && (error.is_timeout() || error.is_connect() || error.is_request());
+                (
+                    AppError::Cloud(format!("Aliyun {action}: {}", error.without_url())),
+                    retryable,
+                )
             })?;
         let status = resp.status();
-        let body: Value = resp.json().await.map_err(|_| {
-            AppError::Cloud(format!(
-                "Aliyun {BSS_ACTION}: HTTP {status}, invalid JSON response"
-            ))
+        let retry_status = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+        let body: Value = resp.json().await.map_err(|error| {
+            (
+                AppError::Cloud(format!(
+                    "Aliyun {action}: HTTP {status}, invalid JSON response"
+                )),
+                retry_status || error.is_timeout() || error.is_body(),
+            )
         })?;
 
         let code = body["Code"].as_str();
@@ -150,9 +196,12 @@ impl AliyunBssClient {
             // Provider messages can contain credentials or the canonical signed request.
             let code = diagnostic_id(code).unwrap_or("Unknown");
             let request_id = diagnostic_id(body["RequestId"].as_str()).unwrap_or("unknown");
-            return Err(AppError::Cloud(format!(
-                "Aliyun {BSS_ACTION}: HTTP {status}, code {code}, request {request_id}"
-            )));
+            return Err((
+                AppError::Cloud(format!(
+                    "Aliyun {action}: HTTP {status}, code {code}, request {request_id}"
+                )),
+                retry_status || code == "Throttling" || code.starts_with("Throttling."),
+            ));
         }
 
         Ok(body)
@@ -258,6 +307,7 @@ fn parse_bss_row(row: &Value, date: NaiveDate) -> AppResult<BillingLine> {
             "api_version": BSS_VERSION,
             "hash_key": field(row, "HashKey"),
             "resource_id": resource_id,
+            "resource_owner_account_id": field(row, "ResourceOwnerAccountId"),
             "instance_id": instance_id,
             "product_code": product_code,
             "product_name": product_name,

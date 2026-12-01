@@ -8,7 +8,6 @@ import { useDirectoryWorkspace,useWorkspaceRevision } from '../features/workspac
 import { ReportQueryState as DirectoryQueryState } from '../components/shared/ReportQueryState'
 import { perspectiveLink } from '../features/cmdb/perspective'
 import { NativeDialog } from '../components/shared/NativeDialog'
-import { fmtMoney } from '../lib/format'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -18,6 +17,7 @@ import { Modal } from '../components/shared/Modal'
 import { WorkspaceCatalog, type Deployment } from './WorkspaceCatalog'
 import type { Organization } from '../types'
 import { ProcessInstances } from '../features/service-catalog/ProcessInventory'
+import { ServiceCostSummary, type ServiceCostFields } from '../features/service-catalog/ServiceCostSummary'
 import { ServiceOwnership } from '../features/cmdb/ServiceOwnership'
 import { DeploymentIngress } from '../features/cmdb/DeploymentIngress'
 import { CiPicker } from '../components/shared/CiPicker'
@@ -43,6 +43,8 @@ interface ServiceCI {
   role?: string
   lifecycle_state?: string
 }
+
+type DeploymentCost = ServiceCostFields & { total_cost: number | null }
 
 interface NewServiceForm {
   name: string
@@ -90,12 +92,12 @@ function ServiceDetailPanel({
     },
   })
 
-  const { data: costs } = useQuery<{ total_cost: number; currency: string }>({
+  const costs = useQuery({
     queryKey: ['service-costs', orgId, service.id],
     enabled: !!orgId,
-    queryFn: async () => {
-      const { data: res } = await api.get<{ data: { total_cost: number; currency: string } }>(
-        `/orgs/${orgId}/services/${service.id}/costs`
+    queryFn: async ({ signal }) => {
+      const { data: res } = await api.get<{ data: DeploymentCost }>(
+        `/orgs/${orgId}/services/${service.id}/costs`, { signal }
       )
       return res.data
     },
@@ -176,13 +178,14 @@ function ServiceDetailPanel({
           {orgId && <details onToggle={event => setProcessesOpen(event.currentTarget.open)}><summary>{t('ops.instances')}</summary>
             {processesOpen && <ProcessInstances key={service.id} org={orgId} deployment={service.id}/>}</details>}
           {/* Cost summary */}
-          {costs?.total_cost != null && (
-            <section>
-              <h3 className="text-xs font-semibold text-secondary uppercase tracking-wider mb-2">{t('services.lastThirtyDaysCost')}</h3>
-              <p className="text-2xl font-semibold text-primary">
-                {fmtMoney(costs.total_cost, costs.currency)}
-              </p>
-            </section>
+          {orgId && (
+            <DirectoryQueryState query={costs}>
+              {costs.data && (
+                <section className="space-y-2">
+                  <ServiceCostSummary data={costs.data} billedFallback={costs.data.total_cost} legacyTitle={t('services.lastThirtyDaysCost')} />
+                </section>
+              )}
+            </DirectoryQueryState>
           )}
 
           {/* CIs */}

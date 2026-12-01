@@ -66,5 +66,16 @@ export default {
   "governance.costs": "成本",
   "governance.noBills": "没有匹配到本币种账单",
   "governance.billCoverage": "有账单的直接绑定 CI {{matched}} / {{total}}，其他币种账单 {{other}} 条。",
+  "governance.serviceCost": "已归属服务成本",
+  "governance.noServiceCost": "该期间暂无已归属的服务成本",
+  "governance.noServiceCostEntries": "无记录",
+  "governance.serviceCostDirect": "直接费用",
+  "governance.serviceCostAmortized": "预付费摊销",
+  "governance.serviceCostAllocatedK8s": "ACK 集群分摊",
+  "governance.serviceCostBilled": "该期间直接出账金额",
+  "governance.serviceCostUnresolvedPrepaid_one": "{{count}} 个预付费资源缺少已核验的摊销数据。",
+  "governance.serviceCostUnresolvedPrepaid_other": "{{count}} 个预付费资源缺少已核验的摊销数据。",
+  "governance.serviceCostUnallocatedWorkloads_one": "{{count}} 个 ACK 工作负载暂无集群费用分摊。",
+  "governance.serviceCostUnallocatedWorkloads_other": "{{count}} 个 ACK 工作负载暂无集群费用分摊。",
   "governance.currentHistory": "当前范围内资产的历史记录与已记录的绑定变更。"
 }

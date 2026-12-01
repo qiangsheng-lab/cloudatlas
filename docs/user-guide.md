@@ -817,9 +817,17 @@ Services group related CIs into logical application units (e.g., "E-commerce Pla
 **Managing services:**
 
 - View all member CIs and their current lifecycle state
-- See aggregated monthly cost for the service (sum of all CI expenses)
+- View attributed service cost and directly billed charges in the **Cost** tab
 - Delete services that are no longer needed
 - Map CIs to services from either the Services page or the CI detail drawer
+
+**Service cost calculation**
+
+- Direct expenses match bound CIs by cloud account and resource ID. The directly billed amount remains available for reconciliation.
+- Alibaba Cloud subscription costs use the official monthly amortization report when available. A paid order can supply a service period when the amount and currency match the billing receipt. Unverified periods remain visible as a coverage gap.
+- ACK allocation uses matched cluster management and ECS worker costs for each day. It weights CPU and memory requests equally and uses same-day measured usage when requests are unavailable. Idle and unsupported allocations remain unassigned. Already attributed charges are excluded from the shared pool.
+
+Bill import refreshes the amortization data. The optional RAM actions are \`bssapi:DescribeCostBill\` for instance amortization, \`bssapi:QueryOrders\` for order lists, and \`bss:DescribeOrderDetail\` for order details. [Instance amortization](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2017-12-14-describeinstanceamortizedcostbyamortizationperiod) · [Order lists](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2023-09-30-getorders) · [Order details](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2023-09-30-getorderdetail)
 
 ### 9.3 Dynamic Groups
 

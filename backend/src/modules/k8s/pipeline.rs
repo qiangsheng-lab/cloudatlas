@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::modules::cloud::adapters::{
-    kubernetes::{K8sNodeInfo, K8sWorkload, K8sWorkloadInventory, KubernetesAdapter},
+    kubernetes::{K8sNodeInfo, K8sWorkload, K8sWorkloadInventory, KubernetesAdapter, NetworkIdentity},
     AnyAdapter,
 };
 
@@ -437,6 +437,7 @@ pub(crate) async fn sync_cluster_with_network(
         account_id,
         cluster_name,
         &nodes,
+        &node_network,
         &inventory,
         &scope_key,
         run,
@@ -651,6 +652,7 @@ async fn sync_k8s_cis(
     account_id: Uuid,
     cluster_name: &str,
     nodes: &[K8sNodeInfo],
+    node_network: &[NetworkIdentity],
     inventory: &K8sWorkloadInventory,
     scope_key: &str,
     run: Uuid,
@@ -681,8 +683,14 @@ async fn sync_k8s_cis(
     .await?;
     created += usize::from(is_new);
 
+    let ecs_identities: HashMap<_, _> = node_network
+        .iter()
+        .filter(|identity| identity.active && identity.instance_id.is_some())
+        .map(|identity| (identity.name.as_str(), identity))
+        .collect();
     let mut node_cis = HashMap::new();
     for node in nodes {
+        let ecs_identity = ecs_identities.get(node.name.as_str());
         let (node_ci, is_new) = upsert_k8s_ci(
             &mut transaction,
             org_id,
@@ -696,6 +704,10 @@ async fn sync_k8s_cis(
                 "memory_gb": node.memory_gb,
                 "region": node.region,
                 "provider": node.provider,
+                "ecs_instance_id": ecs_identity.and_then(|identity| identity.instance_id.as_deref()),
+                "ecs_instance_created_at": ecs_identity
+                    .and_then(|identity| identity.created_at.as_ref())
+                    .map(chrono::DateTime::timestamp),
             }),
         )
         .await?;

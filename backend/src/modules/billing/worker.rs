@@ -317,18 +317,28 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
                 .await;
                 return;
             }
-            jobs::finalize_job(
-                &state.db,
-                &job,
-                "succeeded",
-                None,
-                serde_json::json!({
-                    "provider": provider,
-                    "raw_rows_inserted": inserted,
-                    "days_imported": days,
-                }),
-                None,
-            )
+            let mut result = serde_json::json!({
+                "provider": provider,
+                "raw_rows_inserted": inserted,
+                "days_imported": days,
+            });
+            if uses_daily_snapshot {
+                let credentials = creds(&state, &credentials_enc);
+                match aliyun_bss::refresh_subscription_costs(
+                    &state, org_id, account_id, job_id, &credentials, &config, days,
+                )
+                .await
+                {
+                    Ok(Some(subscription_costs)) => {
+                        result["subscription_costs"] = serde_json::json!(subscription_costs);
+                    }
+                    Ok(None) => return,
+                    Err(error) => {
+                        result["subscription_costs"] = serde_json::json!({"error": error.to_string()});
+                    }
+                }
+            }
+            jobs::finalize_job(&state.db, &job, "succeeded", None, result, None)
             .await;
             tracing::info!(job_id = %job_id, inserted, days, "billing import completed");
         }

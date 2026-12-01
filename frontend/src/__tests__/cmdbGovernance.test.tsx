@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
@@ -8,6 +8,7 @@ import { QualityQueues } from '../features/cmdb-governance/QualityQueues'
 import { ScopeOperations } from '../features/cmdb-governance/ScopeOperations'
 import { chooseOption } from '../test/chooseOption'
 import api from '../lib/api'
+import i18n from '../i18n'
 
 vi.mock('../lib/api', () => ({ default: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }))
 function mount(node: ReactNode) {
@@ -94,5 +95,68 @@ it('distinguishes no matching bills from matched zero-cost rows', async () => {
   })
   mount(<ScopeOperations orgId="pre" by="product" subject="product-id" panel="costs" />)
   expect(await screen.findByText('No billing rows in this currency')).toBeInTheDocument()
+  expect(screen.queryByText('$0.00')).toBeNull()
+})
+
+it('shows attributed costs and coverage separately from direct billing', async () => {
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: {
+      data: {
+        basis: 'service_cost',
+        amount: 91,
+        billed_amount: 91,
+        service_cost: 0,
+        currency: 'USD',
+        from: '2026-11-01',
+        through: '2026-12-01',
+        matched_cis: 1,
+        direct_cis: 6,
+        other_currency_bills: 0,
+        breakdown: { direct: -2, amortized_prepaid: null, allocated_k8s: 2 },
+        coverage: { prepaid_unresolved: 1, unallocated_cluster_workloads: 2 },
+      },
+    },
+  })
+  mount(<ScopeOperations orgId="pre" by="service" subject="service-id" panel="costs" />)
+  expect(await screen.findByRole('heading', { name: 'Attributed service cost' })).toBeInTheDocument()
+  expect(screen.getByText('$0.00')).toBeInTheDocument()
+  expect(screen.getByText('Amortized prepaid cost')).toBeInTheDocument()
+  expect(screen.getByText('No entries')).toBeInTheDocument()
+  expect(screen.getByText('Directly billed amount for this period')).toBeInTheDocument()
+  expect(screen.getByText('$91.00')).toBeInTheDocument()
+  expect(screen.getByText('1 prepaid resource needs verified amortization data.')).toBeInTheDocument()
+  expect(screen.getByText('2 ACK workloads have no allocated cluster charges.')).toBeInTheDocument()
+
+  try {
+    await act(async () => { await i18n.changeLanguage('zh') })
+    expect(screen.getByRole('heading', { name: '已归属服务成本' })).toBeInTheDocument()
+    expect(screen.getByText('ACK 集群分摊')).toBeInTheDocument()
+    expect(screen.getByText('无记录')).toBeInTheDocument()
+    expect(screen.getByText('2 个 ACK 工作负载暂无集群费用分摊。')).toBeInTheDocument()
+  } finally {
+    await act(async () => { await i18n.changeLanguage('en') })
+  }
+})
+
+it('leaves service cost unresolved when the period contains only billed amounts without cost attribution', async () => {
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: {
+      data: {
+        basis: 'service_cost',
+        amount: 91,
+        billed_amount: 91,
+        service_cost: null,
+        currency: 'USD',
+        matched_cis: 1,
+        direct_cis: 1,
+        other_currency_bills: 0,
+        breakdown: { direct: null, amortized_prepaid: null, allocated_k8s: null },
+        coverage: { prepaid_unresolved: 1, unallocated_cluster_workloads: 0 },
+      },
+    },
+  })
+  mount(<ScopeOperations orgId="pre" by="service" subject="service-id" panel="costs" />)
+  expect(await screen.findByText('No service cost attributed for this period')).toBeInTheDocument()
+  expect(screen.getByText('$91.00')).toBeInTheDocument()
   expect(screen.queryByText('$0.00')).toBeNull()
 })

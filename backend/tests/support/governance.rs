@@ -155,6 +155,7 @@ async fn governance_scope_costs_queue_concurrency_and_replay() {
     )
     .await;
     assert_eq!(none["data"]["amount"], Value::Null);
+    assert_eq!(none["data"]["service_cost"], Value::Null);
     sqlx::query("INSERT INTO expenses(organization_id,cloud_account_id,cloud_resource_id,cost,date,currency) VALUES($1,$2,'v-1',17,current_date,'USD')").bind(org).bind(acct).execute(&db).await.unwrap();
     for suffix in [
         "by=root".into(),
@@ -170,6 +171,8 @@ async fn governance_scope_costs_queue_concurrency_and_replay() {
         )
         .await;
         assert_eq!(cost["data"]["amount"].as_f64(), Some(17.));
+        assert_eq!(cost["data"]["service_cost"].as_f64(), Some(17.));
+        assert_eq!(cost["data"]["breakdown"]["direct"].as_f64(), Some(17.));
         assert_eq!(cost["data"]["matched_bills"], 1);
     }
     sqlx::query("UPDATE expenses SET cost=0 WHERE organization_id=$1 AND cloud_account_id=$2 AND cloud_resource_id='v-1'").bind(org).bind(acct).execute(&db).await.unwrap();
@@ -182,7 +185,42 @@ async fn governance_scope_costs_queue_concurrency_and_replay() {
     )
     .await;
     assert_eq!(measured_zero["data"]["amount"].as_f64(), Some(0.));
+    assert_eq!(measured_zero["data"]["service_cost"].as_f64(), Some(0.));
     assert_eq!(measured_zero["data"]["matched_bills"], 1);
+    // One resource/day contains both a prepaid payment and a metered charge.
+    // The payment remains in the billed ledger and is absent from operational cost.
+    sqlx::query("UPDATE expenses SET cost=25 WHERE organization_id=$1 AND cloud_account_id=$2 AND cloud_resource_id='v-1'")
+        .bind(org).bind(acct).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO raw_expenses(organization_id,cloud_account_id,external_id,billing_period,cloud_resource_id,cost,currency,cloud_specific)
+        VALUES($1,$2,'v-1',CURRENT_DATE,'v-1',25,'USD',$3)")
+        .bind(org).bind(acct).bind(json!({"line_items":[
+            {"source":"ListConsumeSummary","line_item_type":"订阅预付费用","workspace_cost":12},
+            {"source":"ListConsumeSummary","line_item_type":"云资源按量费用","workspace_cost":13}
+        ]})).execute(&db).await.unwrap();
+    let split = req(
+        &app,
+        &token,
+        Method::GET,
+        &format!("{base}/catalog/costs?by=service&subject={service}"),
+        None,
+    )
+    .await;
+    assert_eq!(split["data"]["billed_amount"].as_f64(), Some(25.));
+    assert_eq!(split["data"]["service_cost"].as_f64(), Some(13.));
+    assert_eq!(split["data"]["coverage"]["prepaid_unresolved"], 1);
+    let drawer = req(
+        &app,
+        &token,
+        Method::GET,
+        &format!("{base}/services/{default_id}/costs"),
+        None,
+    )
+    .await;
+    assert_eq!(drawer["data"]["total_cost"].as_f64(), Some(25.));
+    assert_eq!(
+        drawer["data"]["ci_costs"][0]["service_cost"].as_f64(),
+        Some(13.)
+    );
     let hist = req(
         &app,
         &token,

@@ -5,13 +5,11 @@ import { useTranslation } from 'react-i18next'
 import { ReportQueryState } from '../../components/shared/ReportQueryState'
 import api from '../../lib/api'
 import type { Paginated } from '../../types'
+import { ServiceCostSummary, type ServiceCostFields } from '../service-catalog/ServiceCostSummary'
 
 type Props = { orgId: string; by: string; subject?: string | null; panel: 'activity' | 'costs' }
-type Cost = {
+type Cost = ServiceCostFields & {
   amount: number | null
-  currency: string
-  from: string
-  through: string
   matched_cis: number
   direct_cis: number
   other_currency_bills: number
@@ -46,18 +44,7 @@ function Operations({ orgId, by, subject, panel }: Props) {
       <ReportQueryState query={costs}>
         {costs.data && (
           <section className="panel space-y-2 p-4">
-            <h3 className="panel-title">{t('governance.costs')}</h3>
-            <strong>
-              {costs.data.amount === null
-                ? t('governance.noBills')
-                : new Intl.NumberFormat(i18n.language, {
-                    style: 'currency',
-                    currency: costs.data.currency,
-                  }).format(costs.data.amount)}
-            </strong>
-            <p className="text-sm text-secondary">
-              {costs.data.from} – {costs.data.through} · {costs.data.currency}
-            </p>
+            <ServiceCostSummary data={costs.data} billedFallback={costs.data.amount} legacyTitle={t('governance.costs')} />
             <p className="text-sm">
               {t('governance.billCoverage', {
                 matched: costs.data.matched_cis,

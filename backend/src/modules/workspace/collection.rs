@@ -48,6 +48,19 @@ pub(super) fn job_summary(job: &JobRow, can_cancel: bool) -> Value {
             result.insert(key.into(), json!(n));
         }
     }
+    if let Some(source) = job.result["subscription_costs"].as_object() {
+        let mut subscription = serde_json::Map::new();
+        for key in ["monthly_rows", "order_rows", "order_failed_batches"] {
+            if let Some(count) = source.get(key).and_then(Value::as_u64) {
+                subscription.insert(key.into(), json!(count));
+            }
+        }
+        let incomplete = ["error", "monthly_error", "order_error"]
+            .iter()
+            .any(|key| source.get(*key).is_some_and(Value::is_string));
+        subscription.insert("incomplete".into(), json!(incomplete));
+        result.insert("subscription_costs".into(), Value::Object(subscription));
+    }
     if let Some(p) = job.result["provider"]
         .as_str()
         .filter(|s| matches!(*s, "aws" | "alibaba" | "aliyun"))

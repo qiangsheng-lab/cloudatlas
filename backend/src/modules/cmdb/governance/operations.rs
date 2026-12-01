@@ -1,9 +1,12 @@
 use super::*;
 
 const SUBJECTS: &str = include_str!("../perspective_subjects.sql");
-const SCOPE:&str=", visible_scope AS (SELECT 1 WHERE $2='root' OR EXISTS (SELECT 1 FROM subjects WHERE id=$3)),
+const SERVICE_COST: &str = include_str!("../service_cost.sql");
+const SCOPE: &str =
+    ", visible_scope AS (SELECT 1 WHERE $2='root' OR EXISTS (SELECT 1 FROM subjects WHERE id=$3)),
     deployments AS (SELECT id FROM local_deployments WHERE $2='root' OR subject_id=$3),
-    members AS (SELECT DISTINCT c.id,c.cloud_resource_id FROM deployments d JOIN service_cis b ON b.service_id=d.id
+    members AS (SELECT DISTINCT c.id,c.name,c.cloud_resource_id,c.ci_type_id,c.cloud_account_id
+                FROM deployments d JOIN service_cis b ON b.service_id=d.id
                 JOIN cis c ON c.id=b.ci_id AND c.organization_id=$1 AND c.deleted_at IS NULL)";
 #[derive(Deserialize)]
 pub struct ScopeQuery {
@@ -33,7 +36,7 @@ impl ScopeQuery {
         Ok(by)
     }
 }
-#[utoipa::path(get,path="/api/v1/orgs/{org_id}/catalog/costs",tag="cmdb",security(("bearer_auth"=[])),responses((status=200,description="Directly bound CI billing coverage and deduplicated 30-day cost")))]
+#[utoipa::path(get,path="/api/v1/orgs/{org_id}/catalog/costs",tag="cmdb",security(("bearer_auth"=[])),responses((status=200,description="30-day billed charges, recognized service costs, and coverage for directly bound CIs")))]
 pub async fn costs(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -49,14 +52,16 @@ pub async fn costs(
     .bind(org)
     .fetch_one(&mut *tx)
     .await?;
-    let sql=format!("WITH {SUBJECTS}{SCOPE}, candidates AS (
-      SELECT e.id,e.cost,e.currency,c.id AS ci_id FROM members c JOIN ci_finops_resource_ids i ON i.ci_id=c.id AND i.organization_id=$1
-      JOIN expenses e ON e.organization_id=$1 AND e.cloud_resource_id=i.cloud_resource_id AND (i.cloud_account_id IS NULL OR e.cloud_account_id=i.cloud_account_id)
-      WHERE e.date >= CURRENT_DATE - INTERVAL '30 days'), bills AS (SELECT DISTINCT id,cost,currency FROM candidates)
-      SELECT jsonb_build_object('currency',$4::text,'from',(CURRENT_DATE-30),'through',CURRENT_DATE,'amount',(SELECT sum(cost)::float8 FROM bills WHERE currency=$4),
-      'direct_cis',(SELECT count(*) FROM members),'matched_cis',(SELECT count(DISTINCT ci_id) FROM candidates WHERE currency=$4),
-      'matched_bills',(SELECT count(*) FROM bills WHERE currency=$4),'other_currency_bills',(SELECT count(*) FROM bills WHERE currency<>$4))
-      FROM visible_scope");
+    let sql = format!(
+        "WITH {SUBJECTS}{SCOPE}{SERVICE_COST}
+         SELECT data || jsonb_build_object(
+            'amount', data->'billed_amount',
+            'direct_cis', (SELECT count(*) FROM members),
+            'matched_cis', (SELECT count(DISTINCT ci_id) FROM billed_candidates WHERE currency=$4),
+            'matched_bills', (SELECT count(*) FROM billed_lines WHERE currency=$4),
+            'other_currency_bills', (SELECT count(*) FROM billed_lines WHERE currency<>$4)
+         ) FROM visible_scope CROSS JOIN cost_summary"
+    );
     let data: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(&*sql))
         .bind(org)
         .bind(by)
