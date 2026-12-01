@@ -388,16 +388,29 @@ async fn modern_lb(
                 continue;
             }
             let conditions = |kind: &str, config: &str| -> Vec<String> {
-                row["RuleConditions"].as_array().into_iter().flatten()
+                row["RuleConditions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
                     .filter(|condition| condition["Type"] == kind)
-                    .flat_map(|condition| condition[config]["Values"].as_array().into_iter().flatten())
-                    .filter_map(Value::as_str).filter(|v| v.len() <= 2048)
-                    .map(|v| if kind == "Host" {v.to_ascii_lowercase()} else {v.to_owned()}).collect()
+                    .flat_map(|condition| {
+                        condition[config]["Values"].as_array().into_iter().flatten()
+                    })
+                    .filter_map(Value::as_str)
+                    .filter(|v| v.len() <= 2048)
+                    .map(|v| {
+                        if kind == "Host" {
+                            v.to_ascii_lowercase()
+                        } else {
+                            v.to_owned()
+                        }
+                    })
+                    .collect()
             };
             let binding = Binding {
                 kind: "rule",
-                hosts: conditions("Host","HostConfig"),
-                paths: conditions("Path","PathConfig"),
+                hosts: conditions("Host", "HostConfig"),
+                paths: conditions("Path", "PathConfig"),
                 listener_id: Some(listener_id.into()),
                 rule_id: Some(id.into()),
                 rule_status: field(&row, "RuleStatus").map(str::to_owned),

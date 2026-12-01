@@ -101,26 +101,56 @@ pub async fn launch_billing_import(
     triggered_by: &str,
     days: i64,
 ) -> AppResult<Option<JobRow>> {
-    launch_scoped_import(state,crate::modules::cloud::collection::CollectionScope::Organization(org_id),account_id,triggered_by,days).await
+    launch_scoped_import(
+        state,
+        crate::modules::cloud::collection::CollectionScope::Organization(org_id),
+        account_id,
+        triggered_by,
+        days,
+    )
+    .await
 }
 
 pub(crate) async fn launch_scoped_import(
-    state:&AppState, scope:crate::modules::cloud::collection::CollectionScope,account_id:Uuid,triggered_by:&str,days:i64,
+    state: &AppState,
+    scope: crate::modules::cloud::collection::CollectionScope,
+    account_id: Uuid,
+    triggered_by: &str,
+    days: i64,
 ) -> AppResult<Option<JobRow>> {
-    let (mut tx,account)=scope.begin(&state.db,account_id).await?;
-    if !account.is_active { return Err(AppError::NotFound("Cloud account not found or inactive".into())); }
-    if !matches!(normalize_provider(&account.provider),"aws"|"alibaba") {
-        return Err(AppError::Validation("Unsupported provider for billing import".into()));
+    let (mut tx, account) = scope.begin(&state.db, account_id).await?;
+    if !account.is_active {
+        return Err(AppError::NotFound(
+            "Cloud account not found or inactive".into(),
+        ));
     }
-    if let Some(existing)=jobs::find_active_job(&mut *tx,account_id,jobs::KIND_BILLING_IMPORT).await? {
-        if triggered_by==jobs::TRIGGERED_BY_SCHEDULER { return Ok(None); }
+    if !matches!(normalize_provider(&account.provider), "aws" | "alibaba") {
+        return Err(AppError::Validation(
+            "Unsupported provider for billing import".into(),
+        ));
+    }
+    if let Some(existing) =
+        jobs::find_active_job(&mut *tx, account_id, jobs::KIND_BILLING_IMPORT).await?
+    {
+        if triggered_by == jobs::TRIGGERED_BY_SCHEDULER {
+            return Ok(None);
+        }
         return Err(billing_conflict_error(existing));
     }
-    let days=days.clamp(1,90);
-    let org_id=account.organization_id;
-    let job=jobs::insert_job(&mut *tx,org_id,account_id,jobs::KIND_BILLING_IMPORT,serde_json::json!({"days":days}),triggered_by).await?;
+    let days = days.clamp(1, 90);
+    let org_id = account.organization_id;
+    let job = jobs::insert_job(
+        &mut *tx,
+        org_id,
+        account_id,
+        jobs::KIND_BILLING_IMPORT,
+        serde_json::json!({"days":days}),
+        triggered_by,
+    )
+    .await?;
     tx.commit().await?;
-    let (provider_raw,credentials_enc,config)=(account.provider,account.credentials_enc,account.config);
+    let (provider_raw, credentials_enc, config) =
+        (account.provider, account.credentials_enc, account.config);
     let worker_state = state.clone();
     tokio::spawn(async move {
         let run = ImportRun {
@@ -325,7 +355,13 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
             if uses_daily_snapshot {
                 let credentials = creds(&state, &credentials_enc);
                 match aliyun_bss::refresh_subscription_costs(
-                    &state, org_id, account_id, job_id, &credentials, &config, days,
+                    &state,
+                    org_id,
+                    account_id,
+                    job_id,
+                    &credentials,
+                    &config,
+                    days,
                 )
                 .await
                 {
@@ -334,12 +370,12 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
                     }
                     Ok(None) => return,
                     Err(error) => {
-                        result["subscription_costs"] = serde_json::json!({"error": error.to_string()});
+                        result["subscription_costs"] =
+                            serde_json::json!({"error": error.to_string()});
                     }
                 }
             }
-            jobs::finalize_job(&state.db, &job, "succeeded", None, result, None)
-            .await;
+            jobs::finalize_job(&state.db, &job, "succeeded", None, result, None).await;
             tracing::info!(job_id = %job_id, inserted, days, "billing import completed");
         }
         Err(e) => {

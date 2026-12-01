@@ -57,18 +57,29 @@ fn valid_name(s: &str) -> bool {
         && s.chars().count() <= 160
         && !s.chars().any(char::is_control)
 }
+struct AuditTarget<'a> {
+    kind: &'a str,
+    id: Uuid,
+    name: &'a str,
+}
 async fn audit(
     conn: &mut PgConnection,
     org: Uuid,
     user: Uuid,
-    kind: &str,
-    id: Uuid,
-    name: &str,
+    target: AuditTarget<'_>,
     action: &str,
     changes: Value,
 ) -> AppResult<()> {
     sqlx::query("INSERT INTO ci_audit_logs(organization_id,user_id,source,operation,resource_type,resource_id,resource_name,field_changes) VALUES($1,$2,'user',$3,$4,$5,$6,$7)")
- .bind(org).bind(user).bind(action).bind(kind).bind(id.to_string()).bind(name).bind(changes).execute(conn).await?;
+        .bind(org)
+        .bind(user)
+        .bind(action)
+        .bind(target.kind)
+        .bind(target.id.to_string())
+        .bind(target.name)
+        .bind(changes)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -225,7 +236,19 @@ pub async fn save_hierarchy(
     validate_layout(&mut tx, ws, &b).await?;
     let version = b.version + 1;
     sqlx::query("INSERT INTO cmdb_catalog_hierarchies(workspace_id,version,layout) VALUES($1,$2,$3) ON CONFLICT(workspace_id) DO UPDATE SET version=excluded.version,layout=excluded.layout,updated_at=now()").bind(ws).bind(version).bind(json!(b)).execute(&mut *tx).await?;
-    audit(&mut tx,org,u,"catalog_hierarchy",ws,"Catalog hierarchy","update",json!({"version":version,"levels":b.levels.len(),"nodes":b.nodes.len(),"placements":b.placements.len()})).await?;
+    audit(
+        &mut tx,
+        org,
+        u,
+        AuditTarget {
+            kind: "catalog_hierarchy",
+            id: ws,
+            name: "Catalog hierarchy",
+        },
+        "update",
+        json!({"version":version,"levels":b.levels.len(),"nodes":b.nodes.len(),"placements":b.placements.len()}),
+    )
+    .await?;
     let data = read_layout(&mut tx, ws).await?;
     tx.commit().await?;
     Ok(Json(json!({"data":data})))

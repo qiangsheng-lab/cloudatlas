@@ -6,38 +6,38 @@
 //!
 //! Run locally: `DATABASE_URL=postgres://cloudatlas:cloudatlas@localhost:5432/cloudatlas_test cargo test --test api_integration_tests`
 
-#[path = "support/workspace_directory.rs"]
-mod workspace_directory;
-#[path = "support/workspace_expenses.rs"]
-mod workspace_expenses;
-#[path = "support/service_ownership.rs"]
-mod service_ownership;
-#[path = "support/network_evidence.rs"]
-mod network_evidence;
-#[path = "support/typed_attributes.rs"]
-mod typed_attributes;
-#[path = "support/dependency_perspective.rs"]
-mod dependency_perspective;
 #[path = "support/business_enums.rs"]
 mod business_enums;
 #[path = "support/business_views.rs"]
 mod business_views;
-#[path = "support/standalone_sets.rs"]
-mod standalone_sets;
-#[path = "support/host_pool.rs"]
-mod host_pool;
+#[path = "support/catalog_blueprints.rs"]
+mod catalog_blueprints;
+#[path = "support/dependency_perspective.rs"]
+mod dependency_perspective;
 #[path = "support/governance.rs"]
 mod governance;
+#[path = "support/host_pool.rs"]
+mod host_pool;
+#[path = "support/network_evidence.rs"]
+mod network_evidence;
 #[path = "support/object_storage.rs"]
 mod object_storage;
 #[path = "support/relation_cardinality.rs"]
 mod relation_cardinality;
-#[path = "support/catalog_blueprints.rs"]
-mod catalog_blueprints;
+#[path = "support/service_ownership.rs"]
+mod service_ownership;
+#[path = "support/standalone_sets.rs"]
+mod standalone_sets;
 #[path = "support/template_revisions.rs"]
 mod template_revisions;
+#[path = "support/typed_attributes.rs"]
+mod typed_attributes;
+#[path = "support/workspace_directory.rs"]
+mod workspace_directory;
 #[path = "support/workspace_environment.rs"]
 mod workspace_environment;
+#[path = "support/workspace_expenses.rs"]
+mod workspace_expenses;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};

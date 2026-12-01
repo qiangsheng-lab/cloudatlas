@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::modules::cloud::adapters::{
-    kubernetes::{K8sNodeInfo, K8sWorkload, K8sWorkloadInventory, KubernetesAdapter, NetworkIdentity},
+    kubernetes::{
+        K8sNodeInfo, K8sWorkload, K8sWorkloadInventory, KubernetesAdapter, NetworkIdentity,
+    },
     AnyAdapter,
 };
 
@@ -307,7 +309,7 @@ pub async fn sync_account(
     adapter: &AnyAdapter,
     config: &Value,
 ) -> AppResult<()> {
-    sync_account_to_pool(db,org_id,account_id,adapter,config,None).await
+    sync_account_to_pool(db, org_id, account_id, adapter, config, None).await
 }
 
 pub(crate) async fn sync_account_to_pool(
@@ -316,14 +318,26 @@ pub(crate) async fn sync_account_to_pool(
     account_id: Uuid,
     adapter: &AnyAdapter,
     config: &Value,
-    directory:Option<Uuid>,
+    directory: Option<Uuid>,
 ) -> AppResult<()> {
     let AnyAdapter::Kubernetes(k) = adapter else {
         return Ok(());
     };
 
     let cluster_name = configured_cluster_name(k, config);
-    sync_cluster_with_network(db,org_id,account_id,k,&cluster_name,config,None,directory).await
+    sync_cluster_with_network(
+        db,
+        k,
+        ClusterSyncScope {
+            org_id,
+            account_id,
+            cluster_name: &cluster_name,
+            directory,
+        },
+        config,
+        None,
+    )
+    .await
 }
 
 pub(crate) fn configured_cluster_name(adapter: &KubernetesAdapter, config: &Value) -> String {
@@ -346,7 +360,19 @@ pub async fn sync_cluster(
     cluster_name: &str,
     config: &Value,
 ) -> AppResult<()> {
-    sync_cluster_with_network(db, org_id, account_id, k, cluster_name, config, None,None).await
+    sync_cluster_with_network(
+        db,
+        k,
+        ClusterSyncScope {
+            org_id,
+            account_id,
+            cluster_name,
+            directory: None,
+        },
+        config,
+        None,
+    )
+    .await
 }
 
 pub(crate) struct AckNetworkScope<'a> {
@@ -356,16 +382,33 @@ pub(crate) struct AckNetworkScope<'a> {
     pub generation: i64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ClusterSyncScope<'a> {
+    pub org_id: Uuid,
+    pub account_id: Uuid,
+    pub cluster_name: &'a str,
+    pub directory: Option<Uuid>,
+}
+
+struct TopologyRun<'a> {
+    scope_key: &'a str,
+    run: Uuid,
+    generation: i64,
+}
+
 pub(crate) async fn sync_cluster_with_network(
     db: &PgPool,
-    org_id: Uuid,
-    account_id: Uuid,
     k: &KubernetesAdapter,
-    cluster_name: &str,
+    scope: ClusterSyncScope<'_>,
     config: &Value,
     ack: Option<AckNetworkScope<'_>>,
-    directory:Option<Uuid>,
 ) -> AppResult<()> {
+    let ClusterSyncScope {
+        org_id,
+        account_id,
+        cluster_name,
+        ..
+    } = scope;
     let cpu_rate = config
         .get("cpu_hourly_cost")
         .and_then(Value::as_f64)
@@ -433,16 +476,15 @@ pub(crate) async fn sync_cluster_with_network(
 
     let cis_created = sync_k8s_cis(
         db,
-        org_id,
-        account_id,
-        cluster_name,
+        scope,
         &nodes,
         &node_network,
         &inventory,
-        &scope_key,
-        run,
-        generation,
-        directory,
+        TopologyRun {
+            scope_key: &scope_key,
+            run,
+            generation,
+        },
     )
     .await?;
 
@@ -467,7 +509,7 @@ pub(crate) async fn sync_cluster_with_network(
             db, org_id, account_id, &ack, &rows, complete,
         )
         .await?;
-        super::ingress_routes::observe(db,org_id,account_id,&ack,k).await?;
+        super::ingress_routes::observe(db, org_id, account_id, &ack, k).await?;
     }
     tracing::info!(
         account_id = %account_id,
@@ -648,21 +690,28 @@ const KIND_RUN_ON: Uuid = uuid::uuid!("30000000-0000-0000-0000-000000000002");
 /// Mirror a cluster's inventory and discovered relationships together.
 async fn sync_k8s_cis(
     db: &PgPool,
-    org_id: Uuid,
-    account_id: Uuid,
-    cluster_name: &str,
+    ClusterSyncScope {
+        org_id,
+        account_id,
+        cluster_name,
+        directory,
+    }: ClusterSyncScope<'_>,
     nodes: &[K8sNodeInfo],
     node_network: &[NetworkIdentity],
     inventory: &K8sWorkloadInventory,
-    scope_key: &str,
-    run: Uuid,
-    generation: i64,
-    directory:Option<Uuid>,
+    TopologyRun {
+        scope_key,
+        run,
+        generation,
+    }: TopologyRun<'_>,
 ) -> AppResult<usize> {
     let real_nodes = real_capacity_nodes(nodes);
     let mut transaction = db.begin().await?;
-    if let Some(pool)=directory{
-        sqlx::query("SELECT set_config('cloudatlas.discovery_pool',$1,true)").bind(pool.to_string()).execute(&mut *transaction).await?;
+    if let Some(pool) = directory {
+        sqlx::query("SELECT set_config('cloudatlas.discovery_pool',$1,true)")
+            .bind(pool.to_string())
+            .execute(&mut *transaction)
+            .await?;
     }
     let mut observations = Vec::new();
     let mut complete = inventory.topology_complete;

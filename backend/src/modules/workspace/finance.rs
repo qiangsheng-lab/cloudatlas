@@ -43,7 +43,9 @@ pub(crate) async fn rightsizing_clusters(
         .collect();
     let local = resource_costs::local_sources(&mut tx, workspace, user).await?;
     if accounts.is_empty() && local.is_empty() {
-        return Err(AppError::Forbidden("Financial read access required for rightsizing".into()));
+        return Err(AppError::Forbidden(
+            "Financial read access required for rightsizing".into(),
+        ));
     }
     let clusters = sqlx::query_scalar(
         "SELECT c.id FROM k8s_clusters c

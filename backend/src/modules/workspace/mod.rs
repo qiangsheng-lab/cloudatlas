@@ -17,27 +17,63 @@ pub mod access;
 pub mod accounts;
 pub mod collection;
 pub mod finance;
+pub mod inventory;
 pub mod resource_costs;
 pub mod storage;
-pub mod inventory;
 pub mod topology;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/workspaces/{ws}/data-flow", get(finance::data_flow))
-        .route("/api/v1/workspaces/{ws}/object-storage",get(storage::overview))
-        .route("/api/v1/workspaces/{ws}/object-storage/bills",get(storage::bills))
-        .route("/api/v1/workspaces/{ws}/object-storage/buckets/{id}",get(storage::detail))
-        .route("/api/v1/workspaces/{ws}/expense-accounts",get(finance::accounts))
-        .route("/api/v1/workspaces/{ws}/expenses",get(finance::list))
-        .route("/api/v1/workspaces/{ws}/expenses/export",get(finance::export))
-        .route("/api/v1/workspaces/{ws}/expenses/resources/{resource_id}/history",get(finance::history))
-        .route("/api/v1/workspaces/{ws}/expenses/{report}",get(finance::report))
-        .route("/api/v1/workspaces/{ws}/billing/import",post(collection::import))
-        .route("/api/v1/workspaces/{ws}/billing/history",get(collection::history))
-        .route("/api/v1/workspaces/{ws}/collection-jobs",get(collection::list_jobs))
-        .route("/api/v1/workspaces/{ws}/collection-jobs/{id}",get(collection::get_job))
-        .route("/api/v1/workspaces/{ws}/collection-jobs/{id}/cancel",post(collection::cancel_job))
+        .route(
+            "/api/v1/workspaces/{ws}/object-storage",
+            get(storage::overview),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/object-storage/bills",
+            get(storage::bills),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/object-storage/buckets/{id}",
+            get(storage::detail),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/expense-accounts",
+            get(finance::accounts),
+        )
+        .route("/api/v1/workspaces/{ws}/expenses", get(finance::list))
+        .route(
+            "/api/v1/workspaces/{ws}/expenses/export",
+            get(finance::export),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/expenses/resources/{resource_id}/history",
+            get(finance::history),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/expenses/{report}",
+            get(finance::report),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/billing/import",
+            post(collection::import),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/billing/history",
+            get(collection::history),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/collection-jobs",
+            get(collection::list_jobs),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/collection-jobs/{id}",
+            get(collection::get_job),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/collection-jobs/{id}/cancel",
+            post(collection::cancel_job),
+        )
         .route(
             "/api/v1/workspaces/{ws}/read-members",
             post(access::add_member),

@@ -110,7 +110,7 @@ pub async fn get(
             'can_edit_catalog',$3::boolean,'can_edit_deployments',$4::boolean,'can_manage_grants',cmdb_maintenance_admin($1,$5))
         "#).bind(s.workspace_id).bind(org).bind(s.editor && writable).bind(writable).bind(user)
         .fetch_one(&mut *tx).await?;
-    data["hierarchy"] = super::catalog_blueprints::read_layout(&mut tx,s.workspace_id).await?;
+    data["hierarchy"] = super::catalog_blueprints::read_layout(&mut tx, s.workspace_id).await?;
     Ok(Json(json!({"data":data})))
 }
 

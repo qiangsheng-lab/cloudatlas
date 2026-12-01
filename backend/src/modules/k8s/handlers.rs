@@ -15,7 +15,11 @@ use crate::{
     state::AppState,
 };
 
-async fn ensure_org_member<'a>(db: impl PgExecutor<'a>, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
+async fn ensure_org_member<'a>(
+    db: impl PgExecutor<'a>,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
         .bind(org_id)
         .bind(user_id)
@@ -32,21 +36,31 @@ pub(crate) enum ReportScope {
 }
 
 impl ReportScope {
-    async fn open(self, state: &AppState, id: Uuid, user: Uuid, cluster: Option<Uuid>)
-        -> AppResult<(Transaction<'static, Postgres>, Vec<Uuid>)>
-    {
+    async fn open(
+        self,
+        state: &AppState,
+        id: Uuid,
+        user: Uuid,
+        cluster: Option<Uuid>,
+    ) -> AppResult<(Transaction<'static, Postgres>, Vec<Uuid>)> {
         match self {
             Self::Organization => {
                 let mut tx = state.db.begin().await?;
                 sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                    .execute(&mut *tx).await?;
+                    .execute(&mut *tx)
+                    .await?;
                 ensure_org_member(&mut *tx, id, user).await?;
-                let ids = sqlx::query_scalar("SELECT id FROM k8s_clusters WHERE organization_id=$1")
-                    .bind(id).fetch_all(&mut *tx).await?;
+                let ids =
+                    sqlx::query_scalar("SELECT id FROM k8s_clusters WHERE organization_id=$1")
+                        .bind(id)
+                        .fetch_all(&mut *tx)
+                        .await?;
                 Ok((tx, ids))
             }
             Self::Workspace => {
-                let (tx, ids) = crate::modules::workspace::finance::rightsizing_clusters(state,id,user).await?;
+                let (tx, ids) =
+                    crate::modules::workspace::finance::rightsizing_clusters(state, id, user)
+                        .await?;
                 if cluster.is_some_and(|cluster| !ids.contains(&cluster)) {
                     return Err(AppError::NotFound("Kubernetes cluster".into()));
                 }
@@ -381,7 +395,9 @@ pub(crate) async fn list_workloads(
     Path(id): Path<Uuid>,
     Query(params): Query<WorkloadListParams>,
 ) -> AppResult<Json<Value>> {
-    let (mut tx, clusters) = access.open(&state, id, claims.user_id()?, params.cluster_id).await?;
+    let (mut tx, clusters) = access
+        .open(&state, id, claims.user_id()?, params.cluster_id)
+        .await?;
     let currency = ReportCurrency::load(
         &mut tx,
         access,
@@ -548,7 +564,9 @@ pub(crate) async fn rightsizing_summary(
     Path(id): Path<Uuid>,
     Query(scope): Query<RightsizingScope>,
 ) -> AppResult<Json<Value>> {
-    let (mut tx, clusters) = access.open(&state, id, claims.user_id()?, scope.cluster_id).await?;
+    let (mut tx, clusters) = access
+        .open(&state, id, claims.user_id()?, scope.cluster_id)
+        .await?;
     let currency = ReportCurrency::load(
         &mut tx,
         access,

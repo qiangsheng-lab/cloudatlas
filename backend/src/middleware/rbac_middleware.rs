@@ -53,7 +53,7 @@ pub fn required_permission(method: &Method, segments: &[&str]) -> Option<Permiss
     if *method == Method::POST && matches!(rest, ["services", _, "ownership", "decisions"]) {
         return None; // Check the business, deployment and action together inside the transaction.
     }
-    if matches!(rest, ["catalog","services",_,"maintenance-grants"]) {
+    if matches!(rest, ["catalog", "services", _, "maintenance-grants"]) {
         return Some(AdminOrg);
     }
     if matches!(rest, ["ci-types", _, "columns"]) {
@@ -133,25 +133,31 @@ fn available_to_scoped_reader(method: &Method, path: &[&str]) -> bool {
     }
     if *method == Method::POST || *method == Method::DELETE {
         return matches!(path, ["cmdb", "views"] | ["cmdb", "views", _])
-            || (*method == Method::POST && matches!(path, ["ci-groups", _, "execute"] | ["services",_,"ownership","decisions"]));
+            || (*method == Method::POST
+                && matches!(
+                    path,
+                    ["ci-groups", _, "execute"] | ["services", _, "ownership", "decisions"]
+                ));
     }
     if *method != Method::GET && *method != Method::HEAD {
         return false;
     }
     match path {
         ["search"]
-        | ["services", _, "ownership"] | ["services", _, "ownership","members" | "history"] | ["cmdb","ownership","reviews"]
+        | ["services", _, "ownership"]
+        | ["services", _, "ownership", "members" | "history"]
+        | ["cmdb", "ownership", "reviews"]
         | ["ci-groups"]
         | ["catalog"]
         | ["ci-types"]
         | ["ci-forest"]
         | ["cis"]
-        | ["cmdb","business-sets",_,"members"]
-        | ["cmdb","network","forwarding"]
-        | ["cmdb","network","edges",_,"evidence"]
+        | ["cmdb", "business-sets", _, "members"]
+        | ["cmdb", "network", "forwarding"]
+        | ["cmdb", "network", "edges", _, "evidence"]
         | ["cis", _, "network-evidence"]
         | ["services", _, "ingress" | "process-instances"]
-        | ["catalog","hierarchy" | "enum-fields"]
+        | ["catalog", "hierarchy" | "enum-fields"]
         | ["cis", "search" | "export"]
         | ["ci-types", _, "attributes" | "field-groups" | "columns"]
         | ["catalog", "activity" | "costs"]

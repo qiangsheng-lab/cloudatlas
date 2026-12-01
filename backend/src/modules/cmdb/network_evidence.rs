@@ -17,7 +17,8 @@ use uuid::Uuid;
 #[derive(serde::Deserialize)]
 pub struct EvidenceQuery {
     deployment_id: Option<Uuid>,
-    #[serde(flatten)] pages: PageQuery,
+    #[serde(flatten)]
+    pages: PageQuery,
 }
 async fn report(
     conn: &mut PgConnection,
@@ -27,14 +28,14 @@ async fn report(
     q: EvidenceQuery,
 ) -> AppResult<Json<Value>> {
     let bounds = q.pages.resolve(25, 100);
-    if let Some(dep)=q.deployment_id {
+    if let Some(dep) = q.deployment_id {
         sqlx::query("SELECT d.id FROM services d JOIN service_cis b ON b.service_id=d.id WHERE d.organization_id=$1 AND d.id=$2 AND d.deleted_at IS NULL AND b.role='ingress' AND b.ci_id=$3")
             .bind(org).bind(dep).bind(ci).fetch_optional(&mut *conn).await?.ok_or_else(||AppError::NotFound("Deployment ingress".into()))?;
     }
     let restricted: bool = sqlx::query_scalar("SELECT current_schema()='cmdb_scoped'")
         .fetch_one(&mut *conn)
         .await?;
-    let restricted=restricted || q.deployment_id.is_some();
+    let restricted = restricted || q.deployment_id.is_some();
     let row=sqlx::query(concat!("WITH ",include_str!("network_members_read.sql"),", visible AS MATERIALIZED (
           SELECT * FROM effective_network_members WHERE lb_ci_id=$2 AND ($3::uuid IS NULL OR edge_id=$3)
             AND (NOT $4 OR effective_resolution='resolved') AND ($7::uuid IS NULL OR EXISTS(SELECT FROM public.cmdb_authorized_routes($1) t WHERE t.deployment_id=$7 AND t.member_id=effective_network_members.id))

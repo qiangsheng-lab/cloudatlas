@@ -1,5 +1,8 @@
 //! Provider registration evidence, immutable ACK target identity and CMDB projection.
-use super::{adapters::DiscoveredResource, relation_sync::RegionCoverage};
+use super::{
+    adapters::DiscoveredResource,
+    relation_sync::{ReconciliationRun, RegionCoverage},
+};
 use crate::{error::AppResult, modules::k8s::pipeline::AckNetworkScope};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool, Row};
@@ -351,10 +354,12 @@ fn forwarding(m: &Member) -> bool {
 
 pub(crate) async fn reconcile_network(
     db: &PgPool,
-    org: Uuid,
-    account: Uuid,
-    run: Uuid,
-    g: i64,
+    ReconciliationRun {
+        org,
+        account,
+        run,
+        generation: g,
+    }: ReconciliationRun,
     cov: &RegionCoverage,
     resources: &[DiscoveredResource],
     writes_ok: bool,
@@ -761,10 +766,12 @@ mod tests {
             async move {
                 reconcile_network(
                     db,
-                    org,
-                    acct,
-                    Uuid::new_v4(),
-                    generation,
+                    ReconciliationRun {
+                        org,
+                        account: acct,
+                        run: Uuid::new_v4(),
+                        generation: generation,
+                    },
                     network,
                     &items,
                     true,
@@ -874,10 +881,12 @@ mod tests {
         };
         reconcile_network(
             &db,
-            org,
-            acct,
-            Uuid::new_v4(),
-            17,
+            ReconciliationRun {
+                org,
+                account: acct,
+                run: Uuid::new_v4(),
+                generation: 17,
+            },
             &partial,
             &[],
             true,

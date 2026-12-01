@@ -77,9 +77,11 @@ pub async fn create_template(
         &mut tx,
         org,
         u,
-        "cluster_template",
-        id,
-        &b.name,
+        AuditTarget {
+            kind: "cluster_template",
+            id,
+            name: &b.name,
+        },
         "create",
         json!({"name":b.name}),
     )
@@ -156,9 +158,11 @@ pub async fn publish(
         &mut tx,
         org,
         u,
-        "cluster_template",
-        id,
-        &name,
+        AuditTarget {
+            kind: "cluster_template",
+            id,
+            name: &name,
+        },
         "publish",
         json!({"revision":n,"modules":modules}),
     )
@@ -184,6 +188,14 @@ async fn service_templates(
 struct Plan {
     report: Value,
     updates: Vec<(Uuid, Uuid, Option<Uuid>)>,
+}
+#[derive(sqlx::FromRow)]
+struct PriorCluster {
+    organization_id: Uuid,
+    revision_id: Uuid,
+    name: String,
+    template_id: Uuid,
+    modules: sqlx::types::Json<Vec<Module>>,
 }
 async fn plan(
     db: &mut PgConnection,
@@ -253,10 +265,18 @@ async fn plan(
     let mut updates = Vec::new();
     let mut blocked = false;
     for t in targets {
-        let prior:Option<(Uuid,Uuid,String,Uuid,sqlx::types::Json<Vec<Module>>)>=sqlx::query_as("SELECT i.organization_id,i.revision_id,i.name,r.template_id,r.modules FROM cmdb_cluster_instances i JOIN cmdb_cluster_template_revisions r ON r.id=i.revision_id WHERE i.id=$1").bind(t.id).fetch_optional(&mut *db).await?;
+        let prior = sqlx::query_as::<_, PriorCluster>(
+            "SELECT i.organization_id,i.revision_id,i.name,r.template_id,r.modules
+             FROM cmdb_cluster_instances i
+             JOIN cmdb_cluster_template_revisions r ON r.id=i.revision_id
+             WHERE i.id=$1",
+        )
+        .bind(t.id)
+        .fetch_optional(&mut *db)
+        .await?;
         if prior
             .as_ref()
-            .is_some_and(|p| p.0 != org || p.3 != template)
+            .is_some_and(|p| p.organization_id != org || p.template_id != template)
         {
             return Err(absent());
         }
@@ -293,7 +313,7 @@ async fn plan(
                     .map_err(|_| invalid("Invalid current revision"))?;
             let old_module = prior
                 .as_ref()
-                .and_then(|p| p.4 .0.iter().find(|row| row.key == m.key));
+                .and_then(|p| p.modules.0.iter().find(|row| row.key == m.key));
             let metadata_changed = old_module.is_some_and(|row| {
                 row.name != m.name
                     || row.service_revision_id != rev
@@ -316,14 +336,20 @@ async fn plan(
                 let affected = affected_instances(db, org, Some(*dep), None, None).await?;
                 let label = prior
                     .as_ref()
-                    .and_then(|p| p.4 .0.iter().find(|m| m.key == *key))
+                    .and_then(|p| p.modules.0.iter().find(|m| m.key == *key))
                     .map(|m| &m.name);
                 slots.push(
                     json!({"key":key,"name":label,"deployment_id":dep,"action":"remove","instances":affected}),
                 )
             }
         }
-        reports.push(json!({"id":t.id,"name":t.name,"previous_name":prior.as_ref().map(|p|&p.2),"previous_revision":prior.map(|p|p.1),"modules":slots}));
+        reports.push(json!({
+            "id": t.id,
+            "name": t.name,
+            "previous_name": prior.as_ref().map(|p| &p.name),
+            "previous_revision": prior.as_ref().map(|p| p.revision_id),
+            "modules": slots,
+        }));
     }
     let fingerprint = hex::encode(Sha256::digest(
         json!([org, revision, &reports]).to_string().as_bytes(),
@@ -420,7 +446,19 @@ pub async fn apply(
             }
             sqlx::query("INSERT INTO workspace_service_deployments(organization_id,workspace_id,catalog_service_id,deployment_id) SELECT e.organization_id,e.workspace_id,s.id,$3 FROM workspace_environments e JOIN workspace_services s USING(workspace_id) WHERE e.organization_id=$1 AND s.id=$2")
                 .bind(org).bind(spec.catalog_service_id).bind(deployment).execute(&mut *tx).await?;
-            audit(&mut tx,org,u,"service",deployment,&spec.name,"create",json!({"catalog_service_id":spec.catalog_service_id,"cluster_revision":rev,"operation_id":b.operation_id})).await?;
+            audit(
+                &mut tx,
+                org,
+                u,
+                AuditTarget {
+                    kind: "service",
+                    id: deployment,
+                    name: &spec.name,
+                },
+                "create",
+                json!({"catalog_service_id":spec.catalog_service_id,"cluster_revision":rev,"operation_id":b.operation_id}),
+            )
+            .await?;
         }
         let assigned=sqlx::query("INSERT INTO cmdb_cluster_instances(organization_id,id,revision_id,name) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET revision_id=excluded.revision_id,name=excluded.name WHERE cmdb_cluster_instances.organization_id=excluded.organization_id").bind(org).bind(t.id).bind(rev).bind(&t.name).execute(&mut *tx).await?;
         if assigned.rows_affected() != 1 {
@@ -437,16 +475,30 @@ pub async fn apply(
     }
     for (dep, revision, old) in p.updates {
         sqlx::query("INSERT INTO service_deployment_revisions(organization_id,deployment_id,revision_id,applied_by) VALUES($1,$2,$3,$4) ON CONFLICT(deployment_id) DO UPDATE SET revision_id=excluded.revision_id,applied_by=excluded.applied_by,applied_at=now()").bind(org).bind(dep).bind(revision).bind(u).execute(&mut *tx).await?;
-        audit(&mut tx,org,u,"service",dep,"Cluster deployment","apply",json!({"cluster_revision":rev,"previous_revision":old,"revision_id":revision,"operation_id":b.operation_id})).await?;
+        audit(
+            &mut tx,
+            org,
+            u,
+            AuditTarget {
+                kind: "service",
+                id: dep,
+                name: "Cluster deployment",
+            },
+            "apply",
+            json!({"cluster_revision":rev,"previous_revision":old,"revision_id":revision,"operation_id":b.operation_id}),
+        )
+        .await?;
     }
     let response = json!({"applied":b.targets.len(),"operation_id":b.operation_id,"revision_id":rev,"targets":p.report["targets"]});
     audit(
         &mut tx,
         org,
         u,
-        "cluster_template",
-        id,
-        "Cluster sync",
+        AuditTarget {
+            kind: "cluster_template",
+            id,
+            name: "Cluster sync",
+        },
         "apply",
         response.clone(),
     )

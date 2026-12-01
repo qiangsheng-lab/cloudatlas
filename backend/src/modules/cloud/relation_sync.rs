@@ -61,12 +61,22 @@ fn single_reference(meta: &Value, key: &str) -> Result<Vec<String>, &'static str
         .ok_or("field_missing")
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ReconciliationRun {
+    pub org: Uuid,
+    pub account: Uuid,
+    pub run: Uuid,
+    pub generation: i64,
+}
+
 pub(crate) async fn reconcile_region(
     db: &PgPool,
-    org: Uuid,
-    account: Uuid,
-    run: Uuid,
-    generation: i64,
+    ReconciliationRun {
+        org,
+        account,
+        run,
+        generation,
+    }: ReconciliationRun,
     coverage: &RegionCoverage,
     resources: &[DiscoveredResource],
     writes_complete: bool,
@@ -319,10 +329,12 @@ mod tests {
         let gen = |n| n as i64;
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(1),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(1),
+            },
             &coverage,
             &[snapshot("d1")],
             true,
@@ -341,10 +353,12 @@ mod tests {
         let d2 = asset(&db, org, account, "cloud_volume", "d2").await;
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(2),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(2),
+            },
             &coverage,
             &[snapshot("d1")],
             true,
@@ -371,10 +385,12 @@ mod tests {
         assert_eq!(manual(d1).await.unwrap(), edge);
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(3),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(3),
+            },
             &coverage,
             &[snapshot("d2")],
             true,
@@ -412,10 +428,12 @@ mod tests {
         assert!(withdrew);
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(4),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(4),
+            },
             &coverage,
             &[snapshot("d2")],
             true,
@@ -434,10 +452,12 @@ mod tests {
         );
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(5),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(5),
+            },
             &coverage,
             &[],
             false,
@@ -448,10 +468,12 @@ mod tests {
         assert_eq!(status, "review");
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(3),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(3),
+            },
             &coverage,
             &[],
             true,
@@ -461,10 +483,12 @@ mod tests {
         assert_eq!(edges(&db, org).await, 1);
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            gen(6),
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: gen(6),
+            },
             &coverage,
             &[],
             true,
@@ -513,10 +537,12 @@ mod tests {
         };
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            7,
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: 7,
+            },
             &complete,
             &inputs,
             true,
@@ -534,9 +560,20 @@ mod tests {
             backends_complete: false,
             ..complete
         };
-        reconcile_region(&db, org, account, Uuid::new_v4(), 8, &partial, &[], true)
-            .await
-            .unwrap();
+        reconcile_region(
+            &db,
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: 8,
+            },
+            &partial,
+            &[],
+            true,
+        )
+        .await
+        .unwrap();
         let count=sqlx::query_scalar::<_,i64>("SELECT count(*) FROM ci_instance_associations WHERE organization_id=$1 AND dst_ci_id=$2")
             .bind(org).bind(instance).fetch_one(&db).await.unwrap();
         assert_eq!(count, 1);
@@ -546,10 +583,12 @@ mod tests {
         };
         reconcile_region(
             &db,
-            org,
-            account,
-            Uuid::new_v4(),
-            9,
+            ReconciliationRun {
+                org,
+                account,
+                run: Uuid::new_v4(),
+                generation: 9,
+            },
             &authoritative,
             &[],
             true,

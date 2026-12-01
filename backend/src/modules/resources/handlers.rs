@@ -707,7 +707,8 @@ pub async fn global_search(
     Path(org_id): Path<Uuid>,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
-    let mut tx = crate::modules::cmdb::scoped_read::begin(&state.db,org_id,claims.user_id()?).await?;
+    let mut tx =
+        crate::modules::cmdb::scoped_read::begin(&state.db, org_id, claims.user_id()?).await?;
 
     let query = q.get("q").cloned().unwrap_or_default();
     let pattern = format!("%{}%", query.to_lowercase());
@@ -774,8 +775,13 @@ pub async fn global_search(
             .collect::<Vec<_>>()),
     );
 
-    if sqlx::query_scalar::<_, bool>("SELECT current_schema()='cmdb_scoped'").fetch_one(&mut *tx).await? {
-        for section in ["resources", "recommendations", "pools"] { result.insert(section.into(), json!([])); }
+    if sqlx::query_scalar::<_, bool>("SELECT current_schema()='cmdb_scoped'")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        for section in ["resources", "recommendations", "pools"] {
+            result.insert(section.into(), json!([]));
+        }
         return Ok(Json(json!({"data":result, "query":query})));
     }
     // Resources

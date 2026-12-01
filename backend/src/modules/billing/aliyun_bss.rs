@@ -163,20 +163,15 @@ impl AliyunBssClient {
         params: BTreeMap<String, String>,
     ) -> Result<Value, (AppError, bool)> {
         let url = self.signed_url(endpoint, action, version, params);
-        let resp = self
-            .http
-            .post(&url)
-            .send()
-            .await
-            .map_err(|error| {
-                let retryable = !error.is_builder()
-                    && !error.is_redirect()
-                    && (error.is_timeout() || error.is_connect() || error.is_request());
-                (
-                    AppError::Cloud(format!("Aliyun {action}: {}", error.without_url())),
-                    retryable,
-                )
-            })?;
+        let resp = self.http.post(&url).send().await.map_err(|error| {
+            let retryable = !error.is_builder()
+                && !error.is_redirect()
+                && (error.is_timeout() || error.is_connect() || error.is_request());
+            (
+                AppError::Cloud(format!("Aliyun {action}: {}", error.without_url())),
+                retryable,
+            )
+        })?;
         let status = resp.status();
         let retry_status = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
         let body: Value = resp.json().await.map_err(|error| {

@@ -39,51 +39,87 @@ async fn source(db: &PgPool, org: Uuid, name: &str, cost: i32) -> (Uuid, Uuid) {
 
 #[tokio::test]
 async fn rightsizing_uses_the_same_granted_clusters_for_lists_totals_and_workloads() {
-    let Some((app, db)) = setup().await else { return };
+    let Some((app, db)) = setup().await else {
+        return;
+    };
     let (user, token) = identity(&app).await;
     let (_, other) = identity(&app).await;
     let pre = organization(&app, &token).await;
     let prod = organization(&app, &other).await;
-    let ws: Uuid = sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES($1) RETURNING id")
-        .bind(pre.to_string()).fetch_one(&db).await.unwrap();
+    let ws: Uuid =
+        sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES($1) RETURNING id")
+            .bind(pre.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
     sqlx::query("INSERT INTO workspace_environments VALUES($1,$3,'pre'),($2,$3,'prod')")
-        .bind(pre).bind(prod).bind(ws).execute(&db).await.unwrap();
+        .bind(pre)
+        .bind(prod)
+        .bind(ws)
+        .execute(&db)
+        .await
+        .unwrap();
     let (a, _) = source(&db, pre, "Pre", 1).await;
     let (b, _) = source(&db, prod, "Prod", 1).await;
     let (hidden, _) = source(&db, prod, "Summary only", 1).await;
-    sqlx::query("INSERT INTO workspace_account_readers(workspace_id,user_id,account_id) VALUES($1,$2,$3)")
-        .bind(ws).bind(user).bind(hidden).execute(&db).await.unwrap();
-    sqlx::query("INSERT INTO workspace_expense_readers(workspace_id,user_id,account_id) VALUES($1,$2,$3)")
-        .bind(ws).bind(user).bind(b).execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_account_readers(workspace_id,user_id,account_id) VALUES($1,$2,$3)",
+    )
+    .bind(ws)
+    .bind(user)
+    .bind(hidden)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_expense_readers(workspace_id,user_id,account_id) VALUES($1,$2,$3)",
+    )
+    .bind(ws)
+    .bind(user)
+    .bind(b)
+    .execute(&db)
+    .await
+    .unwrap();
     let east = Uuid::new_v4();
     let west = Uuid::new_v4();
     let private = Uuid::new_v4();
-    sqlx::query("INSERT INTO k8s_clusters(id,organization_id,cloud_account_id,name) VALUES
+    sqlx::query(
+        "INSERT INTO k8s_clusters(id,organization_id,cloud_account_id,name) VALUES
         ($1,$4,$6,'shared'),($2,$5,$7,'shared'),($3,$5,$8,'private'),
         (gen_random_uuid(),$4,NULL,'unmeasured'),(gen_random_uuid(),$5,NULL,'other-local'),
-        (gen_random_uuid(),$4,$7,'mismatched-source')")
-        .bind(east).bind(west).bind(private).bind(pre).bind(prod).bind(a).bind(b).bind(hidden)
-        .execute(&db).await.unwrap();
+        (gen_random_uuid(),$4,$7,'mismatched-source')",
+    )
+    .bind(east)
+    .bind(west)
+    .bind(private)
+    .bind(pre)
+    .bind(prod)
+    .bind(a)
+    .bind(b)
+    .bind(hidden)
+    .execute(&db)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO k8s_workload_metrics(organization_id,cluster_id,namespace,workload_name,potential_savings) VALUES
         ($1,$3,'common','pre-api',2),($2,$4,'common','prod-api',3),($2,$5,'private','private-api',90),
         ($1,$4,'private','mismatched-metric',100)")
         .bind(pre).bind(prod).bind(east).bind(west).bind(private).execute(&db).await.unwrap();
     let root = format!("/api/v1/workspaces/{ws}/k8s");
     let ok = StatusCode::OK;
-    let clusters = get(&app,&token,&format!("{root}/clusters?per_page=1"),ok).await;
-    assert_eq!(clusters["meta"]["total"],3);
-    assert_eq!(clusters["data"][0]["account_name"],"Prod");
-    assert_eq!(clusters["data"][0]["namespaces"],json!(["common"]));
-    let all = get(&app,&token,&format!("{root}/summary"),ok).await;
-    assert_eq!(all["cluster_count"],3);
-    assert_eq!(all["workload_count"],2);
-    assert_eq!(all["total_savings"],5.0);
+    let clusters = get(&app, &token, &format!("{root}/clusters?per_page=1"), ok).await;
+    assert_eq!(clusters["meta"]["total"], 3);
+    assert_eq!(clusters["data"][0]["account_name"], "Prod");
+    assert_eq!(clusters["data"][0]["namespaces"], json!(["common"]));
+    let all = get(&app, &token, &format!("{root}/summary"), ok).await;
+    assert_eq!(all["cluster_count"], 3);
+    assert_eq!(all["workload_count"], 2);
+    assert_eq!(all["total_savings"], 5.0);
     let filter = format!("?cluster_id={west}&namespace=common");
-    let summary = get(&app,&token,&format!("{root}/summary{filter}"),ok).await;
-    let workloads = get(&app,&token,&format!("{root}/workloads{filter}"),ok).await;
-    assert_eq!(summary["workload_count"],workloads["meta"]["total"]);
-    assert_eq!(summary["total_savings"],3.0);
-    assert_eq!(workloads["data"][0]["workload_name"],"prod-api");
+    let summary = get(&app, &token, &format!("{root}/summary{filter}"), ok).await;
+    let workloads = get(&app, &token, &format!("{root}/workloads{filter}"), ok).await;
+    assert_eq!(summary["workload_count"], workloads["meta"]["total"]);
+    assert_eq!(summary["total_savings"], 3.0);
+    assert_eq!(workloads["data"][0]["workload_name"], "prod-api");
 
     sqlx::query("UPDATE organizations SET settings=jsonb_build_object('currency','CNY') WHERE id IN ($1,$2)")
         .bind(pre).bind(prod).execute(&db).await.unwrap();
@@ -297,14 +333,35 @@ async fn rightsizing_uses_the_same_granted_clusters_for_lists_totals_and_workloa
         json!([{"currency":"USD","total_cost":4,"total_savings":3,"missing_rate_count":0}])
     );
 
-    for endpoint in ["summary","workloads"] {
-        get(&app,&token,&format!("{root}/{endpoint}?cluster_id={private}"),StatusCode::NOT_FOUND).await;
-        get(&app,&token,&format!("{root}/{endpoint}?currency_mode=organization&cluster_id={private}"),StatusCode::NOT_FOUND).await;
+    for endpoint in ["summary", "workloads"] {
+        get(
+            &app,
+            &token,
+            &format!("{root}/{endpoint}?cluster_id={private}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        get(
+            &app,
+            &token,
+            &format!("{root}/{endpoint}?currency_mode=organization&cluster_id={private}"),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
     }
     sqlx::query("DELETE FROM workspace_expense_readers WHERE workspace_id=$1 AND user_id=$2 AND account_id=$3")
         .bind(ws).bind(user).bind(b).execute(&db).await.unwrap();
-    assert_eq!(get(&app,&token,&format!("{root}/clusters"),ok).await["meta"]["total"],2);
-    get(&app,&token,&format!("{root}/workloads{filter}"),StatusCode::NOT_FOUND).await;
+    assert_eq!(
+        get(&app, &token, &format!("{root}/clusters"), ok).await["meta"]["total"],
+        2
+    );
+    get(
+        &app,
+        &token,
+        &format!("{root}/workloads{filter}"),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -46,19 +46,32 @@ async fn write_access(s: &AppState, org: Uuid, actor: Uuid) -> AppResult<()> {
     ensure_whole_environment(&s.db, actor, org).await?;
     require_permission(&s.db, actor, org, Permission::ManageCmdb).await
 }
+struct AuditTarget<'a> {
+    kind: &'a str,
+    id: Uuid,
+    ci: Option<Uuid>,
+    name: &'a str,
+}
 async fn audit(
     db: &mut PgConnection,
     org: Uuid,
     actor: Uuid,
-    kind: &str,
-    id: Uuid,
-    ci: Option<Uuid>,
-    name: &str,
+    target: AuditTarget<'_>,
     action: &str,
     details: Value,
 ) -> AppResult<()> {
     sqlx::query("INSERT INTO ci_audit_logs(ci_id,organization_id,user_id,operation,source,resource_type,resource_id,resource_name,field_changes)
-        VALUES($1,$2,$3,$4,'user',$5,$6,$7,$8)").bind(ci).bind(org).bind(actor).bind(action).bind(kind).bind(id.to_string()).bind(name).bind(details).execute(db).await?;
+        VALUES($1,$2,$3,$4,'user',$5,$6,$7,$8)")
+        .bind(target.ci)
+        .bind(org)
+        .bind(actor)
+        .bind(action)
+        .bind(target.kind)
+        .bind(target.id.to_string())
+        .bind(target.name)
+        .bind(details)
+        .execute(db)
+        .await?;
     Ok(())
 }
 fn problem(message: &str) -> AppError {
@@ -178,10 +191,12 @@ pub async fn put_directory(
         &mut tx,
         org,
         actor,
-        "host_directory",
-        id,
-        None,
-        name,
+        AuditTarget {
+            kind: "host_directory",
+            id,
+            ci: None,
+            name,
+        },
         if b.id.is_some() { "update" } else { "create" },
         json!({"name":name}),
     )
@@ -215,10 +230,12 @@ pub async fn delete_directory(
         &mut tx,
         org,
         actor,
-        "host_directory",
-        id,
-        None,
-        &name,
+        AuditTarget {
+            kind: "host_directory",
+            id,
+            ci: None,
+            name: &name,
+        },
         "delete",
         json!({"name":name}),
     )
@@ -287,10 +304,12 @@ pub async fn put_rule(
         &mut tx,
         org,
         actor,
-        "host_attribute_rule",
-        id,
-        None,
-        "",
+        AuditTarget {
+            kind: "host_attribute_rule",
+            id,
+            ci: None,
+            name: "",
+        },
         "update",
         json!({"attributes":b.attributes,"deployment":b.deployment_id,"template":b.template_id}),
     )
@@ -317,10 +336,12 @@ pub async fn delete_rule(
         &mut tx,
         org,
         actor,
-        "host_attribute_rule",
-        id,
-        None,
-        "",
+        AuditTarget {
+            kind: "host_attribute_rule",
+            id,
+            ci: None,
+            name: "",
+        },
         "delete",
         old,
     )

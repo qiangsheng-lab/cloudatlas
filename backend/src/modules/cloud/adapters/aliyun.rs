@@ -747,10 +747,15 @@ impl AliyunAdapter {
     /// ACK clusters → `k8s_cluster` discovery records (global API, one call).
     async fn discover_ack_clusters(&self) -> AppResult<Vec<DiscoveredResource>> {
         let body = self.fetch_ack_clusters().await?;
-        let clusters = body.as_array().ok_or_else(||AppError::Cloud("Malformed ACK cluster list".into()))?;
+        let clusters = body
+            .as_array()
+            .ok_or_else(|| AppError::Cloud("Malformed ACK cluster list".into()))?;
         let mut out = Vec::with_capacity(clusters.len());
         for c in clusters {
-            let cluster_id=c["cluster_id"].as_str().filter(|id|!id.is_empty()).ok_or_else(||AppError::Cloud("ACK cluster missing its native ID".into()))?;
+            let cluster_id = c["cluster_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| AppError::Cloud("ACK cluster missing its native ID".into()))?;
             let name = c["name"].as_str().unwrap_or(cluster_id);
             out.push(DiscoveredResource {
                 cloud_resource_id: format!("ack:{cluster_id}"),

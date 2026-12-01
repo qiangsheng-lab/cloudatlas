@@ -1760,7 +1760,7 @@ pub async fn list_dynamic_groups(
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
 ) -> AppResult<Json<Value>> {
     let user_id = claims.user_id()?;
-    let mut tx=super::scoped_read::begin(&state.db,org_id,user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, user_id).await?;
 
     let bounds = page.resolve(50, 200);
 
@@ -1919,7 +1919,7 @@ pub async fn execute_dynamic_group(
     axum::extract::Query(page): axum::extract::Query<crate::utils::pagination::PageQuery>,
 ) -> AppResult<(axum::http::StatusCode, Json<Value>)> {
     let user_id = claims.user_id()?;
-    let mut tx=super::scoped_read::begin(&state.db,org_id,user_id).await?;
+    let mut tx = super::scoped_read::begin(&state.db, org_id, user_id).await?;
 
     let group = sqlx::query(
         "SELECT id, ci_type_id, conditions FROM ci_dynamic_groups WHERE id = $1 AND organization_id = $2",
@@ -3307,8 +3307,8 @@ pub async fn run_dynamic_group_sql(
     limit: i64,
     offset: i64,
 ) -> AppResult<(Vec<Value>, i64)> {
-    let mut conn=db.acquire().await?;
-    run_dynamic_group_on(&mut conn,org_id,conditions,ci_type_id,limit,offset).await
+    let mut conn = db.acquire().await?;
+    run_dynamic_group_on(&mut conn, org_id, conditions, ci_type_id, limit, offset).await
 }
 
 async fn run_dynamic_group_on(

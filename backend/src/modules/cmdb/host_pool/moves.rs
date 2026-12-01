@@ -381,8 +381,24 @@ async fn apply_one(
                 sqlx::query("UPDATE cis SET meta=$3 WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL").bind(org).bind(ci).bind(&p.meta).execute(&mut *tx).await?;
             }
             if move_needed || changed {
-                audit(&mut tx,org,actor,"host_placement",ci,Some(ci),h["name"].as_str().unwrap_or(""),if b.action=="reapply"{"host_attributes"}else{"host_move"},
-                json!({"operation_id":op,"ci_id":ci,"name":h["name"],"before":p.summary["before"],"after":if b.action=="reapply"{p.summary["before"].clone()}else{dest.clone()},"rule_target":dest,"changes":p.summary["changes"]})).await?;
+                audit(
+                    &mut tx,
+                    org,
+                    actor,
+                    AuditTarget {
+                        kind: "host_placement",
+                        id: ci,
+                        ci: Some(ci),
+                        name: h["name"].as_str().unwrap_or(""),
+                    },
+                    if b.action == "reapply" {
+                        "host_attributes"
+                    } else {
+                        "host_move"
+                    },
+                    json!({"operation_id":op,"ci_id":ci,"name":h["name"],"before":p.summary["before"],"after":if b.action=="reapply"{p.summary["before"].clone()}else{dest.clone()},"rule_target":dest,"changes":p.summary["changes"]}),
+                )
+                .await?;
             }
             result =
                 json!({"ci_id":ci,"status":if changed||move_needed{"applied"}else{"unchanged"}});

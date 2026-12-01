@@ -122,10 +122,17 @@ pub(super) fn router() -> Router<AppState> {
             "/api/v1/orgs/{org_id}/demo-data",
             post(resources::handlers::seed_demo_data),
         )
-        .nest("/api/v1/workspaces/{ws}/k8s",
-            reports.clone().layer(Extension(k8s::handlers::ReportScope::Workspace)))
-        .nest("/api/v1/orgs/{org_id}/k8s",
-            reports.layer(Extension(k8s::handlers::ReportScope::Organization))
+        .nest(
+            "/api/v1/workspaces/{ws}/k8s",
+            reports
+                .clone()
+                .layer(Extension(k8s::handlers::ReportScope::Workspace)),
+        )
+        .nest(
+            "/api/v1/orgs/{org_id}/k8s",
+            reports
+                .layer(Extension(k8s::handlers::ReportScope::Organization))
                 .route("/clusters", post(k8s::handlers::upsert_cluster))
-                .route("/workloads", post(k8s::handlers::upsert_workload)))
+                .route("/workloads", post(k8s::handlers::upsert_workload)),
+        )
 }

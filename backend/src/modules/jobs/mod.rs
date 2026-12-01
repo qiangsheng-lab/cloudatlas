@@ -223,10 +223,14 @@ pub async fn report_progress(
 /// Cancel endpoint write: flips pending/running to terminal `cancelled`.
 /// Rowcount 0 ⇒ already terminal ⇒ the caller answers 409.
 pub async fn cancel_job_row(db: &PgPool, org_id: Uuid, job_id: Uuid) -> bool {
-    try_cancel_job(db,org_id,job_id).await.unwrap_or(false)
+    try_cancel_job(db, org_id, job_id).await.unwrap_or(false)
 }
 
-pub(crate) async fn try_cancel_job<'e>(db: impl sqlx::PgExecutor<'e>, org_id:Uuid,job_id:Uuid) -> AppResult<bool> {
+pub(crate) async fn try_cancel_job<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    org_id: Uuid,
+    job_id: Uuid,
+) -> AppResult<bool> {
     Ok(sqlx::query(
         r#"UPDATE sync_jobs
            SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
@@ -235,7 +239,10 @@ pub(crate) async fn try_cancel_job<'e>(db: impl sqlx::PgExecutor<'e>, org_id:Uui
     )
     .bind(job_id)
     .bind(org_id)
-    .execute(db).await?.rows_affected()>0)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0)
 }
 
 // ─── Terminal fan-out (§4.7) ──────────────────────────────────────────────────
