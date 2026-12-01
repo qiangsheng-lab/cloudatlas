@@ -6,10 +6,10 @@ test.describe('Cost Map reporting', () => {
 
   test('distinguishes an outage from an empty report and uses UTC dates and workspace currency', async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-11-17T09:00:00Z'));
-    await page.route('**/api/v1/organizations', async (route) => {
+    await page.route('**/api/v1/workspaces/context', async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      for (const org of body.data) {
+      for (const org of body.data.organizations) {
         org.settings = { ...org.settings, currency: 'EUR' };
       }
       await route.fulfill({ response, json: body });
@@ -68,33 +68,62 @@ test.describe('Cost Map reporting', () => {
   });
 });
 
-test('Kubernetes estimates retain their USD pricing in a CNY workspace', async ({ page }) => {
-  await page.route('**/api/v1/organizations', async route => {
+test('Kubernetes shows CNY savings for all clusters and the selected production cluster', async ({ page }) => {
+  await page.route('**/api/v1/workspaces/context', async route => {
     const response = await route.fetch();
     const body = await response.json();
-    for (const org of body.data) org.settings = { ...org.settings, currency: 'CNY' };
+    for (const org of body.data.organizations) org.settings = { ...org.settings, currency: 'USD' };
     await route.fulfill({ response, json: body });
   });
-  await page.route('**/k8s/summary', route => route.fulfill({ json: {
-    cluster_count: 1, namespace_count: 1, workload_count: 1, total_cost: 32.85, total_savings: 6.25,
-    cluster_totals: { prod: { workload_count: 1, total_savings: 6.25 } },
-    top_namespaces: [{ namespace: 'payments', cluster_id: 'prod', workload_count: 1, potential_savings: 6.25 }],
+  const estimates = [
+    { id: 'prod', name: 'Production', namespace: 'payments', cost: 32.85, savings: 6.25 },
+    { id: 'pre', name: 'Staging', namespace: 'staging', cost: 20, savings: 4.25 },
+  ];
+  await page.route('**/k8s/summary?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('currency_mode')).toBe('organization');
+    const clusterId = params.get('cluster_id');
+    const scope = estimates.filter(cluster => !clusterId || cluster.id === clusterId);
+    return route.fulfill({ json: {
+      cluster_count: scope.length, workload_count: scope.length, evaluated_workload_count: scope.length,
+      currency_totals: [{
+        currency: 'CNY', total_cost: scope.reduce((total, cluster) => total + cluster.cost, 0),
+        total_savings: scope.reduce((total, cluster) => total + cluster.savings, 0), missing_rate_count: 0,
+      }],
+      cluster_totals: Object.fromEntries(scope.map(cluster => [cluster.id, {
+        currency: 'CNY', workload_count: 1, evaluated_workload_count: 1, total_savings: cluster.savings,
+      }])),
+      top_namespaces: scope.map(cluster => ({
+        currency: 'CNY', cluster_id: cluster.id, namespace: cluster.namespace, potential_savings: cluster.savings,
+      })),
+    } });
+  });
+  await page.route('**/k8s/clusters', route => route.fulfill({ json: {
+    data: estimates.map(({ id, name, namespace }) => ({ id, name, namespaces: [namespace] })),
+    meta: { total: estimates.length, total_pages: 1, per_page: 50 },
   } }));
-  await page.route('**/k8s/clusters', route => route.fulfill({ json: { data: [
-    { id: 'prod', name: 'Production', namespaces: ['payments'], workload_count: 1, total_savings: 6.25 },
-  ], meta: { total: 1, total_pages: 1, per_page: 50 } } }));
-  await page.route('**/k8s/workloads*', route => route.fulfill({ json: { data: [
-    { id: 'api', cluster_id: 'prod', cluster_name: 'Production', namespace: 'payments', workload_name: 'API',
-      workload_type: 'Deployment', observation_days: 14, potential_savings: 6.25 },
-  ], meta: { total: 1, total_pages: 1, per_page: 50 } } }));
+  await page.route('**/k8s/workloads?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('currency_mode')).toBe('organization');
+    expect(params.get('cluster_id')).toBe('prod');
+    return route.fulfill({ json: { data: [
+      { id: 'api', cluster_id: 'prod', cluster_name: 'Production', namespace: 'payments', workload_name: 'API',
+        workload_type: 'Deployment', observation_days: 14, currency: 'CNY', potential_savings: 6.25 },
+    ], meta: { total: 1, total_pages: 1, per_page: 50 } } });
+  });
   await page.goto('/k8s-rightsizing');
-  await expect(page.getByText('of $32.85/mo total')).toBeVisible();
-  await expect(page.getByText('$6.25', { exact: true })).toHaveCount(2);
-  await expect(page.locator('.recharts-xAxis')).toContainText('$0.00');
+  const savings = page.getByRole('heading', { name: 'Potential Savings/mo · CNY', exact: true }).locator('..');
+  await expect(savings).toContainText('CN¥10.50');
+  await expect(savings).toContainText('of CN¥52.85/mo total');
+  await chooseOption(page.getByRole('combobox', { name: 'Cluster', exact: true }), 'Production');
+  await expect(savings).toContainText('of CN¥32.85/mo total');
+  await expect(savings.getByText('CN¥6.25', { exact: true })).toBeVisible();
+  await expect(page.getByText('CN¥6.25 CNY', { exact: true })).toBeVisible();
+  await expect(page.locator('.recharts-xAxis')).toContainText('CN¥0.00');
   await page.locator('.recharts-bar-rectangle path').hover();
-  await expect(page.locator('.recharts-tooltip-wrapper')).toContainText('$6.25');
+  await expect(page.locator('.recharts-tooltip-wrapper')).toContainText('CN¥6.25');
   await page.getByRole('button', { name: 'Table', exact: true }).click();
-  await expect(page.getByRole('row', { name: /API/ }).getByRole('cell', { name: '$6.25' })).toBeVisible();
+  await expect(page.getByRole('row', { name: /API/ }).getByRole('cell', { name: 'CN¥6.25 CNY' })).toBeVisible();
 });
 
 test('Kubernetes filters keep the namespace choices and scope both views', async ({ page }) => {
@@ -229,7 +258,7 @@ test('mobile Copilot keeps focus in the modal and returns it to the launcher', a
   for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab']) {
     await page.keyboard.press(key);
     // Some browsers offer the browser chrome a tab stop before wrapping.
-    expect(await modal.evaluate((dialog) => dialog.contains(document.activeElement)
+    await expect.poll(() => modal.evaluate((dialog) => dialog.contains(document.activeElement)
       || document.activeElement === document.body)).toBe(true);
   }
   await page.keyboard.press('Escape');

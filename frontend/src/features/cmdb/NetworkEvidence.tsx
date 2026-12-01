@@ -93,7 +93,7 @@ export function NetworkEvidence({ orgId, edgeId, ciId, deploymentId }: { orgId: 
                   </strong>
                   <p>
                     {t('network.source')} ·{' '}
-                    {o.target_ci_id && o.target_name && <ImpactLink orgId={orgId} id={o.target_ci_id} name={o.target_name} showName networkMode={o.forwarding?'forwarding':undefined}/>} 
+                    {o.target_ci_id && o.target_name && <ImpactLink orgId={orgId} id={o.target_ci_id} name={o.target_name} showName networkMode={o.forwarding?'forwarding':undefined}/>}
                     {[o.target_type, o.target_id ?? o.target_ci_id, o.server_ip, o.port, o.role]
                       .filter((v) => v != null)
                       .join(' · ')}
