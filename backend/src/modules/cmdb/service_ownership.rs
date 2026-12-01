@@ -37,11 +37,13 @@ async fn serial(db: &sqlx::PgPool) -> AppResult<Transaction<'static, Postgres>> 
         .await?;
     Ok(tx)
 }
-fn concurrent(error: sqlx::Error) -> AppError {
-    if error
+fn retryable_transaction(error: &sqlx::Error) -> bool {
+    error
         .as_database_error()
         .is_some_and(|e| matches!(e.code().as_deref(), Some("40001" | "40P01")))
-    {
+}
+fn concurrent(error: sqlx::Error) -> AppError {
+    if retryable_transaction(&error) {
         AppError::Conflict("The record changed. Refresh and retry.".into())
     } else {
         error.into()
@@ -123,6 +125,27 @@ pub async fn decide(
     Json(b): Json<Decision>,
 ) -> AppResult<Json<Value>> {
     let actor = c.user_id()?;
+    let mut retries = 0;
+    loop {
+        match decide_once(&s.db, org, dep, actor, &b).await {
+            Err(AppError::Database(error)) if retryable_transaction(&error) => {
+                if retries == 3 {
+                    return Err(concurrent(error));
+                }
+                retries += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+async fn decide_once(
+    db: &sqlx::PgPool,
+    org: Uuid,
+    dep: Uuid,
+    actor: Uuid,
+    b: &Decision,
+) -> AppResult<Json<Value>> {
     let reason = b.reason.trim();
     if reason.is_empty()
         || reason.chars().count() > 1200
@@ -143,9 +166,9 @@ pub async fn decide(
     if !matches!(kind, "internal" | "external" | "owner") || kind == "owner" && !owner {
         return Err(invalid("Unknown ownership item"));
     }
-    let mut tx = serial(&s.db).await?;
+    let mut tx = serial(db).await?;
     // Lock before reading the operation or the current value. Decisions on independent items preserve one another.
-    sqlx::query("SELECT id FROM public.services WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE").bind(org).bind(dep).fetch_optional(&mut *tx).await.map_err(concurrent)?
+    sqlx::query("SELECT id FROM public.services WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE").bind(org).bind(dep).fetch_optional(&mut *tx).await?
         .ok_or_else(||AppError::NotFound("Deployment".into()))?;
     let a = access(&mut tx, org, dep, actor).await?;
     let allowed = if b.decision == "revoke" {
@@ -272,7 +295,7 @@ pub async fn decide(
     let snapshot:Value=sqlx::query_scalar("INSERT INTO cmdb_ownership_items AS i(deployment_id,item,state,actor,reason,value_id,evidence,prior_value) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
         ON CONFLICT(deployment_id,item) DO UPDATE SET state=excluded.state,actor=excluded.actor,decided_at=now(),reason=excluded.reason,value_id=excluded.value_id,
         evidence=excluded.evidence,prior_value=excluded.prior_value,version=i.version+1 RETURNING to_jsonb(i)")
-        .bind(dep).bind(&b.item).bind(state).bind(actor).bind(reason).bind(candidate).bind(&evidence).bind(prior).fetch_one(&mut *tx).await.map_err(concurrent)?;
+        .bind(dep).bind(&b.item).bind(state).bind(actor).bind(reason).bind(candidate).bind(&evidence).bind(prior).fetch_one(&mut *tx).await?;
     audit(
         &mut tx,
         org,
@@ -291,7 +314,7 @@ pub async fn decide(
         .bind(&result)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await.map_err(concurrent)?;
+    tx.commit().await?;
     Ok(Json(result))
 }
 
