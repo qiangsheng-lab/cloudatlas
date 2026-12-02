@@ -112,13 +112,14 @@ export default function Layout() {
   )
   const mainRef = useRef<HTMLElement>(null)
   const currentItem = routeForPath(pathname)
+  const screenPath = currentItem?.screenPath ?? pathname
   const workspaceIndependent = currentItem?.workspaceIndependent
   const currentSection = navSections.find((section) => section.key === currentItem?.section)
 
   useEffect(() => {
     setMobileNavOpen(false)
     mainRef.current?.scrollTo(0, 0)
-  }, [pathname])
+  }, [screenPath])
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 1024px)')
@@ -152,7 +153,7 @@ export default function Layout() {
   if (firstWorkspaceId === undefined && workspaceId !== undefined) setFirstWorkspaceId(workspaceId)
   const pageScope = workspaceId === firstWorkspaceId ? 'initial' : workspaceId ?? 'none'
   const contentKey = workspaceIndependent ? pathname
-    : `${selectedId && !defaultOrg ? selectedId + "/" + pageScope : pageScope}:${visibilityRevision}:${pathname}`
+    : `${selectedId && !defaultOrg ? selectedId + "/" + pageScope : pageScope}:${visibilityRevision}:${screenPath}`
   const workspaceCurrency = currentOrg?.settings?.currency
   useLayoutEffect(() => {
     setOrgCurrency(workspaceCurrency ?? 'USD')

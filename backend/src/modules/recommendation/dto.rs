@@ -34,7 +34,10 @@ pub struct RecommendationSummaryResponse {
 pub struct RecommendationListQuery {
     pub status: Option<String>,
     pub rec_type: Option<String>,
+    pub category: Option<String>,
     pub search: Option<String>,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<Uuid>,
     #[serde(flatten)]
     pub page: crate::utils::pagination::PageQuery,
 }

@@ -41,6 +41,18 @@ pub fn router() -> Router<AppState> {
             "/api/v1/workspaces/{ws}/expense-accounts",
             get(finance::accounts),
         )
+        .route(
+            "/api/v1/workspaces/{ws}/resources",
+            get(resource_costs::resources),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/resources/{id}",
+            get(resource_costs::resource),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/recommendations",
+            get(resource_costs::recommendations),
+        )
         .route("/api/v1/workspaces/{ws}/expenses", get(finance::list))
         .route(
             "/api/v1/workspaces/{ws}/expenses/export",

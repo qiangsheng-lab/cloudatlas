@@ -14,8 +14,8 @@ use crate::{
     state::AppState,
 };
 
-#[allow(unused_imports)]
-use super::dto::{RecommendationListQuery, RecommendationResponse, RecommendationSummaryResponse};
+use super::dto::{RecommendationListQuery, RecommendationSummaryResponse};
+use crate::modules::resources::attribution::{enrich, Subject};
 
 async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
@@ -30,9 +30,10 @@ async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> Ap
 #[utoipa::path(
     get,
     path = "/api/v1/orgs/{org_id}/recommendations",
-    params(("org_id" = Uuid, Path, description = "Organization ID")),
+    params(("org_id" = Uuid, Path, description = "Organization ID"),
+           ("category" = Option<String>, Query, description = "Filter the paged list by all, idle, rightsizing, storage, security, commitment, or other")),
     responses(
-        (status = 200, description = "List of recommendations", body = Vec<RecommendationResponse>),
+        (status = 200, description = "Paged findings with matched total and category counts and amounts for the full filtered scope"),
         (status = 401, description = "Unauthorized"),
     ),
     security(("bearer_auth" = [])),
@@ -47,86 +48,44 @@ pub async fn list(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
+    let mut db = state.db.acquire().await?;
+    Ok(Json(
+        list_scoped(&mut db, Some(org_id), &[], &currency, q, None).await?,
+    ))
+}
+
+pub(crate) async fn list_scoped(
+    db: &mut sqlx::PgConnection,
+    org: Option<Uuid>,
+    accounts: &[Uuid],
+    currency: &str,
+    q: RecommendationListQuery,
+    id: Option<Uuid>,
+) -> AppResult<Value> {
     let bounds = q.page.resolve(50, 200);
-    let (limit, offset) = (bounds.limit, bounds.offset);
-    let status = q.status.as_deref();
-    let rec_type = q.rec_type.as_deref();
-    let search = q
-        .search
-        .as_ref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-
-    let rows = sqlx::query(
-        r#"SELECT id, rec_type::text, status::text, title, description,
-                  current_monthly_cost::float8, potential_savings::float8, savings_percent::float8,
-                cloud_resource_id, cloud_account_id, ci_id, details,
-                dismissed_at, dismiss_reason, created_at, updated_at
-           FROM recommendations
-           WHERE organization_id = $1
-             AND ($2::text IS NULL OR status::text = $2)
-             AND ($3::text IS NULL OR rec_type::text = $3)
-             AND ($4::text IS NULL OR title ILIKE '%' || $4 || '%' OR COALESCE(description, '') ILIKE '%' || $4 || '%' OR COALESCE(cloud_resource_id, '') ILIKE '%' || $4 || '%')
-            ORDER BY
-             CASE WHEN status = 'dismissed'::recommendation_status THEN dismissed_at END DESC NULLS LAST,
-             CASE WHEN status <> 'dismissed'::recommendation_status THEN potential_savings END DESC NULLS LAST,
-             updated_at DESC
-           LIMIT $5 OFFSET $6"#,
-    )
-    .bind(org_id)
-    .bind(status)
-    .bind(rec_type)
-    .bind(search.as_deref())
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
-
-    let total: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM recommendations
-           WHERE organization_id = $1
-             AND ($2::text IS NULL OR status::text = $2)
-             AND ($3::text IS NULL OR rec_type::text = $3)
-             AND ($4::text IS NULL OR title ILIKE '%' || $4 || '%' OR COALESCE(description, '') ILIKE '%' || $4 || '%' OR COALESCE(cloud_resource_id, '') ILIKE '%' || $4 || '%')"#,
-    )
-    .bind(org_id)
-    .bind(status)
-    .bind(rec_type)
-    .bind(search.as_deref())
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
-
-    let data: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            json!({
-                "id":                    r.try_get::<Uuid, _>("id").ok(),
-                "rec_type":              r.try_get::<String, _>("rec_type").unwrap_or_default(),
-                "status":                r.try_get::<String, _>("status").unwrap_or_default(),
-                "title":                 r.try_get::<String, _>("title").unwrap_or_default(),
-                "description":           r.try_get::<Option<String>, _>("description").unwrap_or(None),
-                "current_monthly_cost":  r.try_get::<Option<f64>, _>("current_monthly_cost").unwrap_or(None),
-                "potential_savings":     r.try_get::<Option<f64>, _>("potential_savings").unwrap_or(None),
-                "savings_percent":       r.try_get::<Option<f64>, _>("savings_percent").unwrap_or(None),
-                "cloud_resource_id":     r.try_get::<Option<String>, _>("cloud_resource_id").unwrap_or(None),
-                "cloud_account_id":      r.try_get::<Option<Uuid>, _>("cloud_account_id").unwrap_or(None),
-                "ci_id":                 r.try_get::<Option<Uuid>, _>("ci_id").unwrap_or(None),
-                "details":               r.try_get::<Value, _>("details").unwrap_or(json!({})),
-                "dismissed_at":          r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("dismissed_at").unwrap_or(None),
-                "dismiss_reason":        r.try_get::<Option<String>, _>("dismiss_reason").unwrap_or(None),
-                "created_at":            r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
-                "updated_at":            r.try_get::<chrono::DateTime<chrono::Utc>, _>("updated_at").ok(),
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "data": data,
-        "meta": crate::utils::pagination::page_meta_json(total, &bounds)
-    })))
+    let category = q.category.as_deref().unwrap_or("all");
+    let (categories, mut rows): (Value, Value) = sqlx::query_as(include_str!("list.sql"))
+        .bind(org)
+        .bind(accounts)
+        .bind(q.status)
+        .bind(q.rec_type)
+        .bind(q.search.as_deref().map(str::trim).filter(|v| !v.is_empty()))
+        .bind(id)
+        .bind(bounds.limit)
+        .bind(bounds.offset)
+        .bind(q.resource_type)
+        .bind(q.resource_id)
+        .bind(category)
+        .fetch_one(&mut *db)
+        .await?;
+    if let Some(items) = rows.as_array_mut() {
+        enrich(db, items, Subject::Finding, currency).await?;
+    }
+    let count = categories[category]["count"].as_i64().unwrap_or(0);
+    let mut meta = crate::utils::pagination::page_meta_json(count, &bounds);
+    meta["categories"] = categories;
+    Ok(json!({"data":rows,"meta":meta}))
 }
 
 #[utoipa::path(
@@ -179,39 +138,22 @@ pub async fn get(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    let row = sqlx::query(
-        r#"SELECT id, rec_type::text, status::text, title, description,
-                  current_monthly_cost::float8, potential_savings::float8, savings_percent::float8,
-                  cloud_resource_id, cloud_account_id, ci_id, details,
-                  dismissed_at, dismiss_reason, created_at, updated_at
-           FROM recommendations
-           WHERE id = $1 AND organization_id = $2"#,
+    let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
+    let mut db = state.db.acquire().await?;
+    let mut result = list_scoped(
+        &mut db,
+        Some(org_id),
+        &[],
+        &currency,
+        RecommendationListQuery::default(),
+        Some(id),
     )
-    .bind(id)
-    .bind(org_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Recommendation {id} not found")))?;
-
-    Ok(Json(json!({
-        "data": {
-            "id":                    row.try_get::<Uuid, _>("id").ok(),
-            "rec_type":              row.try_get::<String, _>("rec_type").unwrap_or_default(),
-            "status":                row.try_get::<String, _>("status").unwrap_or_default(),
-            "title":                 row.try_get::<String, _>("title").unwrap_or_default(),
-            "description":           row.try_get::<Option<String>, _>("description").unwrap_or(None),
-            "current_monthly_cost":  row.try_get::<Option<f64>, _>("current_monthly_cost").unwrap_or(None),
-            "potential_savings":     row.try_get::<Option<f64>, _>("potential_savings").unwrap_or(None),
-            "savings_percent":       row.try_get::<Option<f64>, _>("savings_percent").unwrap_or(None),
-            "cloud_resource_id":     row.try_get::<Option<String>, _>("cloud_resource_id").unwrap_or(None),
-            "cloud_account_id":      row.try_get::<Option<Uuid>, _>("cloud_account_id").unwrap_or(None),
-            "details":               row.try_get::<Value, _>("details").unwrap_or(json!({})),
-            "dismissed_at":          row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("dismissed_at").unwrap_or(None),
-            "dismiss_reason":        row.try_get::<Option<String>, _>("dismiss_reason").unwrap_or(None),
-            "created_at":            row.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
-            "updated_at":            row.try_get::<chrono::DateTime<chrono::Utc>, _>("updated_at").ok(),
-        }
-    })))
+    .await?;
+    let row = result["data"]
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .ok_or_else(|| AppError::NotFound("Recommendation not found".into()))?;
+    Ok(Json(json!({"data":row})))
 }
 
 pub async fn dismiss(
@@ -228,7 +170,8 @@ pub async fn dismiss(
                dismissed_by = $3,
                dismissed_at = NOW(),
                updated_at   = NOW()
-           WHERE id = $1 AND organization_id = $2"#,
+           WHERE id = $1 AND organization_id = $2
+             AND (details->>'obsolete_reason') IS DISTINCT FROM 'unverified_commitment_rate'"#,
     )
     .bind(id)
     .bind(org_id)

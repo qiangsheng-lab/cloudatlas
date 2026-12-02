@@ -13,6 +13,7 @@ use utoipa::OpenApi;
     ),
     paths(
         workspace::finance::accounts,workspace::finance::list,workspace::finance::report,workspace::finance::history,workspace::finance::export,workspace::finance::data_flow,
+        workspace::resource_costs::resources,workspace::resource_costs::resource,workspace::resource_costs::recommendations,
         workspace::storage::overview,workspace::storage::bills,workspace::storage::detail,
         workspace::collection::import,workspace::collection::history,workspace::collection::list_jobs,workspace::collection::get_job,workspace::collection::cancel_job,
         workspace::inventory::search,workspace::inventory::management_scopes,workspace::inventory::inventory,workspace::inventory::relationships,workspace::inventory::pairs,

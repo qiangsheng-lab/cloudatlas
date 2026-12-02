@@ -1,3 +1,5 @@
+import type { ResourceAttribution } from '../features/resources/types'
+
 export interface User {
   id: string
   email: string
@@ -83,7 +85,13 @@ export interface CI {
   tags: Record<string, string>
 }
 
-export interface Recommendation {
+export interface Recommendation extends ResourceAttribution {
+  organization_id?: string
+  resource_uuid?: string | null
+  resource_name?: string | null
+  resource_type?: string | null
+  account_name?: string | null
+  local_access?: boolean
   id: string
   title: string
   description: string
