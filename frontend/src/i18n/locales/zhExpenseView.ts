@@ -1,4 +1,7 @@
 export default {
+  'expenseView.title': '费用分析',
+  'expenseView.export': '导出 CSV',
+  'expenseView.reset': '重置筛选',
   'expenseView.customDate': '自定义日期',
   'expenseView.invalidDate': '请输入有效日期，结束日期须晚于或等于开始日期。',
   'expenseView.applyDates': '应用日期',

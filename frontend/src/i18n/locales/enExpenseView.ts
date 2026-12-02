@@ -1,4 +1,7 @@
 export default {
+  'expenseView.title': 'Cost explorer',
+  'expenseView.export': 'Export CSV',
+  'expenseView.reset': 'Reset filters',
   'expenseView.customDate': 'Custom dates',
   'expenseView.invalidDate': 'Enter a valid date range. The end date must be on or after the start date.',
   'expenseView.applyDates': 'Apply dates',

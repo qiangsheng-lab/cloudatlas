@@ -3,11 +3,11 @@ import { Input } from '@cloudflare/kumo/components/input'
 import { PageTabs } from '../components/shared/PageTabs'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Button } from '@cloudflare/kumo/components/button'
-import { SelectField } from '../components/shared/SelectField'
 import { useSearchParams } from 'react-router-dom'
-import { ReceiptText, X } from 'lucide-react'
+import { Download, ListFilter, ReceiptText } from 'lucide-react'
 import { UpdatingResults } from '../components/shared/UpdatingResults'
-import { ExpensePeriodPicker, isValidExpensePeriod } from '../features/expenses/ExpensePeriodPicker'
+import { isValidExpensePeriod } from '../features/expenses/ExpensePeriodPicker'
+import { ExpenseFilters, type ExpenseFacets, type FilterKey } from '../features/expenses/ExpenseFilters'
 import { ExpenseBreakdown, type BreakdownDimension } from '../features/expenses/ExpenseBreakdown'
 import { ExpenseTrend } from '../features/expenses/ExpenseTrend'
 import { precedingPeriod, type Grain, type Period, type TrendPoint } from '../features/expenses/period'
@@ -47,9 +47,7 @@ import type { Expense } from '../types'
 import { reportingCurrency, useFinancialAccounts, useFinancialContext, type FinancialAccount } from '../features/workspace/financialAccounts'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
 
-interface ExpenseFacets { services: string[]; regions: string[]; types: string[] }
-
-type ExpenseFilters = {
+type ExpenseRequestFilters = {
   cloud_account_id?: string
   currency: string
   service_name?: string
@@ -147,7 +145,7 @@ function ResourceHistoryPanel({
   endDate,
   onClose,
 }: {
-  base: string; reportScope: readonly unknown[]; accountId?: string; currency: string; filters: ExpenseFilters
+  base: string; reportScope: readonly unknown[]; accountId?: string; currency: string; filters: ExpenseRequestFilters
   resourceId: string
   startDate: string
   endDate: string
@@ -304,13 +302,11 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const regionFilter = params.get('cloud_region') || ''
   const serviceFilter = params.get('service_name') || ''
   const searchFilter = params.get('q')?.trim() || ''
-  const [search, setSearch] = useState(searchFilter)
 
   useLayoutEffect(() => {
     pendingParams.current = params
     setSelectedResource(null)
   }, [params])
-  useLayoutEffect(() => setSearch(searchFilter), [searchFilter])
 
   function update(changes: Record<string, string>) {
     const next = new URLSearchParams(pendingParams.current)
@@ -351,7 +347,7 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const { currency, currencies } = reportingCurrency(workspace ? cloudAccounts : [], accountFilter, params.get('currency') || '', preferred)
   const fmtMoney = (value: number, unit = currency) => formatMoney(value, unit)
   const fmtMoneyShort = (value: number) => formatMoneyShort(value, currency)
-  const filterParams: ExpenseFilters = {
+  const filterParams: ExpenseRequestFilters = {
     currency,
     cloud_account_id: accountFilter || undefined,
     resource_type: typeFilter || undefined,
@@ -548,20 +544,10 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
     Anomalies: anomaliesDataFailed, 'RI Coverage': riDataFailed, 'By Tag': tagBreakdownFailed,
   }
   const reportFailed = tabErrors[activeTab] === true
-  function facetOptions(values: string[] | undefined, selected: string, label: (value: string) => string) {
-    return [...new Set([...(values ?? []), ...(selected ? [selected] : [])])].map(value => ({ value, label: label(value) }))
-  }
   const totalCost = currentSummary?.total_cost
   const previousTotal = previousSummary?.total_cost
   const delta = (totalCost ?? 0) - (previousTotal ?? 0)
   const deltaPct = previousTotal ? (delta / Math.abs(previousTotal)) * 100 : 0
-  const activeFilters = [
-    { key: 'cloud_account_id', value: accountFilter, name: t('storage.account'), label: cloudAccounts.find(a => a.id === accountFilter)?.name ?? accountFilter },
-    { key: 'service_name', value: serviceFilter, name: t('expenseView.service'), label: cloudServiceLabel(serviceFilter) },
-    { key: 'cloud_region', value: regionFilter, name: t('cmdb.region'), label: regionFilter },
-    { key: 'resource_type', value: typeFilter, name: t('expenses.fieldResourceType'), label: typeFilter && t(`resType.${typeFilter}`, { defaultValue: typeFilter }) },
-    { key: 'q', value: searchFilter, name: t('expenses.colResource'), label: searchFilter },
-  ].filter(filter => filter.value)
   const ranking = {
     service_name: { rows: serviceRows, loading: byServiceLoading, failed: serviceRowsFailed },
     cloud_region: { rows: byRegion, loading: byRegionLoading, failed: byRegionFailed },
@@ -599,7 +585,19 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
     window.URL.revokeObjectURL(url)
   } })
 
-  const clearFilters = () => update({ cloud_account_id: '', resource_type: '', cloud_region: '', service_name: '', q: '' })
+  const preset = monthSelected ? undefined : customRange ? 'custom' : activeRange.days?.toString() ?? 'mtd'
+  function selectPreset(range: string) {
+    setBillingMonth('')
+    update({ range: range === '30' ? '' : range, start_date: '', end_date: '' })
+  }
+  function selectFilter(name: FilterKey, value: string) {
+    update({ [name]: value, ...(name === 'cloud_account_id' ? { cloud_region: '' } : {}) })
+  }
+  function clearFilters() {
+    setBillingMonth('')
+    update({ cloud_account_id: '', resource_type: '', cloud_region: '', service_name: '', q: '',
+      start_date: '', end_date: '', range: '', currency: '' })
+  }
 
   // Forecast chart: merge history + forecast
   const forecastChartData = useMemo(() => {
@@ -622,123 +620,39 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
         />
       )}
 
-      {/* Header */}
-      <div className="page-header">
-        <h1 className="page-title">{t('expenses.title')}</h1>
-        <Button
-          onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending}
-        >
-          {t('expenses.exportCsv')}
+      <header className="page-header expense-page-head">
+        <h1 className="page-title">{t('expenseView.title')}</h1>
+        <Button type="button" onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending}>
+          <Download size={15} aria-hidden="true" />
+          {t('expenseView.export')}
         </Button>
-      </div>
+      </header>
+      {exportCsv.isError && <p role="alert" className="mb-3 text-warning">{t('ws.expenseExportFailed')}</p>}
 
-      {exportCsv.isError && <p role="alert" className="text-warning">{t('ws.expenseExportFailed')}</p>}
+      <ExpenseFilters
+        accounts={cloudAccounts}
+        values={{ cloud_account_id: accountFilter, service_name: serviceFilter, cloud_region: regionFilter, resource_type: typeFilter, q: searchFilter }}
+        facets={facets.data}
+        facetError={facets.isError}
+        facetsFetching={facets.isFetching}
+        retry={() => void facets.refetch()}
+        period={period}
+        preset={preset}
+        periodControl={activeTab === 'RI Coverage' && <Input type="month" label={t('curInvoices.month')}
+          value={billingMonth} onChange={event => setBillingMonth(event.target.value)} />}
+        currency={currency}
+        currencies={workspace ? currencies : []}
+        setCurrency={value => update({ currency: value })}
+        onPreset={selectPreset}
+        onPeriod={setPeriod}
+        onFilter={selectFilter}
+        onReset={clearFilters}
+      />
       {reportFailed && (
         <div role="alert" className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
           {t('expenses.loadFailed')}
         </div>
       )}
-
-      <section className="expense-filters" aria-label={t('expenseView.filters')}>
-        <div className="expense-period-row">
-          <div className="expense-period-tools">
-            <div className="segmented-control" role="group" aria-label={t('expenses.dateRange')}>
-              {DATE_RANGES.map(r => (
-                <button
-                  key={r.label}
-                  type="button"
-                  aria-pressed={!monthSelected && !customRange && activeRange === r}
-                  onClick={() => { setBillingMonth(''); update({ range: r.days?.toString() ?? 'mtd', start_date: '', end_date: '' }) }}
-                  className="segment min-w-11"
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
-            <ExpensePeriodPicker period={period} onApply={setPeriod} />
-          </div>
-          {activeTab === 'RI Coverage' && <Input type="month" label={t('curInvoices.month')} value={billingMonth} onChange={e => setBillingMonth(e.target.value)} />}
-          {workspace && !accountFilter && currencies.length > 1 && <SelectField label={t('ws.reportingCurrency')} value={currency}
-            onValueChange={value => update({ currency: value })} items={currencies.map(c => ({ value: c, label: c }))} />}
-        </div>
-
-        {/* Filter bar */}
-        <div className="expense-filter-fields">
-          <div className="expense-filter-field"><span className="expense-field-label" aria-hidden="true">{t('storage.account')}</span>
-          <SelectField size="sm"
-            aria-label={t('expenses.allCloudAccounts')}
-            value={accountFilter}
-            onValueChange={value => update({ cloud_account_id: value, cloud_region: '' })}
-            items={[
-              { value: "", label: t('expenses.allCloudAccounts') },
-              ...cloudAccounts.map((a) => ({ value: a.id, label: a.name })),
-            ]}
-          />
-          </div>
-          <div className="expense-filter-field"><span className="expense-field-label" aria-hidden="true">{t('expenses.fieldResourceType')}</span>
-          <SelectField size="sm"
-            aria-label={t('expenses.allResourceTypes')}
-            value={typeFilter}
-            onValueChange={value => update({ resource_type: value })}
-            items={[
-              { value: "", label: t('expenses.allResourceTypes') },
-              ...facetOptions(facets.data?.types, typeFilter, value => t(`resType.${value}`, { defaultValue: value })),
-            ]}
-          />
-          </div>
-          <div className="expense-filter-field"><span className="expense-field-label" aria-hidden="true">{t('cmdb.region')}</span>
-          <SelectField size="sm"
-            aria-label={t('expenses.allRegions')}
-            value={regionFilter}
-            onValueChange={value => update({ cloud_region: value })}
-            items={[
-              { value: "", label: t('expenses.allRegions') },
-              ...facetOptions(facets.data?.regions, regionFilter, value => value),
-            ]}
-          />
-          </div>
-          <div className="expense-filter-field"><span className="expense-field-label" aria-hidden="true">{t('expenseView.service')}</span>
-          <SelectField size="sm"
-            aria-label={t('expenseView.service')}
-            value={serviceFilter}
-            onValueChange={value => update({ service_name: value })}
-            items={[
-              { value: '', label: t('expenseView.allServices') },
-              ...facetOptions(facets.data?.services, serviceFilter, cloudServiceLabel),
-            ]}
-          />
-          </div>
-          <form role="search" aria-label={t('expenseView.searchResource')} className="expense-resource-search"
-            onSubmit={event => {
-              event.preventDefault()
-              update({ q: search.trim() })
-            }}>
-            <span className="expense-field-label" aria-hidden="true">{t('expenses.colResource')}</span>
-            <div className="flex min-w-0 items-center gap-2">
-              <Input type="search" aria-label={t('expenseView.searchResource')} placeholder={t('expenseView.searchResource')}
-                size="sm" value={search} onChange={event => setSearch(event.target.value)} />
-              <Button type="submit" size="sm">{t('common.search')}</Button>
-            </div>
-          </form>
-        </div>
-
-        {facets.isError && <p role="alert" className="px-4 pb-3 text-sm text-warning">
-          {t('expenseView.facetError')}{' '}
-          <Button size="sm" disabled={facets.isFetching} onClick={() => void facets.refetch()}>{t('dashboard.retry')}</Button>
-        </p>}
-        {(activeFilters.length > 0 || customRange) && <div className="expense-active-filters">
-          {activeFilters.map(filter => <button type="button" key={filter.key} className="expense-chip"
-            aria-label={t('expenseView.removeFilter', { name: filter.name, value: filter.label })}
-            onClick={() => update({ [filter.key]: '', ...(filter.key === 'cloud_account_id' ? { cloud_region: '' } : {}) })}>
-            <span>{filter.name}</span><b>{filter.label}</b><X size={12} aria-hidden="true" />
-          </button>)}
-          {customRange && !monthSelected && <button type="button" className="expense-chip" aria-label={t('expenseView.clearDates')}
-            onClick={() => update({ start_date: '', end_date: '', range: '' })}>
-            {startDate} — {endDate}<X size={12} aria-hidden="true" />
-          </button>}
-          {activeFilters.length > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>{t('expenses.clearFilters')}</Button>}
-        </div>}
-      </section>
 
       {!showTrend && !reportFailed && !currentSummaryFailed && !previousSummaryFailed && currentSummary && previousSummary && !currentSummaryStale && !previousSummaryStale && <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
         <div>
@@ -804,24 +718,25 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
                         onClick={() => setSelectedResource({ id: e.cloud_resource_id, account: e.cloud_account_id })}>
                         <Table.Cell className="px-4 py-3 text-secondary">{e.date}</Table.Cell>
                         {workspace && !accountFilter && <Table.Cell className="px-4 py-3 text-secondary">{e.account_name}</Table.Cell>}
-                        <Table.Cell className="px-4 py-3 text-primary hover:text-accent"><button type="button" className="text-left">{e.resource_name ?? e.cloud_resource_id}</button></Table.Cell>
+                        <Table.Cell className="px-4 py-3 text-primary hover:text-accent"><button type="button" className="expense-resource-link"
+                          title={e.resource_name ?? e.cloud_resource_id}>{e.resource_name ?? e.cloud_resource_id}</button></Table.Cell>
                         <Table.Cell className="px-4 py-3 text-secondary">
-                          <button type="button" className="text-left hover:text-accent hover:underline"
+                          <button type="button" className="expense-table-filter"
                             aria-label={t('expenseView.useFilter', { value: cloudServiceLabel(e.service_name) })}
                             onClick={event => {
                               event.stopPropagation()
                               update({ service_name: e.service_name ?? 'Unknown' })
-                            }}>{cloudServiceLabel(e.service_name)}</button>
+                            }}>{cloudServiceLabel(e.service_name)}<ListFilter size={12} aria-hidden="true" /></button>
                         </Table.Cell>
                         <Table.Cell className="px-4 py-3 text-secondary">
-                          <button type="button" className="text-left hover:text-accent hover:underline"
+                          <button type="button" className="expense-table-filter"
                             aria-label={t('expenseView.useFilter', { value: e.cloud_region ?? 'global' })}
                             onClick={event => {
                               event.stopPropagation()
                               update({ cloud_region: e.cloud_region ?? 'global' })
-                            }}>{e.cloud_region ?? 'global'}</button>
+                            }}>{e.cloud_region ?? 'global'}<ListFilter size={12} aria-hidden="true" /></button>
                         </Table.Cell>
-                        <Table.Cell className="px-4 py-3 text-right font-mono text-success">{fmtMoney(e.cost, e.currency)}</Table.Cell>
+                        <Table.Cell className="px-4 py-3 text-right tabular-nums font-semibold text-primary">{fmtMoney(e.cost, e.currency)}</Table.Cell>
                       </Table.Row>
                     ))
                   )}
