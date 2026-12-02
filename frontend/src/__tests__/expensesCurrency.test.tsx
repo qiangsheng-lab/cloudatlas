@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import Expenses from '../pages/Expenses'
 import { setOrgCurrency } from '../lib/format'
 import { useOrgStore } from '../store/orgStore'
@@ -36,15 +37,15 @@ describe('Expenses currency', () => {
       meta: { total: 1, page: 1, per_page: 50, total_pages: 1 },
     })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(<QueryClientProvider client={client}><Expenses /></QueryClientProvider>)
+    render(<QueryClientProvider client={client}><MemoryRouter><Expenses /></MemoryRouter></QueryClientProvider>)
 
     const row = (await screen.findByText('server')).closest('tr')!
     expect(within(row).getByText(/¥123\.45/)).toBeInTheDocument()
     expect(screen.getAllByText(/¥123\.45/).length).toBeGreaterThan(1)
 
     act(() => setOrgCurrency('USD'))
-    expect(screen.getAllByText(/\$123\.45/).length).toBeGreaterThan(0)
-    expect(within(row).getByText(/¥123\.45/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText(/\$123\.45/).length).toBeGreaterThan(0))
+    expect(within(screen.getByText('server').closest('tr')!).getByText(/¥123\.45/)).toBeInTheDocument()
   })
 
   it('uses the financial directory and updates line items and both comparison periods when selecting production', async () => {
@@ -64,14 +65,61 @@ describe('Expenses currency', () => {
         cost: 11, currency: 'CNY' }], meta: { total: 1, page: 1, per_page: 50, total_pages: 1 },
     }) as Awaited<ReturnType<typeof paginatedGet>>)
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <FinancialWorkspaceContext.Provider value={workspace}><Expenses /></FinancialWorkspaceContext.Provider>
+      <FinancialWorkspaceContext.Provider value={workspace}><MemoryRouter><Expenses /></MemoryRouter></FinancialWorkspaceContext.Provider>
     </QueryClientProvider>)
     await screen.findByText('All charges')
     await chooseOption(screen.getByRole('combobox', { name: 'All Cloud Accounts' }), 'Production')
     expect(await screen.findByText('Production charge')).toBeInTheDocument()
     expect(screen.queryByText('All charges')).not.toBeInTheDocument()
-    expect(paginatedGet).toHaveBeenLastCalledWith(base, expect.objectContaining({ cloud_account_id: 'prod', currency: 'CNY', page: 1 }))
+    expect(paginatedGet).toHaveBeenLastCalledWith(base, expect.objectContaining({ cloud_account_id: 'prod', currency: 'CNY', page: 1 }), expect.any(AbortSignal))
     await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([url, config]) =>
       url.startsWith(base + '/summary?') && accountId(config?.params) === 'prod')).toHaveLength(2))
   })
+
+  it('uses the deep-linked service and keeps rows in-place until a resource search resolves', async () => {
+    const workspace = { id: 'workspace', name: 'Business', visibilityRevision: 'v1' }
+    const base = '/workspaces/workspace/expenses'
+    let completeSearch: (() => void) | undefined
+    const page = (name: string) => ({
+      data: [{ id: name, date: '2026-10-01', cloud_resource_id: 'resource-7',
+        resource_name: name, service_name: 'oss', cost: 11, currency: 'CNY' }],
+      meta: { total: 1, page: 1, per_page: 50, total_pages: 1 },
+    })
+    vi.mocked(api.get).mockImplementation(async url => ({
+      data: { data: url.endsWith('/expense-accounts')
+        ? [{ id: 'account', name: 'Account', currency: 'CNY' }]
+        : url.endsWith('/facets') ? { services: ['oss', 'ecs'], types: [], regions: [] }
+          : url.includes('/summary?') ? { total_cost: 11 } : [] },
+    }))
+    vi.mocked(paginatedGet).mockImplementation(async (_url, params) => {
+      if (params?.q) {
+        await new Promise<void>(resolve => { completeSearch = resolve })
+        return page('Search result') as Awaited<ReturnType<typeof paginatedGet>>
+      }
+      return page('Original line') as Awaited<ReturnType<typeof paginatedGet>>
+    })
+    function CurrentUrl() {
+      return <output aria-label="Current query">{useLocation().search}</output>
+    }
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <FinancialWorkspaceContext.Provider value={workspace}>
+        <MemoryRouter initialEntries={['/expenses?service_name=oss']}><Expenses /><CurrentUrl /></MemoryRouter>
+      </FinancialWorkspaceContext.Provider>
+    </QueryClientProvider>)
+    const firstRow = await screen.findByText('Original line')
+    const servicePicker = screen.getByRole('combobox', { name: 'Cloud service' })
+    expect(paginatedGet).toHaveBeenCalledWith(base, expect.objectContaining({ service_name: 'oss' }), expect.any(AbortSignal))
+    const search = screen.getByRole('searchbox', { name: 'Resource name or ID' })
+    fireEvent.change(search, { target: { value: 'resource-7' } })
+    fireEvent.submit(search.closest('form')!)
+    await waitFor(() => expect(completeSearch).toBeDefined())
+    expect(screen.getByRole('combobox', { name: 'Cloud service' })).toBe(servicePicker)
+    expect(firstRow).toBeInTheDocument()
+    expect((firstRow.closest('[aria-busy="true"]') as HTMLElement).inert).toBe(true)
+    expect(screen.getByLabelText('Current query')).toHaveTextContent('service_name=oss&q=resource-7')
+    await act(async () => completeSearch?.())
+    expect(await screen.findByText('Search result')).toBeInTheDocument()
+    expect(screen.queryByText('Original line')).not.toBeInTheDocument()
+  })
+
 })

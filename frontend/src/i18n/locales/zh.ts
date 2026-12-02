@@ -1,3 +1,4 @@
+import expenseView from './zhExpenseView'
 import budgetFix from './zhBudgetFix'
 import commitments from './zhCommitment'
 import curInvoices from './zhCurInvoices'
@@ -19,6 +20,7 @@ import directory from './zhWorkspaceDirectory'
 import recommendationCopy from './zhRecommendationCopy'
 
 export const workspace = {
+  ...expenseView,
   ...budgetFix,
   ...commitments,
   ...curInvoices,

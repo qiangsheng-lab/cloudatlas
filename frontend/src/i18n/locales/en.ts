@@ -1,3 +1,4 @@
+import expenseView from './enExpenseView'
 import budgetFix from './enBudgetFix'
 import commitments from './enCommitment'
 import curInvoices from './enCurInvoices'
@@ -19,6 +20,7 @@ import directory from './enWorkspaceDirectory'
 import recommendationCopy from './enRecommendationCopy'
 
 export const workspace = {
+  ...expenseView,
   ...budgetFix,
   ...commitments,
   ...curInvoices,
