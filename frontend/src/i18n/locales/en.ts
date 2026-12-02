@@ -670,6 +670,8 @@ export const workspace = {
   'cloudAccounts.credK8sHint': 'Uses a service-account bearer token with read access (view ClusterRole). metrics-server is optional but required for P95 recommendations.',
   'cloudAccounts.cfgK8sNamespace': 'Namespace (optional)',
   'cloudAccounts.cfgK8sClusterName': 'Cluster Name (optional)',
+  'cloudAccounts.cfgK8sAllNamespaces': 'All namespaces',
+  'cloudAccounts.cfgK8sClusterExample': 'API server host',
   'cloudAccounts.cfgK8sCpuCost': 'CPU cost in USD per vCPU-hour (optional)',
   'cloudAccounts.cfgK8sMemCost': 'Memory cost in USD per GiB-hour (optional)',
   'cloudAccounts.cfgAliyunRegionId': 'Region ID (optional, default cn-hangzhou)',
