@@ -2,7 +2,7 @@ import { BusinessViews } from './BusinessViews'
 import { Button } from '@cloudflare/kumo/components/button'
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
-import { ArrowDown, Box, ChevronDown, GitFork, Layers, Network, Search, Shapes } from 'lucide-react'
+import { ArrowDown, ChevronDown, GitFork, Layers, Network, Search, Shapes } from 'lucide-react'
 import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
@@ -25,7 +25,6 @@ export function GlobalRelationships({ org, models }: { org: Organization; models
   const search = params.get('find') ?? ''
   const definitions = params.get('layer') === 'model'
   const perspective = params.get('layer') === 'perspective'
-  const spatial = params.get('view') === '3d'
   const picked = params.get('selected') ?? ''
   const channelParam = params.get('origin') ?? ''
   const channel = ['association', 'service', 'parent'].includes(channelParam) ? channelParam : 'all'
@@ -105,10 +104,6 @@ export function GlobalRelationships({ org, models }: { org: Organization; models
           <InputGroup><InputGroup.Addon><Search size={15} /></InputGroup.Addon>
             <InputGroup.Input type="search" aria-label={t('topology.search')} placeholder={t('topology.search')} value={search}
               onChange={e => change({ find: e.currentTarget.value, selected: undefined, linksPage: undefined })} /></InputGroup>
-          <div className="segmented-control" role="group" aria-label={t('topology.view')}>
-            <button className="segment" aria-pressed={!spatial} onClick={() => { setFailed(false); change({ view: undefined }) }}><Network size={14} />{t(compact ? 'topology.grouped' : 'topology.flat')}</button>
-            <button className="segment" aria-pressed={spatial} onClick={() => { setFailed(false); change({ view: '3d' }) }}><Box size={14} />3D</button>
-          </div>
         </div>}
       </div>
       {perspective ? <DependencyPerspective orgId={org.id} params={params} change={change} compact={compact} />
@@ -121,9 +116,9 @@ export function GlobalRelationships({ org, models }: { org: Organization; models
               {key !== 'all' && <i aria-hidden="true" />}{t(`topology.channel.${key}`)} <b>{nf(totals[key])}</b>
             </button>)}
           </div>}
-          {visible.diagram.edges.length > 0 && !failed ? compact && !spatial
+          {visible.diagram.edges.length > 0 && !failed ? compact
             ? <CompactTopology diagram={visible.diagram} selected={selected} onPick={setPicked} />
-            : <RelationshipGraph diagram={visible.diagram} label={t('topology.map')} spatial={spatial}
+            : <RelationshipGraph diagram={visible.diagram} label={t('topology.map')}
                 selection={selected} onSelect={setPicked} onEdgeSelect={setPicked} onUnavailable={fallback} />
             : <div className="topology-state"><GitFork size={28} /><p>{t(failed ? 'topology.graphFailed' : term || channel !== 'all' ? 'topology.noMatches' : definitions ? 'modelTopology.noDefinitions' : 'topology.noRecords')}</p>
               {failed && <Button size="sm" onClick={() => setFailed(false)}>{t('modelTopology.retry')}</Button>}</div>}
@@ -138,12 +133,12 @@ export function GlobalRelationships({ org, models }: { org: Organization; models
           </div>
           {visible.isolated.length > 0 && <details key={term ? 'matching' : 'all'} open={term ? true : undefined} className="topology-isolates"><summary><Shapes size={15} />
             {t('topology.isolated', { value: nf(visible.isolated.length) })}<ChevronDown size={14} /></summary>
-            <div>{visible.isolated.map(n => <Link to={typeLink(n.id)} key={n.id}><NodeLabel node={n} /><small>{n.subtitle}</small></Link>)}</div>
+            <div>{visible.isolated.map(n => <Link to={typeLink(n.id, params.get('org'))} key={n.id}><NodeLabel node={n} /><small>{n.subtitle}</small></Link>)}</div>
           </details>}
         </>}
     </section>
     {perspective && <BusinessViews orgId={org.id} />}
-    {!perspective && ready && <RelationshipIndex orgId={org.id} byId={data.byId} edges={visible.edges} selected={selected} definitions={definitions}
+    {!perspective && ready && <RelationshipIndex orgId={org.id} targetOrg={params.get('org')} byId={data.byId} edges={visible.edges} selected={selected} definitions={definitions}
       page={page} onPage={p => change({ linksPage: p > 1 ? String(p) : undefined })}
       onPick={setPicked} onClear={() => setPicked('')} />}
   </div>

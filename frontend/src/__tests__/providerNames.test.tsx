@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProviderBadge } from '../components/shared/ProviderBadge'
 import i18n from '../i18n'
 import api from '../lib/api'
+import { providerChartColor } from '../lib/chartTheme'
 import { providerLabel } from '../lib/providers'
 import CostMap from '../pages/CostMap'
 import { useOrgStore } from '../store/orgStore'
@@ -43,6 +44,12 @@ describe('cloud provider names', () => {
     expect(screen.getByText('阿里云')).toBeVisible()
   })
 
+  it('assigns distinct chart colors to the providers shown in the cost map legend', () => {
+    const colors = ['AWS', 'Alibaba Cloud', 'Azure', 'GCP', 'Kubernetes'].map(providerChartColor)
+    expect(new Set(colors).size).toBe(colors.length)
+    expect(providerChartColor('Aliyun')).toBe(providerChartColor('alibaba'))
+  })
+
   it('translates the cost map legend and drill-down label while sending the original filter value', async () => {
     await i18n.changeLanguage('zh')
     const org = { id: 'provider-display', name: 'Example', slug: 'example' }
@@ -51,7 +58,12 @@ describe('cloud provider names', () => {
       ok: true, json: async () => ({ type: 'Topology', arcs: [], objects: { countries: { type: 'GeometryCollection', geometries: [] } } }),
     }))
     vi.mocked(api.get).mockImplementation(async (url, config) => {
-      if (url.endsWith('/region-expenses')) return { data: { expenses: [], total_cost: 0 } }
+      if (url.endsWith('/region-expenses')) return { data: { total_cost: 10, expenses: [
+        {
+          cloud_type: 'ALIBABA', region: 'cn-hongkong', total_cost: 10, resource_count: 1, pct: 100,
+          coordinates: { lat: 22.32, lon: 114.17 }, label: 'Hong Kong', label_zh: '中国香港',
+        },
+      ] } }
       const primary = (config?.params as { primary_dim?: string } | undefined)?.primary_dim
       return { data: {
         dims: { primary, secondary: null }, total_cost: 10,
@@ -60,7 +72,7 @@ describe('cloud provider names', () => {
     })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><CostMap /></QueryClientProvider>)
-    expect(await screen.findByText('阿里云')).toBeVisible()
+    expect(within(await screen.findByRole('list')).getByText('阿里云')).toBeVisible()
     expect(screen.queryByText('ALIBABA')).toBeNull()
     await userEvent.click(screen.getByRole('tab', { name: '矩形树图' }))
     await chooseOption(screen.getByRole('combobox', { name: '分组依据' }), '云厂商')

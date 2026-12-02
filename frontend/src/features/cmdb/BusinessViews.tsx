@@ -178,7 +178,6 @@ function LibraryPanel({ orgId }: { orgId: string }) {
     }
     config.by ||= 'root'
     if (loc.pathname === '/model-topology') config.layer = 'perspective'
-    if (params.get('view') === '3d') config.view = '3d'
     if (loc.pathname === '/dynamic-groups') {
       config.by = 'group'
       config.subject = params.get('group') ?? ''
@@ -189,9 +188,9 @@ function LibraryPanel({ orgId }: { orgId: string }) {
     if (v.params.by === 'group')
       return '/dynamic-groups?' + new URLSearchParams({ org: orgId, group: v.params.subject })
     const graph = v.params.layer === 'perspective'
-    return (
-      (graph ? '/model-topology?' : '/services?') + new URLSearchParams({ view: 'topology', ...v.params, org: orgId })
-    )
+    const destination = new URLSearchParams({ view: 'topology', ...v.params, org: orgId })
+    if (destination.get('view') === '3d') destination.set('view', 'topology')
+    return (graph ? '/model-topology?' : '/services?') + destination
   }
   return (
     <ReportQueryState query={library}>

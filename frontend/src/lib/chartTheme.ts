@@ -38,7 +38,7 @@ export const chartTooltipStyle = {
 }
 
 export const providerChartColors: Record<string, string> = {
-  aws: chartColors.orange,
+  aws: chartColors.cyan,
   alibaba: chartColors.orange,
   azure: chartColors.blue,
   gcp: chartColors.green,

@@ -95,7 +95,7 @@ function TreeNode({
         <Link className="text-link" to={{ pathname: '/ci-topology', search: new URLSearchParams({ ci: node.id }).toString() }}>
           {t('ciTopology.openGraph')}
         </Link>
-        <Link className="text-link" to={{ pathname: '/model-topology', search: new URLSearchParams({ ci: node.id, view: '3d' }).toString() }}>
+        <Link className="text-link" to={{ pathname: '/model-topology', search: new URLSearchParams({ ci: node.id }).toString() }}>
           {t('modelTopology.title')}
         </Link>
       </div>}

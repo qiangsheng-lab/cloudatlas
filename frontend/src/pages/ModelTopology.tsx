@@ -3,21 +3,20 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Select } from '@cloudflare/kumo/components/select'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
-  ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, Box, List, Workflow,
+  ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, List, Workflow,
 } from 'lucide-react'
 import api from '../lib/api'
 import { defaultModel, modelComponent, relationLabel, typeLabel, type ModelEdge, type ModelGraph, type ModelType } from '../lib/modelTopology'
 import { useOrgStore } from '../store/orgStore'
 import type { CI, Organization } from '../types'
 import { ModelInstances } from './ModelInstances'
-import { RelationshipGraph } from '../features/cmdb/RelationshipGraph'
 import { GlobalRelationships } from '../features/cmdb/GlobalRelationships'
-import { nodeIcon, typeFamily, type Diagram } from '../features/cmdb/topologyTypes'
+import { nodeIcon } from '../features/cmdb/topologyTypes'
 import './modelTopology.css'
 
 function TypeButton({ node, selected, onSelect }: { node: ModelType; selected: boolean; onSelect: (id: string) => void }) {
@@ -66,17 +65,13 @@ function ModelConnections({ edges, nodes, onSelect }: {
 function Explorer({ org, graph }: { org: Organization; graph: ModelGraph }) {
   const { t } = useTranslation()
   const [params, setParams] = useSearchParams()
-  const view = params.get('view')
-  const setView = useCallback((value: 'map' | 'all' | '3d') => setParams(previous => {
-    const next = new URLSearchParams(previous)
-    if (value === 'map') next.delete('view')
-    else next.set('view', value)
-    return next
-  }, { replace: true, preventScrollReset: true }), [setParams])
-  const all = view === 'all'
-  const spatial = view === '3d'
-  const [unavailable, setUnavailable] = useState(false)
-  const fallback = useCallback(() => { setView('map'); setUnavailable(true) }, [setView])
+  const all = params.get('view') === 'all'
+  function toggleAll() {
+    const next = new URLSearchParams(params)
+    if (all) next.delete('view')
+    else next.set('view', 'all')
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
   const requestedCi = params.get('ci')
   const detail = useQuery({
     queryKey: ['model-instance', org.id, requestedCi],
@@ -89,26 +84,13 @@ function Explorer({ org, graph }: { org: Organization; graph: ModelGraph }) {
   const edges = useMemo(() => graph.edges.filter(e => nodes.has(e.source) && nodes.has(e.target)), [graph.edges, nodes])
   const focus = nodes.get(detail.data?.ci_type_id ?? params.get('type') ?? '') ?? defaultModel(graph)
   const component = useMemo(() => focus ? modelComponent(nodes, edges, focus) : null, [nodes, edges, focus])
-  const scope = useMemo(() => {
-    if (!focus || !component) return null
-    const path = component.path.length > 0
-    const links = path ? component.relations : component.relations.filter(e => e.source === focus.id || e.target === focus.id)
-    const ids = path ? component.path.map(item => item.node.id) : [...new Set([focus.id, ...links.flatMap(e => [e.source, e.target])])]
-    const diagram: Diagram = {
-      focus: focus.id, layout: path ? 'path' : 'neighbors',
-      nodes: ids.map(id => {
-        const n = nodes.get(id)!
-        return { id, name: typeLabel(n, t), icon: n.is_builtin ? n.name : undefined, family: typeFamily(n),
-          subtitle: t('modelTopology.instances', { count: n.ci_count, value: n.ci_count.toLocaleString() }) }
-      }),
-      edges: links.map(e => ({ ...e, label: relationLabel(e, t), detail: t(`modelTopology.cardinality.${e.cardinality}`, { defaultValue: e.cardinality }) })),
-    }
-    return { links, diagram }
-  }, [component, focus, nodes, t])
   function selectType(id: string) {
-    setParams(spatial ? { type: id, view: '3d' } : { type: id }, { preventScrollReset: true })
+    const next = new URLSearchParams({ type: id })
+    const scopedOrg = params.get('org')
+    if (scopedOrg) next.set('org', scopedOrg)
+    setParams(next, { preventScrollReset: true })
   }
-  if (!focus || !component || !scope) return <p className="model-notice">{t('modelTopology.noCiTypes')}</p>
+  if (!focus || !component) return <p className="model-notice">{t('modelTopology.noCiTypes')}</p>
 
   const groups = new Map<string, ModelType[]>()
   for (const node of nodes.values()) {
@@ -118,8 +100,9 @@ function Explorer({ org, graph }: { org: Organization; graph: ModelGraph }) {
     else groups.set(key, [node])
   }
   const isContainerPath = !!component.path.length && component.path.every(({ node }) => node.is_builtin && node.name.startsWith('k8s_'))
-  const { links: direct, diagram } = scope
-  const countLabel = [t('modelTopology.typeTotal', { count: all ? nodes.size : diagram.nodes.length }),
+  const direct = component.path.length ? component.relations : component.relations.filter(e => e.source === focus.id || e.target === focus.id)
+  const typeCount = component.path.length || new Set([focus.id, ...direct.flatMap(e => [e.source, e.target])]).size
+  const countLabel = [t('modelTopology.typeTotal', { count: all ? nodes.size : typeCount }),
     t('modelTopology.definitionTotal', { count: all ? edges.length : direct.length })].join(' · ')
   const hint = <figcaption><span>{t('modelTopology.pathHint')}</span>
     <a href="#model-assets-heading">{t('modelTopology.jumpToAssets', { type: typeLabel(focus, t) })} <ArrowDown size={14} aria-hidden="true" /></a></figcaption>
@@ -148,21 +131,13 @@ function Explorer({ org, graph }: { org: Organization; graph: ModelGraph }) {
               </Select.Group>
             ))}
           </SelectField>
-          <Button type="button" aria-pressed={spatial} variant={spatial ? 'primary' : 'secondary'}
-            onClick={() => { setUnavailable(false); setView(spatial ? 'map' : '3d') }}>
-            <Box size={15} />{t('modelTopology.spatialView')}
-          </Button>
-          <Button type="button" aria-pressed={all} onClick={() => setView(all ? 'map' : 'all')}>
+          <Button type="button" aria-pressed={all} onClick={toggleAll}>
             {all ? <Workflow size={15} /> : <List size={15} />}
             {t(all ? 'modelTopology.showMap' : 'modelTopology.showAll')}
           </Button>
         </div>
       </header>
-      {unavailable && <p className="model-notice" role="status">{t('modelTopology.spatialUnavailable')}</p>}
-      {spatial && diagram.edges.length > 0 ? <div className="p-3">
-        <RelationshipGraph key={focus.id} diagram={diagram} label={t('modelTopology.typeRelations')} onSelect={selectType} onUnavailable={fallback} />
-        <a className="model-catalog-link" href="#model-assets-heading">{t('modelTopology.jumpToAssets', { type: typeLabel(focus, t) })}<ArrowDown size={14} /></a>
-      </div> : all ? edges.length ? <ModelConnections edges={edges} nodes={nodes} onSelect={selectType} />
+      {all ? edges.length ? <ModelConnections edges={edges} nodes={nodes} onSelect={selectType} />
         : <p className="model-notice">{t('modelTopology.noDefinitions')}</p>
         : component.path.length ? <figure className="model-path-surface">
           <div className="model-path" aria-label={t('modelTopology.typeRelations')}>
@@ -189,7 +164,7 @@ function Explorer({ org, graph }: { org: Organization; graph: ModelGraph }) {
       : requestedCi && (detail.isError || !nodes.has(detail.data?.ci_type_id ?? '')) ? <div className="model-notice" role="alert">
         {t('modelTopology.instanceUnavailable')} <button className="text-accent" onClick={() => selectType(focus.id)}>{t('modelTopology.showInstances')}</button>
       </div>
-      : <ModelInstances key={org.id + '/' + focus.id} org={org} model={focus} definitions={edges} types={nodes} requested={detail.data} spatial={spatial} onUnavailable={fallback} />}
+      : <ModelInstances key={org.id + '/' + focus.id} org={org} model={focus} definitions={edges} types={nodes} requested={detail.data} />}
   </>
 }
 

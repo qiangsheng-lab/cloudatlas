@@ -1,0 +1,37 @@
+.cost-region-map {
+  touch-action: pan-y;
+}
+
+.cost-region-marker {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.cost-region-marker span {
+  aspect-ratio: 1;
+  border: 1px solid rgb(var(--surface));
+  border-radius: 50%;
+}
+
+.cost-region-marker:hover span {
+  box-shadow: 0 0 0 2px rgb(var(--text-secondary));
+}
+
+.cost-region-marker:focus-visible,
+.cost-region-marker[aria-pressed='true'] {
+  outline: 2px solid rgb(var(--text-primary));
+  outline-offset: -4px;
+}
+
+.cost-region-marker-label {
+  fill: rgb(var(--text-primary));
+  stroke: rgb(var(--surface));
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-weight: 600;
+  pointer-events: none;
+}

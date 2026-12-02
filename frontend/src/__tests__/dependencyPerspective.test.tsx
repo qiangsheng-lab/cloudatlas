@@ -17,7 +17,9 @@ const binding = { id: 'binding', channel: 'service', kind: 'service', label: 'pr
 const upstream = { ...binding, id: 'edge', channel: 'parent', kind: 'parent', label: 'Parent of', reversed: true,
   source: 'pod', source_id: 'leaf', source_name: 'Upstream pod', target_id: 'root' }
 const item = { id: 'leaf', name: 'Upstream pod', ci_type_id: type.id, depth: 1, path: [binding, upstream] }
-const report = { subject, services: 1, direct: 1, total_cis: 2, nodes: [type], groups: [], items: [item] }
+const report = { subject, services: 1, direct: 1, total_cis: 2, nodes: [type],
+  groups: [{ channel: 'service', source: 'services', target: 'pod', relation: 'binding', kind: 'service', label: 'primary', directed: true, count: 1 }],
+  items: [item] }
 
 function CurrentUrl() {
   return <output data-testid="url">{useLocation().search}</output>
@@ -39,12 +41,12 @@ it('preserves the actual intermediate CI and stored direction in a filtered, sha
     const matched = filters?.search !== 'missing'
     return { data: { data: { ...report, items: matched ? [item] : [] }, meta: { total: +matched, page: 1, total_pages: +matched, per_page: 20 } } }
   })
-  show('&by=service&subject=pay&direction=upstream&hops=1&ciType=pod&distance=indirect&pathCI=leaf')
+  show('&org=pre&by=service&subject=pay&direction=upstream&hops=1&ciType=pod&distance=indirect&pathCI=leaf')
   const path = await screen.findByRole('list', { name: 'One shortest dependency path' })
   expect(within(path).getByText('Pre deployment')).toBeInTheDocument()
-  expect(within(path).getByRole('link', { name: 'Bound workload' })).toHaveAttribute('href', '/ci-topology?view=graph&ci=root')
+  expect(within(path).getByRole('link', { name: 'Bound workload' })).toHaveAttribute('href', '/ci-topology?view=graph&ci=root&org=pre')
   expect(within(path).getByText('Parent of')).toHaveTextContent('← Parent of · Upstream')
-  expect(within(path).getByRole('link', { name: 'Upstream pod' })).toHaveAttribute('href', '/ci-topology?view=graph&ci=leaf')
+  expect(within(path).getByRole('link', { name: 'Upstream pod' })).toHaveAttribute('href', '/ci-topology?view=graph&ci=leaf&org=pre')
   expect(get).toHaveBeenCalledWith(expect.stringContaining('/orgs/pre/'), expect.objectContaining({
     params: expect.objectContaining({ direction: 'upstream', hops: '1', ci_type_id: 'pod', distance: 'indirect', by: 'service', subject: 'pay' }),
   }))
@@ -58,6 +60,9 @@ it('preserves the actual intermediate CI and stored direction in a filtered, sha
   expect(await screen.findByRole('link', { name: 'Upstream pod' })).toBeInTheDocument()
   expect(screen.getByTestId('url')).toHaveTextContent('subject=pay')
   expect(screen.getByTestId('url')).not.toHaveTextContent('ciType')
+  const figure = screen.getByRole('figure', { name: 'Dependencies by CI type' })
+  await userEvent.click(await within(figure).findByRole('button', { name: 'Deployments · Primary asset · Pod' }))
+  expect(screen.getByTestId('url')).toHaveTextContent('ciType=pod')
 })
 
 it('waits for a starting point and distinguishes failed requests from an empty catalog scope', async () => {

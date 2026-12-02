@@ -3,7 +3,7 @@ import { RelationEvidenceList } from '../cmdb/RelationEvidenceList'
 import { Button } from '@cloudflare/kumo/components/button'
 import { Table } from '@cloudflare/kumo/components/table'
 import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query'
-import { ArrowRight, Box, Focus, GitFork, List, Minus, Network, Search } from 'lucide-react'
+import { ArrowRight, Focus, GitFork, List, Minus, Network, Search } from 'lucide-react'
 import { useCallback, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
@@ -11,9 +11,9 @@ import { CiPicker } from '../../components/shared/CiPicker'
 import { SelectField } from '../../components/shared/SelectField'
 import api from '../../lib/api'
 import type { Paginated } from '../../types'
-import { nodeIcon } from '../cmdb/topologyTypes'
+import { RelationshipGraph } from '../cmdb/RelationshipGraph'
+import { nodeIcon, type Diagram } from '../cmdb/topologyTypes'
 import { mergeNeighborhoods, type AssociationRecord, type GraphSelection, type RelationEdge, type RelationNode } from './graph'
-import RelationCanvas from './RelationCanvas'
 import './relationExplorer.css'
 
 const pageSize = 30
@@ -125,6 +125,17 @@ function Neighborhood({ orgId, root, onFocus, view, setView }: {
     const visible = new Set([root.id, ...visibleEdges.flatMap(edge => [edge.source, edge.target])])
     return graph.nodes.filter(node => visible.has(node.id))
   }, [graph.nodes, kind, root.id, visibleEdges])
+  const diagram = useMemo<Diagram>(() => ({
+    layout: 'neighbors',
+    focus: root.id,
+    nodes: visibleNodes.map(node => ({
+      id: node.id,
+      name: nodeName(node),
+      icon: node.ci_type_key ?? undefined,
+      subtitle: node.ci_type_name ?? undefined,
+    })),
+    edges: visibleEdges,
+  }), [root.id, visibleNodes, visibleEdges])
   const pickedEdge = selection.type === 'edge' ? visibleEdges.find(edge => edge.id === selection.id) : undefined
   const pickedNode = pickedEdge ? undefined : visibleNodes.find(node => node.id === selection.id) ?? nodesById.get(root.id)!
   const effectiveSelection: GraphSelection = pickedEdge ? selection : { type: 'node', id: pickedNode!.id }
@@ -134,6 +145,13 @@ function Neighborhood({ orgId, root, onFocus, view, setView }: {
   const total = last?.meta?.total
   const loaded = currentPages.reduce((sum, page) => sum + page.count, 0)
   const NextIcon = pickedNode ? nodeIcon(pickedNode.ci_type_key ?? undefined) : Network
+  function filterKind(value: string) {
+    setKind(value)
+    if (!value || selection.id === root.id) return
+    const staysVisible = edges.some(edge => edge.kindId === value &&
+      (selection.type === 'edge' ? edge.id === selection.id : edge.source === selection.id || edge.target === selection.id))
+    if (!staysVisible) setSelection({ type: 'node', id: root.id })
+  }
   function requestPage(ci: string, page: number) {
     setRequests(current => current.some(request => request.ci === ci && request.page === page)
       ? current : [...current, { ci, page }])
@@ -147,12 +165,12 @@ function Neighborhood({ orgId, root, onFocus, view, setView }: {
       <div className="ci-rel-tools">
         <Button size="sm" type="button" aria-expanded={choose} aria-controls={choose ? pickerId : undefined} onClick={() => setChoose(!choose)}>
           <Search size={15} />{t('ciTopology.changeFocus')}</Button>
-        <SelectField size="sm" value={kind} onValueChange={value => { setKind(value); setSelection({ type: 'node', id: root.id }) }}
+        <SelectField size="sm" value={kind} onValueChange={filterKind}
           aria-label={t('ciTopology.kindFilter')} items={[{ value: '', label: t('ciTopology.allKinds') },
             ...kinds.map(([value, label]) => ({ value, label }))]} />
         <div className="segmented-control" role="group" aria-label={t('topology.view')}>
           <button type="button" className="segment" aria-pressed={!showList} onClick={() => setView('diagram')}>
-            <Box size={15} aria-hidden="true" />{t('ciTopology.showDiagram')}</button>
+            <Network size={15} aria-hidden="true" />{t('ciTopology.showDiagram')}</button>
           <button type="button" className="segment" aria-pressed={showList} onClick={() => { if (!showList) setView('list') }}>
             <List size={15} aria-hidden="true" />{t('ciTopology.showList')}</button>
         </div>
@@ -166,15 +184,16 @@ function Neighborhood({ orgId, root, onFocus, view, setView }: {
     <div className="ci-rel-body">
       <div className="ci-rel-main">
         {view === 'fallback' && <div role="status" className="ci-rel-message">{t('ciTopology.listFallback')}
-          <Button type="button" size="sm" onClick={() => setView('diagram')}>{t('ciTopology.try3d')}</Button>
+          <Button type="button" size="sm" onClick={() => setView('diagram')}>{t('modelTopology.retry')}</Button>
         </div>}
         {rootPage.pending ? <div className="skeleton min-h-52" role="status" aria-label={t('modelTopology.loading')} />
           : !rootPage.meta ? null : showList ? visibleEdges.length > 0
             ? <RelationsTable edges={visibleEdges} nodes={nodesById} selection={effectiveSelection} onSelect={setSelection} />
             : <p className="empty-state">{t(kind ? 'ciTopology.noMatching' : 'modelTopology.noInstanceLinks')}</p>
           : <>
-            <RelationCanvas nodes={visibleNodes} edges={visibleEdges} rootId={root.id}
-              selection={effectiveSelection} onSelect={setSelection} onUnavailable={onUnavailable} />
+            <RelationshipGraph diagram={diagram} label={t('ciTopology.showDiagram')} selection={effectiveSelection.id}
+              onSelect={id => setSelection({ type: 'node', id })} onEdgeSelect={id => setSelection({ type: 'edge', id })}
+              onUnavailable={onUnavailable} />
             {visibleEdges.length === 0 && <p className="ci-rel-message">{t(kind ? 'ciTopology.noMatching' : 'modelTopology.noInstanceLinks')}</p>}
           </>}
       </div>

@@ -18,7 +18,7 @@ interface Source {
   accounts: string[]
 }
 
-function Operation({ workspace, children }: { workspace: Workspace; children: ReactNode }) {
+function Operation({ workspace, headingKey, children }: { workspace: Workspace; headingKey?: string; children: ReactNode }) {
   const { t } = useTranslation()
   const { organizations, currentOrg } = useOrgStore()
   const members = organizations.filter((o) => workspaceKey(o) === workspace.id)
@@ -31,6 +31,9 @@ function Operation({ workspace, children }: { workspace: Workspace; children: Re
       (await api.get<{ data: Source[] }>('/workspaces/' + workspace.id + '/management-scopes', { signal })).data
         .data,
   })
+  const heading = headingKey && (!currentOrg || targets.isError) && (
+    <header className="page-header"><h1 className="page-title">{t(headingKey)}</h1></header>
+  )
   if (requested && !members.some((o) => o.id === requested))
     return (
       <p role="alert" className="panel p-4">
@@ -39,16 +42,20 @@ function Operation({ workspace, children }: { workspace: Workspace; children: Re
     )
   if (!members.length)
     return (
-      <div className="empty-state">
-        {t('ws.noOperation')}{' '}
-        <Link to="/services" className="text-link">
-          {t('ws.businessTopology')}
-        </Link>
+      <div className="space-y-4">
+        {heading}
+        <div className="empty-state">
+          {t('ws.noOperation')}{' '}
+          <Link to="/services" className="text-link">
+            {t('ws.businessTopology')}
+          </Link>
+        </div>
       </div>
     )
   if (members.length === 1) return <>{children}</>
   return (
     <div className="space-y-4">
+      {heading}
       <ReportQueryState query={targets}>
         <div className="max-w-lg">
           <SelectField
@@ -93,7 +100,7 @@ export default function WorkspaceRoute({
     (o) => workspaceKey(o) === workspaceId && (!params.get('org') || o.id === params.get('org')),
   )
   const native =
-    view &&
+    view && view !== 'ci-topology' &&
     !(
       (view === 'business' &&
         localTarget &&
@@ -120,7 +127,11 @@ export default function WorkspaceRoute({
   if (!workspace) return <>{children}</>
   if (!native)
     return (
-      <Operation key={workspace.id + pathname} workspace={workspace}>
+      <Operation
+        key={workspace.id + pathname}
+        workspace={workspace}
+        headingKey={view === 'ci-topology' ? 'nav.ciTopology' : undefined}
+      >
         {children}
       </Operation>
     )
