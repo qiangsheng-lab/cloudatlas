@@ -76,6 +76,10 @@ pub fn required_permission(method: &Method, segments: &[&str]) -> Option<Permiss
     {
         return Some(ManageCmdb);
     }
+    if matches!(*method, Method::GET | Method::HEAD) && rest.starts_with(&["expenses", "explorer"])
+    {
+        return Some(ViewExpenses);
+    }
     if resource == "showback" && (mutating || rest == ["showback", "assignments"]) {
         return Some(ManagePools);
     }

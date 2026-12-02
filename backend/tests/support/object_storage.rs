@@ -613,3 +613,120 @@ async fn imports_content_proof_versions_retries_and_scope() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn oss_split_bills_reconcile_and_team_hints_do_not_create_service_ownership() {
+    let Some((app, db)) = setup().await else {
+        return;
+    };
+    let (_, token) = identity(&app).await;
+    let org = organization(&app, &token).await;
+    let workspace: Uuid =
+        sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES ($1) RETURNING id")
+            .bind(org.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO workspace_organizations(workspace_id,organization_id) VALUES ($1,$2)")
+        .bind(workspace)
+        .bind(org)
+        .execute(&db)
+        .await
+        .unwrap();
+    for (name, code) in [("Finance", "CASH"), ("Warehouse", "WMS")] {
+        sqlx::query("WITH t AS (INSERT INTO workspace_teams(workspace_id,name) VALUES ($1,$2) RETURNING id)
+                     INSERT INTO workspace_products(workspace_id,team_id,code,name) SELECT $1,id,$3,$2 FROM t")
+            .bind(workspace).bind(name).bind(code).execute(&db).await.unwrap();
+    }
+    let a = account(&db, org).await;
+    let b = account(&db, org).await;
+    sqlx::query(
+        "UPDATE cloud_accounts SET config=jsonb_build_object('ram_account_id','123') WHERE id=$1",
+    )
+    .bind(a)
+    .execute(&db)
+    .await
+    .unwrap();
+    let (cash, _) = bucket(&db, org, a, "cash-prod").await;
+    let (peer, _) = bucket(&db, org, b, "cash-prod").await;
+    let (both, _) = bucket(&db, org, a, "wms-cash-prod").await;
+    let (other, _) = bucket(&db, org, a, "cashless-prod").await;
+    let instance = "cn-hongkong;standard";
+    let day = "2026-10-12";
+    let original = |amount: i64| {
+        json!({"source":"ListConsumeSummary","line_service":"oss","line_resource_type":"bucket",
+        "billing_item_code":"storage","billing_item":"Storage","original_currency":"USD","require_amount":amount.to_string(),"workspace_cost":amount*7})
+    };
+    let raw = json!({"line_items":[original(4),original(6),original(-1)]});
+    sqlx::query("INSERT INTO raw_expenses(organization_id,cloud_account_id,external_id,cloud_resource_id,billing_period,resource_type,currency,cost,service_name,cloud_specific)
+        VALUES ($1,$2,$3,$3,'2026-10-12','bucket','CNY',63,'oss',$4)")
+        .bind(org).bind(a).bind(instance).bind(&raw).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO expenses(organization_id,cloud_account_id,cloud_resource_id,date,resource_type,currency,cost,service_name)
+        VALUES ($1,$2,$3,'2026-10-12','bucket','CNY',63,'oss')")
+        .bind(org).bind(a).bind(instance).execute(&db).await.unwrap();
+    let split = |id: &str, name: &str, amount: &str| {
+        json!({"owner":"123","account_id":a,"day":day,"instance_id":instance,
+        "bucket_id":id,"bucket_name":name,"currency":"USD","item_code":"storage","item_name":"Storage","amount":amount})
+    };
+    let rows = json!([
+        split("cash-prod", "cash-prod", "5"),
+        split("cash-prod", "", "-1"),
+        split("cash-prod", "another-name", "2"),
+        split("UNSPLIT_ITEM", "wms-cash-prod", "0")
+    ]);
+    let apply = |owner: &'static str, data: Value| {
+        sqlx::query_scalar::<_, i64>("SELECT storage_apply_oss_split_day($1,$2,'2026-10-12',$3,$4)")
+            .bind(org)
+            .bind(a)
+            .bind(owner)
+            .bind(data)
+            .fetch_one(&db)
+    };
+    assert!(apply("999", rows.clone()).await.is_err());
+    let mut wrong_day = rows.clone();
+    wrong_day[0]["day"] = json!("2026-10-13");
+    assert!(apply("123", wrong_day).await.is_err());
+    assert_eq!(apply("123", rows.clone()).await.unwrap(), 1);
+    assert_eq!(apply("123", rows.clone()).await.unwrap(), 0);
+    let bill = |id| {
+        sqlx::query_scalar::<_,Option<f64>>("SELECT sum(cost)::float8 FROM storage_bill_lines WHERE cloud_account_id IN ($1,$2) AND bucket_id IS NOT DISTINCT FROM $3")
+        .bind(a).bind(b).bind(id).fetch_one(&db)
+    };
+    assert_eq!(bill(Some(cash)).await.unwrap(), Some(28.));
+    assert_eq!(bill(Some(peer)).await.unwrap(), None);
+    assert_eq!(bill(Some(both)).await.unwrap(), Some(0.));
+    assert_eq!(bill(None).await.unwrap(), Some(35.));
+    let (raw_untouched, total, has_owner): (bool, f64, bool) = sqlx::query_as(
+        "SELECT
+        (SELECT cloud_specific=$2 FROM raw_expenses WHERE cloud_account_id=$1),
+        (SELECT sum(cost)::float8 FROM storage_bill_lines WHERE cloud_account_id=$1),
+        EXISTS(SELECT FROM storage_bucket_owners WHERE bucket_id=$3)",
+    )
+    .bind(a)
+    .bind(raw)
+    .bind(cash)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(raw_untouched);
+    assert_eq!(total, 63.);
+    assert!(!has_owner);
+    let team_count = |id| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM storage_bucket_name_teams WHERE bucket_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&db)
+    };
+    assert_eq!(team_count(cash).await.unwrap(), 1);
+    assert_eq!(team_count(both).await.unwrap(), 2);
+    assert_eq!(team_count(other).await.unwrap(), 0);
+    let mut excessive = rows;
+    excessive[0]["amount"] = json!("15");
+    apply("123", excessive).await.unwrap();
+    assert_eq!(bill(Some(cash)).await.unwrap(), Some(-7.));
+    assert_eq!(bill(None).await.unwrap(), Some(70.));
+    assert_eq!(apply("123", json!([])).await.unwrap(), 1);
+    assert_eq!(bill(Some(cash)).await.unwrap(), None);
+    assert_eq!(bill(None).await.unwrap(), Some(63.));
+}

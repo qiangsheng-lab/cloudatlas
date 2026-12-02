@@ -1,3 +1,4 @@
+use super::attribution::{enrich, Subject};
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
@@ -30,6 +31,7 @@ async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> Ap
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ResourceQuery {
+    pub project_id: Option<Uuid>,
     pub resource_type: Option<String>,
     pub pool_id: Option<Uuid>,
     pub cloud_account_id: Option<Uuid>,
@@ -68,6 +70,21 @@ pub async fn list_resources(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
+    let mut db = state.db.acquire().await?;
+    let ids = sqlx::query_scalar("SELECT id FROM cloud_accounts WHERE organization_id=$1")
+        .bind(org_id)
+        .fetch_all(&mut *db)
+        .await?;
+    Ok(Json(list_scoped(&mut db, &ids, &currency, q).await?))
+}
+
+pub(crate) async fn list_scoped(
+    db: &mut sqlx::PgConnection,
+    accounts: &[Uuid],
+    currency: &str,
+    q: ResourceQuery,
+) -> AppResult<Value> {
     let bounds = q.page.resolve(50, 200);
     let (limit, offset) = (bounds.limit, bounds.offset);
     let search = q
@@ -78,7 +95,7 @@ pub async fn list_resources(
 
     let rows = sqlx::query(
         r#"SELECT
-               r.id, r.cloud_account_id, r.cloud_resource_id, r.resource_type::text AS resource_type,
+               r.id, r.organization_id, r.cloud_account_id, r.cloud_resource_id, r.resource_type::text AS resource_type,
                r.service_name, r.name, r.cloud_region, r.tags, r.meta, r.pool_id,
                r.first_seen, r.last_seen, r.active, r.total_cost::float8 AS total_cost,
                r.last_month_cost::float8 AS last_month_cost,
@@ -86,8 +103,8 @@ pub async fn list_resources(
                r.created_at, r.updated_at,
                ca.provider::text AS provider, ca.name AS account_name
            FROM resources r
-           LEFT JOIN cloud_accounts ca ON ca.id = r.cloud_account_id AND ca.deleted_at IS NULL
-           WHERE r.organization_id = $1
+           JOIN cloud_accounts ca ON (ca.organization_id,ca.id)=(r.organization_id,r.cloud_account_id)
+           WHERE r.cloud_account_id = ANY($1::uuid[])
              AND ($2::text    IS NULL OR r.resource_type::text = $2)
              AND ($3::uuid    IS NULL OR r.pool_id           = $3)
              AND ($4::uuid    IS NULL OR r.cloud_account_id  = $4)
@@ -96,26 +113,31 @@ pub async fn list_resources(
              AND ($7::text    IS NULL
                   OR r.name             ILIKE '%' || $7 || '%'
                   OR r.cloud_resource_id ILIKE '%' || $7 || '%'
-                  OR COALESCE(r.service_name, '') ILIKE '%' || $7 || '%')
+                  OR COALESCE(r.service_name, '') ILIKE '%' || $7 || '%'
+                  OR r.id IN (SELECT d.resource_id FROM resource_project_details d WHERE d.cloud_account_id=ANY($1)
+                              AND strpos(lower(concat_ws(' ',d.product_name,d.application_name,d.team_name)),lower($7))>0))
+             AND ($8::uuid IS NULL OR r.id IN (SELECT d.resource_id FROM resource_project_details d
+                          WHERE d.cloud_account_id=ANY($1) AND d.product_id=$8))
            ORDER BY r.total_cost DESC, r.name ASC
-           LIMIT $8 OFFSET $9"#,
+           LIMIT $9 OFFSET $10"#,
     )
-    .bind(org_id)
+    .bind(accounts)
     .bind(q.resource_type.as_deref())
     .bind(q.pool_id)
     .bind(q.cloud_account_id)
     .bind(q.cloud_region.as_deref())
     .bind(q.active)
     .bind(search.as_deref())
+    .bind(q.project_id)
     .bind(limit)
     .bind(offset)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *db)
     .await?;
 
     let total: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
-           FROM resources
-           WHERE organization_id = $1
+           FROM resources r
+           WHERE EXISTS (SELECT FROM cloud_accounts a WHERE (a.organization_id,a.id)=(r.organization_id,r.cloud_account_id)) AND cloud_account_id = ANY($1::uuid[])
              AND ($2::text    IS NULL OR resource_type::text = $2)
              AND ($3::uuid    IS NULL OR pool_id           = $3)
              AND ($4::uuid    IS NULL OR cloud_account_id  = $4)
@@ -124,25 +146,36 @@ pub async fn list_resources(
              AND ($7::text    IS NULL
                   OR name             ILIKE '%' || $7 || '%'
                   OR cloud_resource_id ILIKE '%' || $7 || '%'
-                  OR COALESCE(service_name, '') ILIKE '%' || $7 || '%')"#,
+                  OR COALESCE(service_name, '') ILIKE '%' || $7 || '%'
+                  OR r.id IN (SELECT d.resource_id FROM resource_project_details d WHERE d.cloud_account_id=ANY($1)
+                              AND strpos(lower(concat_ws(' ',d.product_name,d.application_name,d.team_name)),lower($7))>0))
+             AND ($8::uuid IS NULL OR r.id IN (SELECT d.resource_id FROM resource_project_details d
+                          WHERE d.cloud_account_id=ANY($1) AND d.product_id=$8))"#,
     )
-    .bind(org_id)
+    .bind(accounts)
     .bind(q.resource_type.as_deref())
     .bind(q.pool_id)
     .bind(q.cloud_account_id)
     .bind(q.cloud_region.as_deref())
     .bind(q.active)
     .bind(search.as_deref())
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .bind(q.project_id)
+    .fetch_one(&mut *db)
+    .await?;
 
-    let data: Vec<Value> = rows.iter().map(resource_row_to_json).collect();
+    let mut data: Vec<Value> = rows.iter().map(resource_row_to_json).collect();
 
-    Ok(Json(json!({
+    enrich(
+        db,
+        &mut data,
+        Subject::Inventory { history: false },
+        currency,
+    )
+    .await?;
+    Ok(json!({
         "data": data,
         "meta": crate::utils::pagination::page_meta_json(total, &bounds)
-    })))
+    }))
 }
 
 /// GET /api/v1/orgs/{org_id}/resources/{resource_id}
@@ -154,9 +187,26 @@ pub async fn get_resource(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
+    let currency = crate::modules::billing::fx::org_currency(&state.db, org_id).await;
+    let mut db = state.db.acquire().await?;
+    let ids = sqlx::query_scalar("SELECT id FROM cloud_accounts WHERE organization_id=$1")
+        .bind(org_id)
+        .fetch_all(&mut *db)
+        .await?;
+    Ok(Json(
+        json!({"data":detail_scoped(&mut db,&ids,&currency,resource_id).await?}),
+    ))
+}
+
+pub(crate) async fn detail_scoped(
+    db: &mut sqlx::PgConnection,
+    accounts: &[Uuid],
+    currency: &str,
+    resource_id: Uuid,
+) -> AppResult<Value> {
     let row = sqlx::query(
         r#"SELECT
-               r.id, r.cloud_account_id, r.cloud_resource_id, r.resource_type::text AS resource_type,
+               r.id, r.organization_id, r.cloud_account_id, r.cloud_resource_id, r.resource_type::text AS resource_type,
                r.service_name, r.name, r.cloud_region, r.tags, r.meta, r.pool_id,
                r.first_seen, r.last_seen, r.active, r.total_cost::float8 AS total_cost,
                r.last_month_cost::float8 AS last_month_cost,
@@ -164,16 +214,24 @@ pub async fn get_resource(
                r.created_at, r.updated_at,
                ca.provider::text AS provider, ca.name AS account_name
            FROM resources r
-           LEFT JOIN cloud_accounts ca ON ca.id = r.cloud_account_id AND ca.deleted_at IS NULL
-           WHERE r.id = $1 AND r.organization_id = $2"#,
+           JOIN cloud_accounts ca ON (ca.organization_id,ca.id)=(r.organization_id,r.cloud_account_id)
+           WHERE r.id = $1 AND r.cloud_account_id=ANY($2::uuid[])"#,
     )
     .bind(resource_id)
-    .bind(org_id)
-    .fetch_optional(&state.db)
+    .bind(accounts)
+    .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| AppError::NotFound(format!("Resource {resource_id} not found")))?;
 
-    Ok(Json(json!({ "data": resource_row_to_json(&row) })))
+    let mut data = resource_row_to_json(&row);
+    enrich(
+        db,
+        std::slice::from_mut(&mut data),
+        Subject::Inventory { history: true },
+        currency,
+    )
+    .await?;
+    Ok(data)
 }
 
 /// PATCH /api/v1/orgs/{org_id}/resources/{resource_id}/pool
@@ -278,6 +336,7 @@ pub async fn patch_resource_tags(
 fn resource_row_to_json(r: &sqlx::postgres::PgRow) -> Value {
     json!({
         "id":               r.try_get::<Uuid, _>("id").ok(),
+        "organization_id": r.try_get::<Uuid, _>("organization_id").ok(),
         "cloud_account_id": r.try_get::<Uuid, _>("cloud_account_id").ok(),
         "cloud_resource_id": r.try_get::<String, _>("cloud_resource_id").unwrap_or_default(),
         "resource_type":    r.try_get::<String, _>("resource_type").unwrap_or_default(),
@@ -494,15 +553,12 @@ pub async fn resource_recommendations(
 ) -> AppResult<Json<Value>> {
     ensure_org_member(&state.db, org_id, claims.user_id()?).await?;
 
-    // Resolve the resource's cloud_resource_id (must belong to the org).
-    let cloud_resource_id = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT cloud_resource_id FROM resources WHERE id = $1 AND organization_id = $2",
-    )
-    .bind(resource_id)
-    .bind(org_id)
-    .fetch_one(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Resource {resource_id} not found")))?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 AND organization_id=$2")
+        .bind(resource_id)
+        .bind(org_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Resource not found".into()))?;
 
     let bounds = page.resolve(50, 200);
 
@@ -510,26 +566,25 @@ pub async fn resource_recommendations(
         r#"SELECT id, rec_type::text AS rec_type, title, status::text AS status,
                   potential_savings::float8 AS savings,
                   current_monthly_cost::float8 AS monthly_cost, created_at
-           FROM recommendations
-           WHERE organization_id = $1 AND cloud_resource_id = $2
+           FROM recommendations n JOIN recommendation_subjects s ON s.recommendation_id=n.id
+           WHERE n.organization_id=$1 AND s.resource_id=$2
            ORDER BY potential_savings DESC NULLS LAST, id DESC
            LIMIT $3 OFFSET $4"#,
     )
     .bind(org_id)
-    .bind(&cloud_resource_id)
+    .bind(resource_id)
     .bind(bounds.limit)
     .bind(bounds.offset)
     .fetch_all(&state.db)
     .await?;
 
     let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM recommendations WHERE organization_id = $1 AND cloud_resource_id = $2",
+        "SELECT COUNT(*) FROM recommendations WHERE organization_id = $1 AND id IN (SELECT recommendation_id FROM recommendation_subjects WHERE resource_id=$2)",
     )
     .bind(org_id)
-    .bind(&cloud_resource_id)
+    .bind(resource_id)
     .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .await?;
 
     let data: Vec<Value> = rows
         .iter()

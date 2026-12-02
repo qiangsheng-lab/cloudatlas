@@ -1,18 +1,12 @@
 import { isAxiosError } from 'axios'
 import type { PageMeta } from '../../types'
+import type { NameTeam, Owner } from '../resources/types'
+
+export type { NameTeam, Owner } from '../resources/types'
 
 export interface Period {
   start_date: string
   end_date: string
-}
-export interface Owner {
-  service_id: string
-  service_name: string
-  system_name: string | null
-  team_name: string | null
-  deployment_id: string
-  deployment_name: string
-  is_default: boolean
 }
 export interface Bucket {
   id: string
@@ -26,10 +20,12 @@ export interface Bucket {
   last_seen: string
   tags: Record<string, string>
   owners: Owner[]
+  name_teams?: NameTeam[]
   cost: number | null
 }
 export interface Overview {
   bucket_count: number
+  team_count?: number
   unclaimed_count: number
   billed_count: number
   period_cost: number | null
@@ -95,6 +91,8 @@ export interface Bill {
   service: string | null
   item: string | null
   allocation: string
+  billed_bucket_name?: string | null
+  bill_source?: string | null
 }
 export interface Copy {
   bucket_id: string

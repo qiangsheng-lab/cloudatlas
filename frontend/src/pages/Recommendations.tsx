@@ -1,17 +1,21 @@
+import { ResourceAccountFilter, ResourceTeam, useResourceScope, billedAmount } from '../features/resources/attribution'
+import { SelectField } from '../components/shared/SelectField'
+import { CLOUD_RESOURCE_TYPES } from '../lib/resourceTypes'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { recommendationDescription, recommendationTitle, recommendationType } from '../lib/recommendations'
+import { UpdatingResults } from '../components/shared/UpdatingResults'
 import { NativeDialog } from '../components/shared/NativeDialog'
-import { fmtMoney, useMoneyFormatter, useOrgCurrency } from '../lib/format'
-import { useDeferredValue, useMemo, useState } from 'react'
+import { fmtMoney } from '../lib/format'
+import { useDeferredValue, useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import api, { paginatedGet } from '../lib/api'
 import { usePagination } from '../lib/hooks/usePagination'
 import PaginationBar from '../components/PaginationBar'
 import { useOrgStore } from '../store/orgStore'
-import type { Recommendation } from '../types'
+import type { PageMeta, Recommendation } from '../types'
 
 const STATUS_COLORS: Record<string, string> = {
   active: 'bg-warning/10 text-warning',
@@ -19,46 +23,27 @@ const STATUS_COLORS: Record<string, string> = {
   applied: 'bg-success/10 text-success',
 }
 
-interface Category {
-  key: string
-  label: string
-  icon: string
-  types?: string[]
-}
-
-const CATEGORIES: Category[] = [
+const CATEGORIES = [
   { key: 'all', label: 'All', icon: '📋' },
-  {
-    key: 'idle',
-    label: 'Idle',
-    icon: '💤',
-    types: ['abandoned_volume', 'abandoned_instance', 'abandoned_ip', 'abandoned_lb', 'abandoned_snapshot', 'abandoned_s3_bucket', 'instance_for_shutdown', 'volumes_not_attached', 'idle_resource'],
-  },
-  {
-    key: 'rightsizing',
-    label: 'Rightsizing',
-    icon: '⚖️',
-    types: ['rightsizing_instance', 'rightsizing_rds', 'rightsizing'],
-  },
-  {
-    key: 'storage',
-    label: 'Storage',
-    icon: '🗄️',
-    types: ['abandoned_snapshot', 'old_snapshot', 's3_intelligent_tiering'],
-  },
-  {
-    key: 'security',
-    label: 'Security',
-    icon: '🔒',
-    types: ['inactive_iam_user', 'security_group_unused', 'public_ip_unused'],
-  },
-  {
-    key: 'commitment',
-    label: 'Commitment',
-    icon: '💰',
-    types: ['reserved_instance', 'savings_plan_opportunity', 'commitment_opportunity'],
-  },
-]
+  { key: 'idle', label: 'Idle', icon: '💤' },
+  { key: 'rightsizing', label: 'Rightsizing', icon: '⚖️' },
+  { key: 'storage', label: 'Storage', icon: '🗄️' },
+  { key: 'security', label: 'Security', icon: '🔒' },
+  { key: 'commitment', label: 'Commitment', icon: '💰' },
+  { key: 'other', label: 'Other', icon: '📁' },
+] as const
+
+type Category = typeof CATEGORIES[number]['key']
+interface RecommendationTotals {
+  count: number
+  potential_savings: number
+  current_monthly_cost: number
+  latest_dismissed_at: string | null
+}
+interface RecommendationPageMeta extends PageMeta {
+  displayedCategory?: Category
+  categories: Partial<Record<Category, RecommendationTotals>>
+}
 
 const ACTION_STEPS: Record<string, string[]> = {
   abandoned_volume: ['abandonedVolume1', 'abandonedVolume2', 'abandonedVolume3'],
@@ -80,15 +65,29 @@ function getActionSteps(recType: string): string[] {
   return ACTION_STEPS[recType] ?? GENERIC_ACTION_STEPS
 }
 
-function formatTimestamp(value?: string | null) {
+function formatTimestamp(language: string, value?: string | null) {
   if (!value) return '—'
 
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return '—'
 
-  return parsed.toLocaleString()
+  return parsed.toLocaleString(language)
 }
 
+function FindingAsset({ rec, detail = false }: { rec: Recommendation; detail?: boolean }) {
+  const { t } = useTranslation()
+  if (!rec.resource_uuid) return detail && rec.cloud_resource_id ? <p className="text-sm text-muted">{t('attribution.noAsset')}</p> : null
+  const cost = rec.attributed_cost
+  const target = new URLSearchParams({type: rec.resource_type || '', q: rec.cloud_resource_id || '', cloud_account_id: rec.cloud_account_id || ''})
+  return <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs">
+    <div><dt className="text-muted">{t('storage.account')}</dt><dd>{rec.account_name}</dd></div>
+    <div><dt className="text-muted">{t('storage.team')}</dt><dd><ResourceTeam asset={rec} detail={detail} /></dd></div>
+    {cost && <div><dt className="text-muted">{t('attribution.last30')}</dt>
+      <dd>{billedAmount(cost.recent, cost.currency, t('attribution.noBill'))}</dd></div>}
+    {detail && <div><dt className="text-muted">{t('recommendations.resource')}</dt>
+      <dd><Link className="text-link" to={'/resources?' + target}>{rec.resource_name || rec.cloud_resource_id}</Link></dd></div>}
+  </dl>
+}
 function RecModal({
   rec,
   onDismiss,
@@ -96,6 +95,7 @@ function RecModal({
   onApply,
   onVerify,
   onClose,
+  currency,
   isBusy,
 }: {
   rec: Recommendation
@@ -105,9 +105,10 @@ function RecModal({
   onVerify: () => void
   onClose: () => void
   isBusy: boolean
+  currency: string
 }) {
-  const fmt = useMoneyFormatter()
-  const { t } = useTranslation()
+  const fmt = (value: number) => fmtMoney(value, currency)
+  const { t, i18n } = useTranslation()
   const steps = getActionSteps(rec.rec_type).map((k) => t(`recommendations.actionStep.${k}`))
   return (
     <NativeDialog className="items-center justify-center p-4" label={recommendationTitle(t, rec)} onClose={onClose}>
@@ -129,6 +130,7 @@ function RecModal({
 
         <div className="p-5 space-y-4">
           <p className="text-secondary text-sm">{recommendationDescription(t, rec)}</p>
+          <FindingAsset rec={rec} detail />
 
           <div className="grid grid-cols-2 gap-4">
             <div className="bg-subtle/60 rounded-lg p-3">
@@ -152,7 +154,7 @@ function RecModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="bg-subtle/40 rounded-lg px-3 py-3">
                 <p className="text-xs text-muted mb-1">{t('recommendations.dismissedAt')}</p>
-                <p className="text-sm text-primary">{formatTimestamp(rec.dismissed_at)}</p>
+                <p className="text-sm text-primary">{formatTimestamp(i18n.language, rec.dismissed_at)}</p>
               </div>
               <div className="bg-subtle/40 rounded-lg px-3 py-3">
                 <p className="text-xs text-muted mb-1">{t('recommendations.dismissReason')}</p>
@@ -175,7 +177,7 @@ function RecModal({
         </div>
 
         <div className="flex gap-3 p-5 border-t border-edge">
-          {rec.status === 'active' && (
+          {rec.local_access !== false && rec.status === 'active' && (
             <>
               <Button
                 variant="primary"
@@ -192,7 +194,7 @@ function RecModal({
               </Button>
             </>
           )}
-          {rec.status === 'applied' && (
+          {rec.local_access !== false && rec.status === 'applied' && (
             <Button
               variant="primary"
               onClick={onVerify}
@@ -201,7 +203,7 @@ function RecModal({
               {t('recommendations.verifySavings')}
             </Button>
           )}
-          {rec.status === 'dismissed' && (
+          {rec.local_access !== false && rec.status === 'dismissed' && (
             <Button
               variant="primary"
               onClick={onReactivate}
@@ -224,112 +226,103 @@ function RecModal({
 }
 
 export default function Recommendations() {
-  const currency = useOrgCurrency()
+  const [params] = useSearchParams()
+  const scope = useResourceScope(params.get('cloud_account_id') || '')
+  const currency = scope.currency
   const fmt = (value: number) => fmtMoney(value, currency)
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
-  const [activeCategory, setActiveCategory] = useState('all')
-  const [selectedRec, setSelectedRec] = useState<Recommendation | null>(null)
-  const [searchText, setSearchText] = useState('')
+  const [activeCategory, setActiveCategory] = useState<Category>('all')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [searchText, setSearchText] = useState(params.get('q') || '')
+  const [assetType, setAssetType] = useState(params.get('type') || '')
+  const scopeBase = scope.workspace ? `/workspaces/${scope.workspace.id}` : `/orgs/${orgId}`
 
   const isArchiveView = location.pathname.endsWith('/archived')
   const deferredSearch = useDeferredValue(searchText.trim())
 
-  // Real server paging replaces the old `limit: 200` cap; status + search run
-  // server-side, the category tabs filter the current page client-side.
-  const { query, rows, page, perPage, totalPages, setPage, setPerPage } =
-    usePagination<Recommendation>(
-      ['recommendations', orgId, isArchiveView ? 'dismissed' : 'active', deferredSearch],
-      (p, pp) =>
-        paginatedGet<Recommendation>(`/orgs/${orgId}/recommendations`, {
-          page: p,
-          per_page: pp,
-          status: isArchiveView ? 'dismissed' : 'active',
-          ...(deferredSearch ? { search: deferredSearch } : {}),
-        }),
-      { defaultPerPage: 50, enabled: !!orgId },
+  const status = isArchiveView ? 'dismissed' : 'active'
+  const category = isArchiveView ? 'all' : activeCategory
+  const listScope = ['recommendations', scopeBase, scope.workspace?.visibilityRevision, scope.account, currency, status]
+  const { query, rows, page, totalPages, setPage, setPerPage } =
+    usePagination<Recommendation, RecommendationPageMeta>(
+      [...listScope, assetType, deferredSearch, category],
+      async (p, pp, signal) => {
+        const result = await paginatedGet<Recommendation, RecommendationPageMeta>(`${scopeBase}/recommendations`, {
+          category, status, page: p, per_page: pp,
+          ...(scope.workspace ? { cloud_account_id: scope.account || undefined, currency } : {}),
+          resource_type: assetType || undefined,
+          search: deferredSearch || undefined,
+        }, signal)
+        return { ...result, meta: { ...result.meta, displayedCategory: category } }
+      },
+      { defaultPerPage: 50, enabled: scope.workspace ? scope.accounts.length > 0 : !!orgId, retainWithin: listScope },
     )
-  const { isLoading, isError } = query
-  const data = rows
+  const isLoading = query.isLoading || !!scope.workspace && scope.query.isPending
+  const responseMeta = query.data?.meta
+  const isError = query.isError || !!scope.workspace && scope.query.isError ||
+    (!!responseMeta && !responseMeta.categories?.all)
+  const accessRequired = !!scope.workspace && scope.query.isSuccess && !scope.accounts.length
+  const meta = isError || accessRequired ? undefined : responseMeta
+  const selectedRec = !isError && !accessRequired && !query.isPlaceholderData
+    ? rows.find(rec => rec.id === selectedId) : undefined
+  const displayedCategory = meta?.displayedCategory ?? category
+  const totals = meta?.categories[displayedCategory]
+  const categories = CATEGORIES.filter(cat =>
+    cat.key !== 'other' || cat.key === category || (meta?.categories.other?.count ?? 0) > 0)
+  // A dismissal or restore can remove the last row on the current page.
+  const pastLastPage = !!meta && !query.isPlaceholderData && page > totalPages
+  useEffect(() => {
+    if (pastLastPage) setPage(totalPages)
+  }, [pastLastPage, totalPages, setPage])
 
+  const actionOrg = (id: string) => rows.find(rec => rec.id === id)?.organization_id || orgId
   const applyMutation = useMutation({
-    mutationFn: (recId: string) => api.post(`/orgs/${orgId}/recommendations/${recId}/apply`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['recommendations', orgId] }),
+    mutationFn: (recId: string) => api.post(`/orgs/${actionOrg(recId)}/recommendations/${recId}/apply`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['recommendations'] }),
   })
 
   const verifyMutation = useMutation({
     mutationFn: (recId: string) => {
       const actual = window.prompt(t('recommendations.actualSavingsPrompt', { currency }), '0')
       if (actual === null) return Promise.reject(new Error('cancelled'))
-      return api.post(`/orgs/${orgId}/recommendations/${recId}/verify`, {
+      return api.post(`/orgs/${actionOrg(recId)}/recommendations/${recId}/verify`, {
         actual_savings: Number(actual) || 0,
       })
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['recommendations', orgId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['recommendations'] }),
   })
 
   const dismissMutation = useMutation({
     mutationFn: (recId: string) =>
-      api.post(`/orgs/${orgId}/recommendations/${recId}/dismiss`, {}),
+      api.post(`/orgs/${actionOrg(recId)}/recommendations/${recId}/dismiss`, {}),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['recommendations', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['recommendations'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard', orgId] })
-      setSelectedRec(null)
+      setSelectedId(null)
     },
   })
 
   const reactivateMutation = useMutation({
     mutationFn: (recId: string) =>
-      api.post(`/orgs/${orgId}/recommendations/${recId}/reactivate`, {}),
+      api.post(`/orgs/${actionOrg(recId)}/recommendations/${recId}/reactivate`, {}),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['recommendations', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['recommendations'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard', orgId] })
-      setSelectedRec(null)
+      setSelectedId(null)
     },
   })
 
   const runMutation = useMutation({
     mutationFn: () => api.post(`/orgs/${orgId}/recommendations/run`, {}),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['recommendations', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['recommendations'] })
     },
   })
-
-  const activeData = data.filter((r) => r.status === 'active')
-  const archivedData = data.filter((r) => r.status === 'dismissed')
-
-  const getFilteredByCategory = (cat: Category): Recommendation[] => {
-    if (!cat.types) return activeData
-    return activeData.filter((r) => cat.types!.includes(r.rec_type))
-  }
-
-  const currentCategory = CATEGORIES.find((c) => c.key === activeCategory) ?? CATEGORIES[0]
-  const filteredRecs = isArchiveView ? archivedData : getFilteredByCategory(currentCategory)
-
-  const totalSavings = filteredRecs.reduce((s, r) => s + (r.potential_savings ?? 0), 0)
-  const latestDismissedAt = useMemo(() => {
-    if (!archivedData.length) return null
-
-    const timestamps = archivedData
-      .map((rec) => rec.dismissed_at)
-      .filter((value): value is string => Boolean(value))
-      .map((value) => new Date(value).getTime())
-      .filter((value) => !Number.isNaN(value))
-
-    if (!timestamps.length) return null
-    return new Date(Math.max(...timestamps)).toISOString()
-  }, [archivedData])
-
-  // Savings breakdown by category (excluding 'all')
-  const savingsByCategory = CATEGORIES.filter((c) => c.key !== 'all').map((cat) => ({
-    ...cat,
-    savings: getFilteredByCategory(cat).reduce((s, r) => s + (r.potential_savings ?? 0), 0),
-    count: getFilteredByCategory(cat).length,
-  }))
 
   const mutationBusy = dismissMutation.isPending || reactivateMutation.isPending
 
@@ -345,19 +338,20 @@ export default function Recommendations() {
         <div className="flex items-center gap-3">
           <div className="segmented-control">
             <button
-              onClick={() => navigate('/recommendations')}
+              onClick={() => navigate('/recommendations' + location.search)}
               className="segment" aria-pressed={!isArchiveView}
             >
-              {t('common.active')}
+              {t('recStatus.active')}
             </button>
             <button
-              onClick={() => navigate('/recommendations/archived')}
+              onClick={() => navigate('/recommendations/archived' + location.search)}
               className="segment" aria-pressed={isArchiveView}
             >
               {t('recommendations.tabArchived')}
             </button>
           </div>
-          {!isArchiveView && (
+          {!isArchiveView && scope.workspace && orgId && <Link className="text-link" to={'/recommendations?org=' + orgId}>{t('attribution.manageFindings')}</Link>}
+          {!isArchiveView && !scope.workspace && (
             <Button
               variant="primary"
               onClick={() => runMutation.mutate()}
@@ -370,6 +364,11 @@ export default function Recommendations() {
       </div>
 
       <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-end gap-3">
+          <ResourceAccountFilter scope={scope} />
+          <SelectField label={t('common.type')} value={assetType} onValueChange={setAssetType}
+            items={[{value:'',label:t('resources.allTypes')},...CLOUD_RESOURCE_TYPES.map(value => ({value,label:t('resType.'+value,{defaultValue:value})}))]} />
+        </div>
         <div className="relative max-w-md w-full">
           <Input
             aria-label={isArchiveView ? t('recommendations.searchArchived') : t('recommendations.searchActive')}
@@ -386,59 +385,48 @@ export default function Recommendations() {
         )}
       </div>
 
-      {/* Summary bar */}
-      {!isArchiveView && activeData.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="bg-surface border border-edge rounded-xl p-4 text-center">
-            <p className="text-xs text-secondary mb-1">{t('common.active')}</p>
-            <p className="text-2xl font-semibold text-primary">{activeData.length}</p>
-          </div>
-          <div className="bg-surface border border-edge rounded-xl p-4 text-center">
-            <p className="text-xs text-secondary mb-1">{t('recommendations.potentialSavings')}</p>
-            <p className="text-2xl font-semibold text-success">
-              {fmt(activeData.reduce((s, r) => s + (r.potential_savings ?? 0), 0))}/mo
-            </p>
-          </div>
-          <div className="bg-surface border border-edge rounded-xl p-4 text-center">
-            <p className="text-xs text-secondary mb-1">{t('recommendations.currentCostAffected')}</p>
-            <p className="text-2xl font-semibold text-primary">
-              {fmt(activeData.reduce((s, r) => s + (r.current_monthly_cost ?? 0), 0))}/mo
-            </p>
-          </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6" aria-busy={isLoading || query.isPlaceholderData}>
+        <div className="bg-surface border border-edge rounded-xl p-4 text-center">
+          <p className="text-xs text-secondary mb-1">{t(isArchiveView ? 'recommendations.tabArchived' : 'recStatus.active')}</p>
+          <p className="text-2xl font-semibold text-primary">{meta?.total ?? '—'}</p>
         </div>
-      )}
-
-      {isArchiveView && archivedData.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="bg-surface border border-edge rounded-xl p-4 text-center">
-            <p className="text-xs text-secondary mb-1">{t('recommendations.tabArchived')}</p>
-            <p className="text-2xl font-semibold text-primary">{archivedData.length}</p>
-          </div>
-          <div className="bg-surface border border-edge rounded-xl p-4 text-center">
-            <p className="text-xs text-secondary mb-1">{t('recommendations.recoverableSavings')}</p>
-            <p className="text-2xl font-semibold text-success">{fmt(archivedData.reduce((s, r) => s + (r.potential_savings ?? 0), 0))}/mo</p>
-          </div>
-          <div className="bg-surface border border-edge rounded-xl p-4 text-center">
-            <p className="text-xs text-secondary mb-1">{t('recommendations.lastDismissed')}</p>
-            <p className="text-sm font-semibold text-primary">{formatTimestamp(latestDismissedAt)}</p>
-          </div>
+        <div className="bg-surface border border-edge rounded-xl p-4 text-center">
+          <p className="text-xs text-secondary mb-1">{t(isArchiveView ? 'recommendations.recoverableSavings' : 'recommendations.potentialSavings')}</p>
+          <p className="text-2xl font-semibold text-success">
+            {meta ? t('pools.perMonth', { amount: fmt(totals?.potential_savings ?? 0) }) : '—'}
+          </p>
         </div>
-      )}
+        <div className="bg-surface border border-edge rounded-xl p-4 text-center">
+          <p className="text-xs text-secondary mb-1">{t(isArchiveView ? 'recommendations.lastDismissed' : 'recommendations.currentCostAffected')}</p>
+          {isArchiveView
+            ? <p className="text-sm font-semibold text-primary">{formatTimestamp(i18n.language, totals?.latest_dismissed_at)}</p>
+            : <p className="text-2xl font-semibold text-primary">
+                {meta ? t('pools.perMonth', { amount: fmt(totals?.current_monthly_cost ?? 0) }) : '—'}
+              </p>}
+        </div>
+      </div>
 
       {isError && (
-        <div className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
-          {t('recommendations.loadFailed')}
+        <div role="alert" className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
+          {t('recommendations.loadFailed')}{' '}
+          <Button size="sm" onClick={() => void (scope.workspace && scope.query.isError ? scope.query.refetch() : query.refetch())}>
+            {t('dashboard.retry')}
+          </Button>
         </div>
       )}
 
       {/* Category tabs */}
       {!isArchiveView && (
         <div className="flex gap-1 flex-wrap mb-4">
-          {CATEGORIES.map((cat) => {
-            const count = cat.key === 'all' ? activeData.length : getFilteredByCategory(cat).length
+          {categories.map((cat) => {
+            const count = meta ? meta.categories[cat.key]?.count ?? 0 : '—'
+            const label = t(`recCategory.${cat.key}`, { defaultValue: cat.label })
             return (
               <button
                 key={cat.key}
+                type="button"
+                aria-pressed={activeCategory === cat.key}
+                aria-label={`${label} ${count}`}
                 onClick={() => setActiveCategory(cat.key)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
                   activeCategory === cat.key
@@ -446,8 +434,8 @@ export default function Recommendations() {
                     : 'bg-subtle text-secondary hover:text-primary'
                 }`}
               >
-                <span>{cat.icon}</span>
-                <span>{t(`recCategory.${cat.key}`, { defaultValue: cat.label })}</span>
+                <span aria-hidden="true">{cat.icon}</span>
+                <span>{label}</span>
                 <span
                   className={`text-xs px-1.5 py-0.5 rounded-full ${
                     activeCategory === cat.key ? 'bg-accent text-on-accent' : 'bg-emphasis text-secondary'
@@ -462,46 +450,52 @@ export default function Recommendations() {
       )}
 
       {/* Savings breakdown by category */}
-      {!isArchiveView && activeData.length > 0 && (
+      {!isArchiveView && meta && (
         <div className="bg-surface border border-edge rounded-xl p-4 mb-5">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs text-secondary">
-              {t('recommendations.showingCount', { count: filteredRecs.length })}
+              {t('recommendations.showingCount', { shown: rows.length, count: meta.total })}
             </span>
             <span className="text-sm font-semibold text-success">
-              {t('recommendations.totalPotentialSavings', { amount: fmt(totalSavings) })}
+              {t('recommendations.totalPotentialSavings', { amount: fmt(totals?.potential_savings ?? 0) })}
             </span>
           </div>
-          <div className="flex flex-wrap gap-3 text-xs text-muted">
-            {savingsByCategory
-              .filter((c) => c.savings > 0)
-              .map((c) => (
-                <span key={c.key}>
-                  {c.icon} {t(`recCategory.${c.key}`, { defaultValue: c.label })}{' '}
-                  <span className="text-success/80">{fmt(c.savings)}</span>
-                </span>
-              ))}
-          </div>
+          {displayedCategory === 'all' && <div className="flex flex-wrap gap-3 text-xs text-muted">
+            {categories.map(cat => {
+              const savings = meta.categories[cat.key]?.potential_savings ?? 0
+              if (cat.key === 'all' || savings <= 0) return null
+              return <span key={cat.key}>
+                {cat.icon} {t(`recCategory.${cat.key}`, { defaultValue: cat.label })}{' '}
+                <span className="text-success/80">{fmt(savings)}</span>
+              </span>
+            })}
+          </div>}
         </div>
       )}
 
-      {isLoading ? (
+      <UpdatingResults updating={query.isPlaceholderData}>
+      {isError ? null : isLoading || pastLastPage ? (
         <div className="text-muted text-sm">{t('common.loading')}</div>
-      ) : filteredRecs.length === 0 ? (
+      ) : accessRequired || rows.length === 0 ? (
         <div className="bg-surface border border-edge rounded-xl px-5 py-8 text-center text-muted text-sm">
-          {!isArchiveView && activeData.length === 0
-            ? t('recommendations.noActive')
-            : isArchiveView
-              ? t('recommendations.noArchivedMatch')
-              : t('recommendations.noCategory')}
+          {accessRequired
+            ? t('ws.expenseAccessRequired')
+            : !isArchiveView && !(meta?.categories.all?.count)
+              ? t('recommendations.noActive')
+              : isArchiveView
+                ? t('recommendations.noArchivedMatch')
+                : t('recommendations.noCategory')}
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredRecs.map((rec) => (
+          {rows.map((rec) => (
             <div
               key={rec.id}
               className="bg-surface border border-edge rounded-xl p-5 cursor-pointer hover:border-strong transition-colors"
-              onClick={() => setSelectedRec(rec)}
+              onClick={event => {
+                event.currentTarget.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')?.focus()
+                setSelectedId(rec.id)
+              }}
             >
               <div className="flex flex-col sm:flex-row items-start justify-between gap-4">
                 <div className="min-w-0 flex-1">
@@ -513,11 +507,14 @@ export default function Recommendations() {
                       {recommendationType(t, rec.rec_type)}
                     </span>
                   </div>
-                  <h3 className="font-semibold text-primary">{recommendationTitle(t, rec)}</h3>
+                  <h3 className="font-semibold text-primary">
+                    <button type="button" className="text-left" aria-haspopup="dialog">{recommendationTitle(t, rec)}</button>
+                  </h3>
+                  <FindingAsset rec={rec} />
                   <p className="text-sm text-secondary mt-1 line-clamp-2">{recommendationDescription(t, rec)}</p>
                   {rec.status === 'dismissed' && (
                     <div className="mt-3 flex flex-wrap gap-3 text-xs text-muted">
-                      <span>{t('recommendations.dismissedAtLabel', { date: formatTimestamp(rec.dismissed_at) })}</span>
+                      <span>{t('recommendations.dismissedAtLabel', { date: formatTimestamp(i18n.language, rec.dismissed_at) })}</span>
                       <span>{t('recommendations.reasonLabel', { reason: rec.dismiss_reason || t('recommendations.noReasonRecorded') })}</span>
                     </div>
                   )}
@@ -530,7 +527,7 @@ export default function Recommendations() {
                       {t('recommendations.currentCost', { amount: fmt(rec.current_monthly_cost) })}
                     </p>
                   </div>
-                  {rec.status === 'active' && (
+                  {rec.local_access !== false && rec.status === 'active' && (
                     <Button
                       onClick={(e) => { e.stopPropagation(); dismissMutation.mutate(rec.id) }}
                       disabled={mutationBusy}
@@ -538,7 +535,7 @@ export default function Recommendations() {
                       {t('recommendations.dismiss')}
                     </Button>
                   )}
-                  {rec.status === 'dismissed' && (
+                  {rec.local_access !== false && rec.status === 'dismissed' && (
                     <Button
                       variant="primary" size="sm"
                       onClick={(e) => { e.stopPropagation(); reactivateMutation.mutate(rec.id) }}
@@ -554,24 +551,27 @@ export default function Recommendations() {
         </div>
       )}
 
-      <PaginationBar
-        page={page}
+      </UpdatingResults>
+
+      {meta && !pastLastPage && <PaginationBar
+        page={meta.page}
         totalPages={totalPages}
-        total={query.data?.meta.total ?? 0}
-        perPage={perPage}
+        total={meta.total}
+        perPage={meta.per_page}
         onPageChange={setPage}
         onPerPageChange={setPerPage}
-      />
+      />}
 
       {/* Detail modal */}
       {selectedRec && (
         <RecModal
           rec={selectedRec}
+          currency={currency}
           onDismiss={() => dismissMutation.mutate(selectedRec.id)}
           onReactivate={() => reactivateMutation.mutate(selectedRec.id)}
           onApply={() => applyMutation.mutate(selectedRec.id)}
           onVerify={() => verifyMutation.mutate(selectedRec.id)}
-          onClose={() => setSelectedRec(null)}
+          onClose={() => setSelectedId(null)}
           isBusy={mutationBusy || applyMutation.isPending || verifyMutation.isPending}
         />
       )}

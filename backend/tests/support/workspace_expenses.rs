@@ -38,6 +38,282 @@ async fn source(db: &PgPool, org: Uuid, name: &str, cost: i32) -> (Uuid, Uuid) {
 }
 
 #[tokio::test]
+async fn expense_facets_and_literal_search_share_the_authorized_ledger() {
+    let Some((app, db)) = setup().await else {
+        return;
+    };
+    let (_, token) = identity(&app).await;
+    let (_, other) = identity(&app).await;
+    let standalone = organization(&app, &token).await;
+    let linked = organization(&app, &token).await;
+    let private = organization(&app, &other).await;
+    sqlx::query("UPDATE organizations SET settings=jsonb_build_object('currency','CNY') WHERE id IN ($1,$2,$3)")
+        .bind(standalone).bind(linked).bind(private).execute(&db).await.unwrap();
+    let ws: Uuid =
+        sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES($1) RETURNING id")
+            .bind(linked.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO workspace_environments VALUES($1,$3,'pre'),($2,$3,'prod')")
+        .bind(linked)
+        .bind(private)
+        .bind(ws)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (own, _) = source(&db, standalone, "Standalone", 12).await;
+    let (visible, _) = source(&db, linked, "Visible", 12).await;
+    let (hidden, _) = source(&db, private, "Hidden", 900).await;
+    sqlx::query("UPDATE expenses SET service_name='private-service' WHERE cloud_account_id=$1")
+        .bind(hidden)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO expenses(organization_id,cloud_account_id,cloud_resource_id,resource_name,resource_type,service_name,cloud_region,date,cost,currency)
+         VALUES ($1,$2,'vm-7','Sample 7% host','instance','ECS','test','2026-10-15',42,'CNY'),
+                ($1,$2,'vm-8','Sample 8 host','instance','ECS','test','2026-10-15',80,'CNY')",
+    )
+    .bind(linked).bind(visible).execute(&db).await.unwrap();
+    let period = "start_date=2026-10-01&end_date=2026-10-31&currency=CNY";
+    let ok = StatusCode::OK;
+    let forbidden = StatusCode::FORBIDDEN;
+    let root = format!("/api/v1/workspaces/{ws}/expenses");
+    let org_root = format!("/api/v1/orgs/{standalone}/expenses/explorer");
+
+    let facets = get(&app, &token, &format!("{root}/facets?{period}"), ok).await;
+    assert_eq!(facets["data"]["services"], json!(["ECS", "OSS"]));
+    assert_eq!(facets["data"]["regions"], json!(["Visible", "test"]));
+    get(
+        &app,
+        &token,
+        &format!("{root}/facets?{period}&cloud_account_id={hidden}"),
+        forbidden,
+    )
+    .await;
+    get(
+        &app,
+        &token,
+        &format!("/api/v1/orgs/{linked}/expenses/explorer/facets?{period}"),
+        forbidden,
+    )
+    .await;
+    get(
+        &app,
+        &token,
+        &format!("{org_root}/facets?{period}&cloud_account_id={hidden}"),
+        forbidden,
+    )
+    .await;
+
+    let filter = format!("{period}&service_name=ECS&q=SaMpLe%207%25");
+    let summary = get(&app, &token, &format!("{root}/summary?{filter}"), ok).await;
+    assert_eq!(summary["data"]["total_cost"], 42.0);
+    let lines = get(&app, &token, &format!("{root}?{filter}"), ok).await;
+    assert_eq!(lines["meta"]["total"], 1);
+    assert_eq!(lines["data"][0]["cloud_resource_id"], "vm-7");
+    let history = get(
+        &app,
+        &token,
+        &format!("{root}/resources/vm-7/history?{filter}&cloud_account_id={visible}"),
+        ok,
+    )
+    .await;
+    assert_eq!(history["summary"]["current_cost"], 42.0);
+    let csv = get(&app, &token, &format!("{root}/export?{filter}"), ok).await;
+    assert_eq!(
+        csv::Reader::from_reader(csv.as_str().unwrap().as_bytes())
+            .records()
+            .count(),
+        1
+    );
+
+    let org = get(
+        &app,
+        &token,
+        &format!("{org_root}?{period}&service_name=OSS&q=SHARED"),
+        ok,
+    )
+    .await;
+    assert_eq!(org["meta"]["total"], 1);
+    assert_eq!(org["data"][0]["cloud_account_id"], json!(own));
+    let org_facets = get(&app, &token, &format!("{org_root}/facets?{period}"), ok).await;
+    assert_eq!(org_facets["data"]["services"], json!(["OSS"]));
+}
+
+#[tokio::test]
+async fn recommendation_categories_count_the_authorized_matches_before_pagination() {
+    let Some((app, db)) = setup().await else {
+        return;
+    };
+    let (_, owner) = identity(&app).await;
+    let (reader, token) = identity(&app).await;
+    let org = organization(&app, &owner).await;
+    let ws: Uuid =
+        sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES($1) RETURNING id")
+            .bind(org.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO workspace_organizations(organization_id,workspace_id) VALUES ($1,$2)")
+        .bind(org)
+        .bind(ws)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO workspace_directory_members VALUES($1,$2,false)")
+        .bind(ws)
+        .bind(reader)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (account, visible_asset) = source(&db, org, "Visible", 7).await;
+    let (hidden, hidden_asset) = source(&db, org, "Hidden", 8).await;
+    sqlx::query(
+        "INSERT INTO workspace_expense_readers(workspace_id,user_id,account_id) VALUES($1,$2,$3)",
+    )
+    .bind(ws)
+    .bind(reader)
+    .bind(account)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recommendations(organization_id,cloud_account_id,cloud_resource_id,rec_type,status,title,potential_savings,current_monthly_cost)
+         SELECT $1,$2,'snap-'||n,'abandoned_snapshot','active','Storage audit',n,n*10 FROM generate_series(1,5) n",
+    ).bind(org).bind(account).execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO recommendations(organization_id,cloud_account_id,cloud_resource_id,rec_type,status,title,potential_savings,current_monthly_cost,dismissed_at)
+         VALUES ($1,$2,'shared-resource','s3_intelligent_tiering','active','Storage audit',20,50,NULL),
+                ($1,$2,'vm','rightsizing_instance','active','Resize',30,60,NULL),
+                ($1,$3,'private','abandoned_volume','active','Storage audit',500,900,NULL),
+                ($1,$2,'a','abandoned_ip','dismissed','Archived',3,8,'2026-09-01T00:00:00Z'),
+                ($1,$2,'b','abandoned_ip','dismissed','Archived',4,9,'2026-10-01T00:00:00Z')",
+    ).bind(org).bind(account).bind(hidden).execute(&db).await.unwrap();
+
+    let resource_root = format!("/api/v1/workspaces/{ws}/resources");
+    let inventory = get(&app, &token, &resource_root, StatusCode::OK).await;
+    assert_eq!(inventory["meta"]["total"], 1);
+    assert_eq!(inventory["data"][0]["id"], visible_asset.to_string());
+    assert_eq!(inventory["data"][0]["local_access"], false);
+    assert!(inventory["data"][0].get("meta").is_none());
+    assert!(inventory["data"][0].get("tags").is_none());
+    let detail = get(
+        &app,
+        &token,
+        &format!("{resource_root}/{visible_asset}"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["data"]["id"], visible_asset.to_string());
+    assert_eq!(detail["data"]["local_access"], false);
+    get(
+        &app,
+        &token,
+        &format!("{resource_root}/{hidden_asset}"),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    get(
+        &app,
+        &token,
+        &format!("{resource_root}?cloud_account_id={hidden}"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+
+    let root = format!("/api/v1/workspaces/{ws}/recommendations");
+    let ok = StatusCode::OK;
+    let all = get(
+        &app,
+        &token,
+        &format!("{root}?status=active&per_page=2"),
+        ok,
+    )
+    .await;
+    assert_eq!(all["data"].as_array().unwrap().len(), 2);
+    assert_eq!(all["meta"]["total"], 7);
+    let groups = &all["meta"]["categories"];
+    assert_eq!(groups["all"]["count"], 7);
+    assert_eq!(groups["all"]["potential_savings"], 65.);
+    assert_eq!(groups["idle"]["count"], 5);
+    assert_eq!(groups["storage"]["count"], 1);
+    assert_eq!(groups["rightsizing"]["count"], 1);
+
+    let idle = get(
+        &app,
+        &token,
+        &format!("{root}?status=active&category=idle&per_page=2&page=3"),
+        ok,
+    )
+    .await;
+    assert_eq!(idle["meta"]["total"], 5);
+    assert_eq!(idle["meta"]["total_pages"], 3);
+    assert_eq!(idle["meta"]["categories"], *groups);
+    let last = idle["data"].as_array().unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["cloud_resource_id"], "snap-1");
+    assert_eq!(groups["idle"]["potential_savings"], 15.);
+    assert_eq!(groups["idle"]["current_monthly_cost"], 150.);
+
+    let filtered = get(
+        &app,
+        &token,
+        &format!("{root}?status=active&search=audit&resource_type=bucket&category=storage"),
+        ok,
+    )
+    .await;
+    assert_eq!(filtered["meta"]["total"], 1);
+    assert_eq!(filtered["meta"]["categories"]["all"]["count"], 1);
+    assert_eq!(filtered["data"][0]["rec_type"], "s3_intelligent_tiering");
+    let empty = get(
+        &app,
+        &token,
+        &format!("{root}?status=active&category=security"),
+        ok,
+    )
+    .await;
+    assert_eq!(empty["meta"]["total"], 0);
+    assert_eq!(empty["meta"]["categories"], *groups);
+    assert_eq!(empty["data"], json!([]));
+    let archive = get(
+        &app,
+        &token,
+        &format!("{root}?status=dismissed&page=2&per_page=1"),
+        ok,
+    )
+    .await;
+    assert_eq!(archive["meta"]["total"], 2);
+    assert_eq!(
+        archive["meta"]["categories"]["all"]["potential_savings"],
+        7.
+    );
+    assert!(archive["meta"]["categories"]["all"]["latest_dismissed_at"]
+        .as_str()
+        .unwrap()
+        .starts_with("2026-10-01"));
+    assert_eq!(archive["data"][0]["cloud_resource_id"], "a");
+    get(
+        &app,
+        &token,
+        &format!("{root}?category=idle&cloud_account_id={hidden}"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let local = get(
+        &app,
+        &owner,
+        &format!("/api/v1/orgs/{org}/recommendations?status=active&category=idle&per_page=1"),
+        ok,
+    )
+    .await;
+    assert_eq!(local["meta"]["total"], 6);
+    assert_eq!(local["meta"]["categories"]["all"]["count"], 8);
+}
+
+#[tokio::test]
 async fn rightsizing_uses_the_same_granted_clusters_for_lists_totals_and_workloads() {
     let Some((app, db)) = setup().await else {
         return;

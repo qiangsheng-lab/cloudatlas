@@ -11,15 +11,18 @@ export interface ProductRoute {
   help: string
   searchTerms?: string[]
   workspaceIndependent?: boolean
-  workspaceView?: 'home' | 'inventory' | 'relationships' | 'ci-topology' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
+  screenPath?: string
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'ci-topology' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'resources' | 'recommendations' | 'rightsizing'
   navigation?: false
 }
+
+const RecommendationsPage = lazy(() => import('../pages/Recommendations'))
 
 export const productRoutes: ProductRoute[] = [
   { path: '/dashboard', workspaceView:'home', labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
   { path: '/dashboard/operations', navigation:false, labelKey: 'nav.dashboard', section: 'nav.section.overview', icon: LayoutDashboard, component: lazy(() => import('../pages/Dashboard')), help: 'start' },
   { path: '/data-flow', workspaceView:'data-flow', labelKey: 'nav.dataFlow', section: 'nav.section.overview', icon: Activity, component: lazy(() => import('../pages/DataFlow')), help: 'data-flow' },
-  { path: '/recommendations', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Lightbulb, component: lazy(() => import('../pages/Recommendations')), help: 'finops' },
+  { path: '/recommendations', workspaceView: 'recommendations', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Lightbulb, component: RecommendationsPage, help: 'finops' },
   { path: '/checklist', labelKey: 'nav.checklist', section: 'nav.section.overview', icon: ListChecks, component: lazy(() => import('../pages/Checklist')), help: 'start' },
   { path: '/ai-center', labelKey: 'nav.aiCenter', section: 'nav.section.overview', icon: Sparkles, component: lazy(() => import('../pages/AICenter')), help: 'start' },
   { path: '/expenses', workspaceView:'expenses', labelKey: 'nav.expenses', section: 'nav.section.costManagement', icon: DollarSign, component: lazy(() => import('../pages/Expenses')), help: 'finops' },
@@ -29,7 +32,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/cost-comparison', labelKey: 'nav.costComparison', section: 'nav.section.costManagement', icon: Scale, component: lazy(() => import('../pages/CostComparison')), help: 'finops' },
   { path: '/object-storage', workspaceView:'storage', labelKey: 'nav.objectStorage', searchTerms: ['S3', 'OSS', 'bucket', 'duplicates', '存储桶', '重复检测'], section: 'nav.section.costManagement', icon: Database, component: lazy(() => import('../pages/ObjectStorage')), help: 'finops' },
   { path: '/bi-export', labelKey: 'nav.biExport', section: 'nav.section.costManagement', icon: FileSpreadsheet, component: lazy(() => import('../pages/BIExport')), help: 'finops' },
-  { path: '/resources', labelKey: 'nav.resources', section: 'nav.section.resourceManagement', icon: Boxes, component: lazy(() => import('../pages/Resources')), help: 'start' },
+  { path: '/resources', workspaceView: 'resources', labelKey: 'nav.resources', section: 'nav.section.resourceManagement', icon: Boxes, component: lazy(() => import('../pages/Resources')), help: 'start' },
   { path: '/pools', labelKey: 'nav.pools', section: 'nav.section.resourceManagement', icon: Layers, component: lazy(() => import('../pages/Pools')), help: 'allocation' },
   { path: '/shared-environments', labelKey: 'nav.sharedEnvironments', section: 'nav.section.resourceManagement', icon: Globe, component: lazy(() => import('../pages/SharedEnvironments')), help: 'start' },
   { path: '/resource-lifecycle', labelKey: 'nav.resourceLifecycle', section: 'nav.section.resourceManagement', icon: RefreshCw, component: lazy(() => import('../pages/ResourceLifecycle')), help: 'start' },
@@ -72,7 +75,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/settings', labelKey: 'nav.settings', section: 'nav.section.administration', icon: Settings, component: lazy(() => import('../pages/Settings')), help: 'start' },
   { path: '/help', workspaceIndependent: true, labelKey: 'nav.help', section: 'nav.section.administration', icon: CircleHelp, component: lazy(() => import('../pages/HelpCenter')), help: 'start' },
   { path: '/cmdb-audit', labelKey: 'nav.cmdbAudit', section: 'nav.section.assetInventory', icon: History, component: lazy(() => import('../pages/CMDBAuditLog')), help: 'cmdb' },
-  { path: '/recommendations/archived', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Archive, component: lazy(() => import('../pages/Recommendations')), help: 'finops', navigation: false },
+  { path: '/recommendations/archived', screenPath: '/recommendations', workspaceView: 'recommendations', labelKey: 'nav.recommendations', section: 'nav.section.overview', icon: Archive, component: RecommendationsPage, help: 'finops', navigation: false },
  ]
 
 export const navigationSections = [

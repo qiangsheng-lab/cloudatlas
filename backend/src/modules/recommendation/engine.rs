@@ -14,17 +14,15 @@ impl RecEngine {
         count += detect_abandoned_lbs(state, org_id).await?;
         count += detect_abandoned_instances_metric_aware(state, org_id).await?;
         count += detect_volumes_not_attached(state, org_id).await?;
-        count += detect_s3_abandoned_buckets(state, org_id).await?;
+        count += refresh_resource_cost_findings(state, org_id).await?;
         count += detect_instances_for_shutdown(state, org_id).await?;
         count += detect_abandoned_images(state, org_id).await?;
         count += detect_abandoned_kinesis_streams(state, org_id).await?;
         count += detect_instances_in_stopped_state(state, org_id).await?;
         // Rightsizing
         count += detect_rightsizing(state, org_id).await?;
-        count += detect_rightsizing_rds(state, org_id).await?;
         count += detect_instance_generation_upgrades(state, org_id).await?;
         // Storage
-        count += detect_s3_intelligent_tiering(state, org_id).await?;
         count += detect_obsolete_snapshot_chains(state, org_id).await?;
         count += detect_snapshots_with_non_used_images(state, org_id).await?;
         // Security
@@ -205,35 +203,6 @@ async fn detect_rightsizing(state: &AppState, org_id: Uuid) -> AppResult<u32> {
     Ok(result.rows_affected() as u32)
 }
 
-async fn detect_s3_intelligent_tiering(state: &AppState, org_id: Uuid) -> AppResult<u32> {
-    let result = sqlx::query(
-        r#"WITH s3_costs AS (
-               SELECT cloud_resource_id, resource_name,
-                      AVG(cost) AS avg_daily_cost
-               FROM expenses
-               WHERE organization_id = $1 AND resource_type::text = 'storage'
-               AND date >= CURRENT_DATE - INTERVAL '30 days'
-               GROUP BY cloud_resource_id, resource_name
-               HAVING AVG(cost) > 5
-           )
-           INSERT INTO recommendations
-           (organization_id, cloud_resource_id, rec_type, status, title, description,
-            current_monthly_cost, potential_savings, savings_percent, details)
-           SELECT $1, cloud_resource_id,
-               's3_intelligent_tiering'::recommendation_type, 'active'::recommendation_status,
-               'Enable automatic object storage tiering: ' || COALESCE(resource_name, cloud_resource_id),
-               'Enable automatic tiering to move infrequently accessed objects to lower-cost tiers',
-               avg_daily_cost * 30, avg_daily_cost * 30 * 0.25, 25.0,
-               jsonb_build_object('avg_daily_cost', avg_daily_cost)
-           FROM s3_costs
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(org_id)
-    .execute(&state.db)
-    .await?;
-    Ok(result.rows_affected() as u32)
-}
-
 async fn detect_inactive_iam_users(state: &AppState, org_id: Uuid) -> AppResult<u32> {
     // Check for CIs of IAM user type that haven't been updated in >90 days
     let result = sqlx::query(
@@ -295,32 +264,12 @@ async fn detect_volumes_not_attached(state: &AppState, org_id: Uuid) -> AppResul
     Ok(result.rows_affected() as u32)
 }
 
-async fn detect_s3_abandoned_buckets(state: &AppState, org_id: Uuid) -> AppResult<u32> {
-    let result = sqlx::query(
-        r#"WITH low_s3 AS (
-               SELECT cloud_resource_id, resource_name, AVG(cost) AS avg_daily_cost
-               FROM expenses
-               WHERE organization_id = $1 AND resource_type::text = 'bucket'
-               AND date >= CURRENT_DATE - INTERVAL '7 days'
-               GROUP BY cloud_resource_id, resource_name
-               HAVING AVG(cost) < 0.10
-           )
-           INSERT INTO recommendations
-           (organization_id, cloud_resource_id, rec_type, status, title, description,
-            current_monthly_cost, potential_savings, savings_percent, details)
-           SELECT $1, cloud_resource_id,
-               'abandoned_s3_bucket'::recommendation_type, 'active'::recommendation_status,
-               'Idle object storage bucket: ' || COALESCE(resource_name, cloud_resource_id),
-               'Object storage bucket has minimal activity — consider archiving or deleting',
-               avg_daily_cost * 30, avg_daily_cost * 30, 100.0,
-               jsonb_build_object('avg_daily_cost', avg_daily_cost)
-           FROM low_s3
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(org_id)
-    .execute(&state.db)
-    .await?;
-    Ok(result.rows_affected() as u32)
+async fn refresh_resource_cost_findings(state: &AppState, org_id: Uuid) -> AppResult<u32> {
+    let count: i64 = sqlx::query_scalar("SELECT refresh_resource_cost_findings($1)")
+        .bind(org_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(count as u32)
 }
 
 async fn detect_instances_for_shutdown(state: &AppState, org_id: Uuid) -> AppResult<u32> {
@@ -344,34 +293,6 @@ async fn detect_instances_for_shutdown(state: &AppState, org_id: Uuid) -> AppRes
                avg_daily_cost * 30, avg_daily_cost * 30, 100.0,
                jsonb_build_object('avg_daily_cost', avg_daily_cost, 'days_idle', days_idle)
            FROM idle_instances
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(org_id)
-    .execute(&state.db)
-    .await?;
-    Ok(result.rows_affected() as u32)
-}
-
-async fn detect_rightsizing_rds(state: &AppState, org_id: Uuid) -> AppResult<u32> {
-    let result = sqlx::query(
-        r#"WITH rds_costs AS (
-               SELECT cloud_resource_id, resource_name, AVG(cost) AS avg_daily_cost
-               FROM expenses
-               WHERE organization_id = $1 AND resource_type::text = 'rds_instance'
-               AND date >= CURRENT_DATE - INTERVAL '30 days'
-               GROUP BY cloud_resource_id, resource_name
-               HAVING COUNT(*) >= 14 AND AVG(cost) * 30 > 50
-           )
-           INSERT INTO recommendations
-           (organization_id, cloud_resource_id, rec_type, status, title, description,
-            current_monthly_cost, potential_savings, savings_percent, details)
-           SELECT $1, cloud_resource_id,
-               'rightsizing_rds'::recommendation_type, 'active'::recommendation_status,
-               'Rightsizing candidate (RDS): ' || COALESCE(resource_name, cloud_resource_id),
-               'RDS instance may be overprovisioned — consider a smaller instance class',
-               avg_daily_cost * 30, avg_daily_cost * 30 * 0.25, 25.0,
-               jsonb_build_object('avg_daily_cost', avg_daily_cost)
-           FROM rds_costs
            ON CONFLICT DO NOTHING"#,
     )
     .bind(org_id)

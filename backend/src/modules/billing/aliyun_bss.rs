@@ -15,7 +15,9 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 
 mod amortized;
+mod oss_splits;
 pub(super) use amortized::refresh_subscription_costs;
+pub(super) use oss_splits::refresh_recent_splits;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -228,13 +230,16 @@ pub fn classify_bss_type(product_code: &str, product_name: Option<&str>) -> &'st
         "ecs" => "instance",
         "oss" => "bucket",
         "rds" => "rds_instance",
+        "kvstore" | "redis" => "redis_instance",
+        "mongodb" | "dds" => "mongodb_instance",
+        "oceanbase" | "selectdb" | "polardb" => "other",
         "slb" | "alb" | "nlb" => "load_balancer",
         "eip" => "ip_address",
         "snapshot" => "snapshot",
         _ => match product_name {
             Some(n) if n.contains("云服务器") => "instance",
             Some(n) if n.contains("对象存储") => "bucket",
-            Some(n) if n.contains("云数据库") => "rds_instance",
+            Some(n) if n.to_ascii_uppercase().contains("RDS") => "rds_instance",
             Some(n) if n.contains("负载均衡") => "load_balancer",
             Some(n) if n.contains("弹性公网") => "ip_address",
             Some(n) if n.contains("快照") => "snapshot",
@@ -303,6 +308,7 @@ fn parse_bss_row(row: &Value, date: NaiveDate) -> AppResult<BillingLine> {
             "hash_key": field(row, "HashKey"),
             "resource_id": resource_id,
             "resource_owner_account_id": field(row, "ResourceOwnerAccountId"),
+            "resource_purchase_account_id": field(row, "ResourcePurchaseAccountId"),
             "instance_id": instance_id,
             "product_code": product_code,
             "product_name": product_name,
@@ -339,20 +345,40 @@ pub(crate) async fn fetch_recent_line_items(
     Ok(lines)
 }
 
-async fn fetch_bss_pages<F, Fut>(date: NaiveDate, mut call: F) -> AppResult<Vec<BillingLine>>
+fn daily_params(date: NaiveDate) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "Period".into(),
+            json!({"Granularity":"DAILY","StartTime":date,"EndTime":date}).to_string(),
+        ),
+        ("MaxResults".into(), "100".into()),
+    ])
+}
+
+async fn fetch_bss_pages<F, Fut>(date: NaiveDate, call: F) -> AppResult<Vec<BillingLine>>
 where
     F: FnMut(BTreeMap<String, String>) -> Fut,
     Fut: std::future::Future<Output = AppResult<Value>>,
 {
-    let date_str = date.format("%Y-%m-%d").to_string();
-    let mut params = BTreeMap::from([
-        (
-            "Period".into(),
-            json!({"Granularity": "DAILY", "StartTime": date_str, "EndTime": date_str}).to_string(),
-        ),
-        ("DimensionType".into(), "BILLING_ITEM".into()),
-        ("MaxResults".into(), "100".into()),
-    ]);
+    let mut params = daily_params(date);
+    params.insert("DimensionType".into(), "BILLING_ITEM".into());
+    fetch_daily_pages(BSS_ACTION, date, params, call, |row| {
+        parse_bss_row(row, date)
+    })
+    .await
+}
+
+async fn fetch_daily_pages<T, F, Fut>(
+    action: &str,
+    date: NaiveDate,
+    mut params: BTreeMap<String, String>,
+    mut call: F,
+    parse: impl Fn(&Value) -> AppResult<T>,
+) -> AppResult<Vec<T>>
+where
+    F: FnMut(BTreeMap<String, String>) -> Fut,
+    Fut: std::future::Future<Output = AppResult<Value>>,
+{
     let mut lines = Vec::new();
     let mut seen_tokens = HashSet::new();
     let mut seen_rows = HashSet::new();
@@ -361,18 +387,18 @@ where
         let body = call(params.clone()).await?;
         let page = body["Data"].as_array().ok_or_else(|| {
             AppError::Cloud(format!(
-                "Aliyun {BSS_ACTION} did not return a Data array for {date}"
+                "Aliyun {action} did not return a Data array for {date}"
             ))
         })?;
         for row in page {
             if let Some(hash_key) = field(row, "HashKey") {
                 if !seen_rows.insert(hash_key.to_owned()) {
                     return Err(AppError::Cloud(format!(
-                        "Aliyun {BSS_ACTION} returned a repeated billing row for {date}"
+                        "Aliyun {action} returned a repeated billing row for {date}"
                     )));
                 }
             }
-            lines.push(parse_bss_row(row, date)?);
+            lines.push(parse(row)?);
         }
 
         match &body["NextToken"] {
@@ -383,7 +409,7 @@ where
             }
             _ => {
                 return Err(AppError::Cloud(format!(
-                    "Aliyun {BSS_ACTION} returned an invalid or repeated pagination token for {date}"
+                    "Aliyun {action} returned an invalid or repeated pagination token for {date}"
                 )));
             }
         }

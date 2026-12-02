@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api from '../../lib/api'
-import { fmtMoney } from '../../lib/format'
+import { bucketBillAmount } from '../../lib/objectStorage'
 import type { Bill, Envelope, Period } from './types'
 import { failure } from './types'
 import type { PageMeta } from '../../types'
@@ -97,9 +97,15 @@ export function Bills({
                     <Table.Cell>{b.date}</Table.Cell>
                     <Table.Cell>
                       <strong>{b.account_name}</strong>
+                      {b.billed_bucket_name && (
+                        <small>{t('storage.splitBucket', { name: b.billed_bucket_name })}</small>
+                      )}
                       <small>{b.cloud_resource_id}</small>
                       <details>
-                        <summary>{t('storage.trace')}</summary>
+                        <summary aria-label={[t('storage.trace'), b.billed_bucket_name || b.cloud_resource_id, b.date, b.item].filter(Boolean).join(' · ')}>
+                          {t('storage.trace')}
+                        </summary>
+                        {b.bill_source === 'ListSplitSummary' && <small>{t('storage.splitSource')}</small>}
                         <small>
                           {t('storage.ledgerId')} · {b.expense_id}
                         </small>
@@ -127,7 +133,7 @@ export function Bills({
                       </details>
                     </Table.Cell>
                     <Table.Cell>{t('storage.category.' + b.category)}</Table.Cell>
-                    <Table.Cell>{fmtMoney(b.cost, b.currency)}</Table.Cell>
+                    <Table.Cell>{bucketBillAmount(b.cost, b.currency)}</Table.Cell>
                     <Table.Cell>{t('storage.alloc.' + b.allocation)}</Table.Cell>
                   </Table.Row>
                 ))}

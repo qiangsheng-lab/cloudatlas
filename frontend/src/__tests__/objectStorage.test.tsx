@@ -55,6 +55,48 @@ it('loads an independent empty inventory for the other environment',async()=>{
  await screen.findByText('No object storage buckets have been discovered in this scope.')
  await waitFor(()=>expect(screen.queryByText('finance-reports')).not.toBeInTheDocument())
 })
+
+it('shows tentative team evidence and the bucket split receipt separately from the daily bill', async () => {
+  const nameTeam = {
+    team_id: 'team-1', team_name: 'Example Finance', token: 'finance',
+    catalog_kind: 'product', catalog_name: 'Example Ledger',
+  }
+  const matchedBucket = { ...bucket, name_teams: [nameTeam] }
+  const meta = { page: 1, total_pages: 1, per_page: 20, total: 1 }
+  get.mockImplementation(async url => {
+    if (url === '/orgs/pre/object-storage') {
+      return { data: { data: { ...overview, buckets: [matchedBucket], team_count: 1 }, meta } }
+    }
+    if (url === '/orgs/pre/object-storage/buckets/bucket-1') {
+      return { data: { data: { ...details, name_teams: [nameTeam] } } }
+    }
+    if (url === '/orgs/pre/object-storage/bills') {
+      return { data: { data: [{
+        expense_id: 'expense-1', seq: 1, account_name: 'First account',
+        cloud_resource_id: 'oss-account-meter', date: '2026-10-01',
+        billed_bucket_name: matchedBucket.name, bill_source: 'ListSplitSummary',
+        cost: 0.000014, currency: 'CNY', category: 'requests', allocation: 'unclaimed',
+      }], meta } }
+    }
+    throw Error('Unexpected API call')
+  })
+
+  show()
+  const row = await screen.findByRole('row', { name: /finance-reports/ })
+  expect(row).toHaveTextContent('Bucket name match · finance')
+  await userEvent.click(within(row).getByRole('button', { name: matchedBucket.name }))
+  const dialog = await screen.findByRole('dialog')
+  expect(await within(dialog).findByText('Catalog match · Example Ledger')).toBeInTheDocument()
+  expect(within(dialog).getByText('This bucket has no business service assigned.')).toBeInTheDocument()
+
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Cost and usage' }))
+  const bill = await within(dialog).findByRole('row', { name: /oss-account-meter/ })
+  expect(bill).toHaveTextContent('Split bill bucket · finance-reports')
+  expect(bill).toHaveTextContent('0.000014')
+  await userEvent.click(within(bill).getByText('View source'))
+  expect(within(bill).getByText('Alibaba Cloud split bill · ListSplitSummary')).toBeVisible()
+})
+
 it('localizes provider product labels without editing identifiers inside a resource name',()=>{
  expect(cloudServiceLabel('Aliyun OSS')).toContain('Object Storage')
  expect(cloudServiceLabel('Amazon S3')).toContain('AWS')

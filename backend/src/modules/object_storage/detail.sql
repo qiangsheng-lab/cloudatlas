@@ -5,6 +5,8 @@ SELECT to_jsonb(b) || jsonb_build_object(
  'usage',to_jsonb(u)-'bucket_id'-'organization_id',
  'environment',COALESCE(env.environment,org.name),
  'owners',COALESCE((SELECT jsonb_agg(to_jsonb(o)-'organization_id'-'bucket_id' ORDER BY service_name,deployment_id) FROM storage_bucket_owners o WHERE o.bucket_id=b.id),'[]'),
+ 'name_teams',COALESCE((SELECT jsonb_agg(to_jsonb(m)-'bucket_id'-'organization_id'-'cloud_account_id' ORDER BY m.team_name,m.team_id)
+   FROM storage_bucket_name_teams m WHERE m.bucket_id=b.id AND NOT EXISTS(SELECT FROM storage_bucket_owners o WHERE o.bucket_id=b.id)),'[]'),
  'cost',(SELECT sum(cost) FROM ledger),
  'rules',COALESCE((SELECT jsonb_agg(jsonb_build_object('effective_from',effective_from,'weights',weights) ORDER BY effective_from DESC)
  FROM storage_allocation_rules r WHERE r.bucket_id=b.id),'[]'),

@@ -78,7 +78,7 @@ describe('Resources detail panel tag editor', () => {
     renderPage()
     await chooseOption(screen.getByRole('combobox', { name: 'All Types' }), 'Quick BI workspace')
     await waitFor(() => expect(apiModule.paginatedGet).toHaveBeenCalledWith(
-      '/orgs/org-001/resources', expect.objectContaining({ resource_type: 'quickbi_workspace' }),
+      '/orgs/org-001/resources', expect.objectContaining({ resource_type: 'quickbi_workspace' }), expect.any(AbortSignal),
     ))
   })
 
@@ -122,4 +122,46 @@ describe('Resources detail panel tag editor', () => {
     expect(await screen.findByText('Duplicate key "env".')).toBeInTheDocument()
     expect(api.patch).not.toHaveBeenCalled()
   })
+})
+
+it('uses scoped actual costs and displays the team evidence without exposing tag edits to a financial reader', async () => {
+  const billed = {
+    ...resource, name: 'DEV3_fms_prod', resource_type: 'rds_instance', local_access: false,
+    account_name: 'Production', owners: [], name_teams: [{team_id:'f',team_name:'Finance',token:'fms',catalog_kind:'product',catalog_name:'FMS'}],
+    attributed_cost: {currency:'CNY',total:6210.42,recent:null,latest:'2026-09-02',bill_days:0,method:'native_id',history:[]},
+  }
+  act(() => useOrgStore.getState().setCurrentOrg(org))
+  vi.mocked(apiModule.paginatedGet).mockResolvedValue({data:[billed],meta:{total:1,page:1,per_page:50,total_pages:1}})
+  vi.mocked(api.get).mockImplementation(async url => ({data:{data:url.endsWith('/recommendations') ? [] : billed}}))
+  renderPage()
+  const name = await screen.findByRole('button',{name:'DEV3_fms_prod'})
+  expect(screen.getByText('Name match · fms')).toBeInTheDocument()
+  expect(screen.getByText('No matched bill')).toBeInTheDocument()
+  fireEvent.click(name)
+  await screen.findByText('Source account and resource ID')
+  expect(screen.getByText('2026-09-02')).toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'Edit'})).not.toBeInTheDocument()
+  expect(vi.mocked(api.get).mock.calls.some(([url])=>url.includes('/raw-expenses'))).toBe(false)
+})
+
+it('shows confirmed project uses on a shared RDS instance alongside unclaimed projects', async () => {
+  const reviewed = {
+    ...resource, name: 'Shared RDS', resource_type: 'rds_instance',
+    attributed_cost: {currency:'CNY', total:17, recent:17, latest:'2026-11-27', bill_days:1, method:'native_id', history:[]},
+    project_uses: [
+      {product_id:'mail',product_name:'Coremail',application_id:null,application_name:null,team_id:null,team_name:null,team_source:'pending'},
+      {product_id:'logistics',product_name:'Logistics',application_id:'tracking',application_name:'Tracking history',team_id:'arch',team_name:'Architecture',team_source:'review',database_names:['tracking_pre']},
+    ],
+  }
+  act(() => useOrgStore.getState().setCurrentOrg(org))
+  vi.mocked(apiModule.paginatedGet).mockResolvedValue({data:[reviewed],meta:{total:1,page:1,per_page:50,total_pages:1}})
+  vi.mocked(api.get).mockImplementation(async url => ({data:{data:url.endsWith('/recommendations') ? [] : reviewed}}))
+  renderPage()
+  fireEvent.click(await screen.findByRole('button',{name:'Shared RDS'}))
+  const toggle = await screen.findByText('DBA-reviewed projects (2)')
+  fireEvent.click(toggle)
+  expect(screen.getByText('Coremail')).toBeVisible()
+  expect(screen.getByText('Team pending assignment')).toBeVisible()
+  expect(screen.getByText('Logistics / Tracking history')).toBeVisible()
+  expect(screen.getByText('tracking_pre')).toBeVisible()
 })

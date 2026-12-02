@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { ResourceScopeNotice } from '../cmdb/ResourceScopeNotice'
 import { SelectField } from '../../components/shared/SelectField'
 import { ReportQueryState } from '../../components/shared/ReportQueryState'
-import type { ProductRoute } from '../../app/routeCatalog'
+import { routeForPath, type ProductRoute } from '../../app/routeCatalog'
 import api from '../../lib/api'
 import { useOrgStore, workspaceKey } from '../../store/orgStore'
 import { useWorkspaceRevision, type Workspace } from './directory'
@@ -105,6 +105,7 @@ export default function WorkspaceRoute({
       (view === 'business' &&
         localTarget &&
         (params.has('service') || ['catalog', 'topology'].includes(params.get('view') || ''))) ||
+      ((view === 'resources' || view === 'recommendations') && params.has('org')) ||
       (view === 'inventory' && localTarget && params.has('org') && params.has('ci')) ||
       (view === 'relationships' &&
         (params.has('org') ||
@@ -128,14 +129,14 @@ export default function WorkspaceRoute({
   if (!native)
     return (
       <Operation
-        key={workspace.id + pathname}
+        key={workspace.id + (routeForPath(pathname)?.screenPath ?? pathname)}
         workspace={workspace}
         headingKey={view === 'ci-topology' ? 'nav.ciTopology' : undefined}
       >
         {children}
       </Operation>
     )
-  if (view === 'expenses' || view === 'storage' || view === 'data-flow' || view === 'rightsizing') return (
+  if (view === 'expenses' || view === 'storage' || view === 'data-flow' || view === 'resources' || view === 'recommendations' || view === 'rightsizing') return (
     <ReportQueryState query={visibility}><FinancialWorkspaceContext.Provider key={workspace.id + visibility.data?.revision} value={financialWorkspace ?? null}>{children}</FinancialWorkspaceContext.Provider></ReportQueryState>
   )
   if (view === 'accounts' || view === 'business' || view === 'billing') return <>{children}</>

@@ -1,3 +1,4 @@
+import { UpdatingResults } from '../components/shared/UpdatingResults'
 import { Badge, type BadgeVariant } from '@cloudflare/kumo/components/badge'
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { Search } from 'lucide-react'
@@ -10,6 +11,8 @@ import { cloudServiceLabel } from '../lib/objectStorage'
 import { recommendationTitle, recommendationType } from '../lib/recommendations'
 import { chartColors, chartAxis, chartGrid } from '../lib/chartTheme'
 import { useMoneyFormatter } from '../lib/format'
+import { useInRouterContext, useSearchParams } from 'react-router-dom'
+import { ResourceTeam, ResourceAccountFilter, useResourceScope, billedAmount, type ResourceAttribution } from '../features/resources/attribution'
 import { useId, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
@@ -32,7 +35,11 @@ interface ResourceRecommendation {
   created_at: string
 }
 
-interface Resource {
+interface Resource extends ResourceAttribution {
+  cloud_account_id?: string
+  account_name?: string
+  organization_id?: string
+  local_access?: boolean
   id: string
   cloud_resource_id: string
   name: string
@@ -69,9 +76,11 @@ const typeBadges: Record<string, BadgeVariant> = {
   k8s_cluster: 'info',
 }
 
-function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource; orgId: string; onClose: () => void }) {
-  const fmt = useMoneyFormatter()
-  const { t } = useTranslation()
+function ResourceDetailPanel({ resource, orgId, base, visibilityRevision, onClose }: { resource: Resource; orgId: string; base: string; visibilityRevision?: string; onClose: () => void }) {
+  const isWorkspace = base.startsWith('/workspaces/')
+  const formatMoney = useMoneyFormatter()
+  const fmt = (value: number) => formatMoney(value, resource.attributed_cost?.currency)
+  const { t, i18n } = useTranslation()
   const titleId = useId()
   const qc = useQueryClient()
   const [editingTags, setEditingTags] = useState(false)
@@ -84,23 +93,22 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
   const { data: history } = useQuery({
     queryKey: ['resource-history', orgId, resource.id],
     queryFn: () => api.get<{ data: RawExpense[] }>(`/orgs/${orgId}/resources/${resource.id}/raw-expenses`).then(r => r.data.data ?? []),
-    enabled: !!resource.id,
+    enabled: !isWorkspace && !!orgId && !!resource.id && !resource.attributed_cost,
   })
 
   const { data: detail } = useQuery({
-    queryKey: ['resource-detail', orgId, resource.id],
-    queryFn: () => api.get<{ data: Resource }>(`/orgs/${orgId}/resources/${resource.id}`).then(r => r.data.data),
+    queryKey: ['resource-detail', base, visibilityRevision, resource.id, resource.attributed_cost?.currency],
+    queryFn: () => api.get<{ data: Resource }>(`${base}/resources/${resource.id}`, { params: { cloud_account_id: resource.cloud_account_id, currency: resource.attributed_cost?.currency } }).then(r => r.data.data),
     initialData: resource,
   })
 
   const { data: recommendations } = useQuery({
-    queryKey: ['resource-recommendations', orgId, resource.id],
-    queryFn: () =>
-      api
-        .get<{ data: ResourceRecommendation[] }>(
-          `/orgs/${orgId}/resources/${resource.id}/recommendations`
-        )
-        .then((r) => r.data.data ?? []),
+    queryKey: ['resource-recommendations', base, visibilityRevision, resource.id, resource.attributed_cost?.currency],
+    queryFn: async () => {
+      const path = isWorkspace ? base + '/recommendations' : `${base}/resources/${resource.id}/recommendations`
+      const params = isWorkspace ? { resource_id: resource.id, status: 'active', cloud_account_id: resource.cloud_account_id, currency: resource.attributed_cost?.currency } : undefined
+      return (await api.get<{data:ResourceRecommendation[]}>(path, { params })).data.data ?? []
+    },
     enabled: !!resource.id,
   })
 
@@ -112,8 +120,8 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
       // before the list query re-fetches.
       const next = (res?.data?.data?.tags ?? {}) as Record<string, string>
       setCurrentTags(next)
-      qc.invalidateQueries({ queryKey: ['resources', orgId] })
-      qc.invalidateQueries({ queryKey: ['resource-detail', orgId, resource.id] })
+      qc.invalidateQueries({ queryKey: ['resources'] })
+      qc.invalidateQueries({ queryKey: ['resource-detail', base, visibilityRevision, resource.id, resource.attributed_cost?.currency] })
       setEditingTags(false)
       setTagError('')
     },
@@ -173,8 +181,11 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
     setTagError('')
   }
 
-  const chartData = (history ?? []).slice(-30).map(e => ({ date: e.date.slice(5), cost: e.cost }))
   const r = detail ?? resource
+  const chartData = (r.attributed_cost?.history ?? history ?? []).slice(-30).map(e => ({ date: e.date.slice(5), cost: e.cost }))
+  const amount = (key: 'total' | 'recent', legacy: number) => r.attributed_cost
+    ? billedAmount(r.attributed_cost[key], r.attributed_cost.currency, t('attribution.noBill')) : fmt(legacy)
+
 
   return (
     <NativeDialog className="justify-end backdrop:bg-black/60" labelledBy={titleId} onClose={onClose}>
@@ -191,8 +202,8 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
           {/* KPI cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
-              { label: t('resources.kpiTotalCost'), value: fmt(r.total_cost ?? 0) },
-              { label: t('resources.kpiLastMonth'), value: fmt(r.last_month_cost ?? 0) },
+              { label: t('resources.kpiTotalCost'), value: amount('total', r.total_cost ?? 0) },
+              { label: t('attribution.last30'), value: amount('recent', r.last_month_cost ?? 0) },
               { label: t('resources.kpiStatus'), value: r.active ? t('common.active') : t('common.inactive') },
             ].map(c => (
               <div key={c.label} className="bg-subtle rounded-lg p-3">
@@ -202,6 +213,12 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
             ))}
           </div>
 
+          {r.attributed_cost && <dl className="grid grid-cols-2 gap-3 text-sm">
+            <div><dt className="text-secondary">{t('storage.team')}</dt><dd><ResourceTeam asset={r} detail /></dd></div>
+            <div><dt className="text-secondary">{t('storage.account')}</dt><dd>{r.account_name}</dd></div>
+            <div><dt className="text-secondary">{t('attribution.billMatch')}</dt><dd>{t(r.attributed_cost.method === 'bucket' ? 'attribution.bucketBill' : 'attribution.instanceBill')}</dd></div>
+            <div><dt className="text-secondary">{t('attribution.lastBill')}</dt><dd>{r.attributed_cost.latest || t('attribution.noBill')}</dd></div>
+          </dl>}
           {/* Metadata */}
           <div className="grid grid-cols-2 gap-2 text-sm">
             {[
@@ -211,7 +228,7 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
               [t('cmdb.region'), r.cloud_region],
               [t('resources.metaFirstSeen'), r.first_seen?.slice(0, 10) ?? '—'],
               [t('resources.metaLastSeen'), r.last_seen?.slice(0, 10) ?? '—'],
-              [t('resources.metaPool'), r.pool_id ?? t('resources.unassigned')],
+              [t('resources.metaPool'), r.local_access === false ? '—' : r.pool_id ?? t('resources.unassigned')],
             ].map(([k, v]) => (
               <div key={k} className="bg-subtle rounded p-2">
                 <span className="text-secondary text-xs">{k}: </span>
@@ -232,11 +249,11 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
                     <div className="flex items-center justify-between">
                       <p className="text-sm text-primary">{recommendationTitle(t, rec)}</p>
                       <span className="text-xs font-medium text-success">
-                        {fmt(rec.potential_savings)}/mo
+                        {t('pools.perMonth', { amount: fmt(rec.potential_savings) })}
                       </span>
                     </div>
                     <p className="text-xs text-muted mt-1">
-                      {recommendationType(t, rec.rec_type)} · {t(`recStatus.${rec.status}`, { defaultValue: rec.status })} · {new Date(rec.created_at).toLocaleDateString()}
+                      {recommendationType(t, rec.rec_type)} · {t(`recStatus.${rec.status}`, { defaultValue: rec.status })} · {new Date(rec.created_at).toLocaleDateString(i18n.language)}
                     </p>
                   </div>
                 ))}
@@ -279,12 +296,12 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
           )}
 
           {/* Tags editor */}
-          <div>
+          {r.local_access !== false && <div>
             <div className="flex items-center justify-between mb-2">
               <p className="text-xs font-semibold text-secondary uppercase tracking-wider">
                 {t('cmdb.tags')} {tagEntries.length > 0 && <span className="text-muted">({tagEntries.length})</span>}
               </p>
-              {!editingTags && (
+              {!!orgId && !editingTags && (
                 <button
                   onClick={startTagEdit}
                   className="text-xs text-accent hover:text-accent"
@@ -302,7 +319,7 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
                         type="text"
                         value={row.key}
                         onChange={(e) => updateTagRow(idx, 'key', e.target.value)}
-                        placeholder="key"
+                        placeholder={t('cmdb.tagKey')}
                         aria-label={t('cmdb.tagKeyAria', { n: idx + 1 })}
                         className="flex-1 min-w-0 font-mono"
                       />
@@ -311,7 +328,7 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
                         type="text"
                         value={row.value}
                         onChange={(e) => updateTagRow(idx, 'value', e.target.value)}
-                        placeholder="value"
+                        placeholder={t('cmdb.tagValue')}
                         aria-label={t('cmdb.tagValueAria', { n: idx + 1 })}
                         className="flex-1 min-w-0 font-mono"
                       />
@@ -364,7 +381,7 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
                 {tagEntries.length === 0 && <span className="text-xs text-muted">{t('cmdb.noTags')}</span>}
               </div>
             )}
-          </div>
+          </div>}
         </div>
       </div>
     </NativeDialog>
@@ -372,29 +389,46 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
 }
 
 export default function Resources() {
+  return useInRouterContext() ? <RoutedResources /> : <ResourceInventory />
+}
+function RoutedResources() {
+  const [params, setParams] = useSearchParams()
+  return <ResourceInventory key={params.toString()} project={params.get('project_id') || undefined} clearProject={() => { const next = new URLSearchParams(params); next.delete('project_id'); setParams(next) }} initialType={params.get('type') || ''} initialSearch={params.get('q') || ''} initialAccount={params.get('cloud_account_id') || ''} />
+}
+function ResourceInventory({initialType='', initialSearch='', initialAccount='', project, clearProject}: {initialType?:string; initialSearch?:string; initialAccount?:string; project?:string; clearProject?:()=>void}) {
+  const scope = useResourceScope(initialAccount)
   const fmt = useMoneyFormatter()
   const { t } = useTranslation()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id ?? ''
-  const [search, setSearch] = useState('')
-  const [typeFilter, setTypeFilter] = useState('')
+  const [search, setSearch] = useState(initialSearch)
+  const base = scope.workspace ? `/workspaces/${scope.workspace.id}` : `/orgs/${orgId}`
+  const [typeFilter, setTypeFilter] = useState(initialType)
   const [activeFilter, setActiveFilter] = useState<boolean | null>(null)
-  const [selected, setSelected] = useState<Resource | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
 
+  const listScope = ['resources', base, scope.workspace?.visibilityRevision, scope.account, scope.currency, project]
   const { query, rows: resources, page, perPage, totalPages, total, setPage, setPerPage } =
     usePagination<Resource>(
-      ['resources', orgId, search, typeFilter, activeFilter],
-      (p, pp) =>
-        paginatedGet<Resource>(`/orgs/${orgId}/resources`, {
+      [...listScope, search, typeFilter, activeFilter],
+      (p, pp, signal) =>
+        paginatedGet<Resource>(`${base}/resources`, {
+          ...(project ? {project_id: project} : {}),
+          ...(scope.workspace ? {cloud_account_id: scope.account || undefined, currency: scope.currency} : {}),
           page: p,
           per_page: pp,
           ...(search ? { search } : {}),
           ...(typeFilter ? { resource_type: typeFilter } : {}),
           ...(activeFilter !== null ? { active: activeFilter } : {}),
-        }),
-      { defaultPerPage: 50, enabled: !!orgId },
+        }, signal),
+      { retainWithin: listScope, defaultPerPage: 50, enabled: scope.workspace ? scope.accounts.length > 0 : !!orgId },
     )
-  const isLoading = query.isLoading
+  const isLoading = query.isLoading || !!scope.workspace && scope.query.isPending
+  const isError = query.isError || !!scope.workspace && scope.query.isError
+  const accessRequired = !!scope.workspace && scope.query.isSuccess && !scope.accounts.length
+  const selected = !isError && !accessRequired && !query.isPlaceholderData
+    ? resources.find(resource => resource.id === selectedId) : undefined
+  const visibilityRevision = scope.workspace?.visibilityRevision
 
   return (
     <div className="space-y-6">
@@ -403,11 +437,13 @@ export default function Resources() {
           <h1 className="page-title">{t('resources.title')}</h1>
           <p className="text-sm text-secondary mt-1">{t('resources.subtitle')}</p>
         </div>
-        <div className="shrink-0 whitespace-nowrap text-sm tabular-nums text-secondary sm:min-w-24 sm:text-right">{t('resources.totalCount', { count: total.toLocaleString() })}</div>
+        <div className="shrink-0 whitespace-nowrap text-sm tabular-nums text-secondary sm:min-w-24 sm:text-right">{query.data && !isError && !accessRequired ? t('resources.totalCount', { count: total.toLocaleString() }) : '—'}</div>
       </div>
 
       {/* Filters */}
       <div className="flex flex-wrap gap-3">
+        <ResourceAccountFilter scope={scope} />
+        {project && <Button onClick={clearProject}>{t('attribution.clearProject')}</Button>}
         <InputGroup className="flex-1 min-w-[200px]">
           <InputGroup.Addon><Search size={16} aria-hidden="true" /></InputGroup.Addon>
           <InputGroup.Input
@@ -440,27 +476,29 @@ export default function Resources() {
 
       {/* Table */}
       <div className="bg-surface rounded-xl border border-strong overflow-hidden">
-        <div className="overflow-x-auto">
+        <UpdatingResults updating={query.isPlaceholderData}><div className="overflow-x-auto">
           <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
             <Table.Header variant="compact">
               <Table.Row className="border-b border-strong">
-                {[t('resources.colNameId'), t('common.type'), t('providers.field'), t('cmdb.region'), t('resources.colService'), t('resources.colPool'), t('resources.colTotalCost'), t('resources.colLastMonth'), t('common.status')].map(h => (
+                {[t('resources.colNameId'), t('common.type'), t('providers.field'), t('cmdb.region'), t('resources.colService'), t('storage.team'), t('resources.colPool'), t('resources.colTotalCost'), t('attribution.last30'), t('common.status')].map(h => (
                   <Table.Head key={h} className="px-4 py-3 text-left">{h}</Table.Head>
                 ))}
               </Table.Row>
             </Table.Header>
             <Table.Body className="divide-y divide-edge">
-              {isLoading ? (
-                <Table.Row><Table.Cell colSpan={9} className="px-4 py-10 text-center text-muted">{t('common.loading')}</Table.Cell></Table.Row>
-              ) : resources.length === 0 ? (
-                <Table.Row><Table.Cell colSpan={9} className="px-4 py-10 text-center text-muted">{t('resources.noResources')}</Table.Cell></Table.Row>
+              {isError ? (
+                <Table.Row><Table.Cell colSpan={10}><p role="alert">{t('storage.failed')}</p></Table.Cell></Table.Row>
+              ) : isLoading ? (
+                <Table.Row><Table.Cell colSpan={10} className="px-4 py-10 text-center text-muted">{t('common.loading')}</Table.Cell></Table.Row>
+              ) : accessRequired || resources.length === 0 ? (
+                <Table.Row><Table.Cell colSpan={10} className="px-4 py-10 text-center text-muted">{t(accessRequired ? 'ws.expenseAccessRequired' : 'resources.noResources')}</Table.Cell></Table.Row>
               ) : resources.map(r => (
                 <Table.Row
                   key={r.id}
                   className="hover:bg-subtle cursor-pointer transition-colors"
                   onClick={(event) => {
                     event.currentTarget.querySelector('button')?.focus()
-                    setSelected(r)
+                    setSelectedId(r.id)
                   }}
                 >
                   <Table.Cell className="px-4 py-3">
@@ -472,12 +510,13 @@ export default function Resources() {
                   <Table.Cell className="px-4 py-3">
                     <Badge variant={typeBadges[r.resource_type] ?? 'secondary'}>{t(`resType.${r.resource_type}`, { defaultValue: r.resource_type })}</Badge>
                   </Table.Cell>
-                  <Table.Cell className="px-4 py-3"><ProviderBadge provider={r.provider} /></Table.Cell>
+                  <Table.Cell className="px-4 py-3"><ProviderBadge provider={r.provider} /><small className="block text-muted">{r.account_name}</small></Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary">{r.cloud_region}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary">{cloudServiceLabel(r.service_name)}</Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{r.pool_id ? r.pool_id.slice(0, 8) + '…' : t('resources.unassigned')}</Table.Cell>
-                  <Table.Cell className="px-4 py-3 font-semibold text-accent">{fmt(r.total_cost ?? 0)}</Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-secondary">{fmt(r.last_month_cost ?? 0)}</Table.Cell>
+                  <Table.Cell className="px-4 py-3"><ResourceTeam asset={r} /></Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{r.local_access === false ? '—' : r.pool_id ? r.pool_id.slice(0, 8) + '…' : t('resources.unassigned')}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 font-semibold text-accent">{r.attributed_cost ? billedAmount(r.attributed_cost.total,r.attributed_cost.currency,t('attribution.noBill')) : fmt(r.total_cost ?? 0)}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-secondary">{r.attributed_cost ? billedAmount(r.attributed_cost.recent,r.attributed_cost.currency,t('attribution.noBill')) : fmt(r.last_month_cost ?? 0)}</Table.Cell>
                   <Table.Cell className="px-4 py-3">
                     <Badge variant={r.active ? 'success' : 'secondary'}>
                       {r.active ? t('common.active') : t('common.inactive')}
@@ -487,22 +526,29 @@ export default function Resources() {
               ))}
             </Table.Body>
           </Table></div>
-        </div>
+        </div></UpdatingResults>
 
         {/* Pagination */}
-        {total > 0 && (
+        {!isError && total > 0 && (
           <PaginationBar
-            page={page}
+            page={query.data?.meta.page ?? page}
             totalPages={totalPages}
             total={total}
-            perPage={perPage}
+            perPage={query.data?.meta.per_page ?? perPage}
             onPageChange={setPage}
             onPerPageChange={setPerPage}
           />
         )}
       </div>
 
-      {selected && <ResourceDetailPanel resource={selected} orgId={orgId} onClose={() => setSelected(null)} />}
+      {selected && <ResourceDetailPanel
+        key={JSON.stringify([base, visibilityRevision, scope.account, scope.currency, selected.id])}
+        resource={selected}
+        base={base}
+        visibilityRevision={visibilityRevision}
+        orgId={selected.local_access === false ? '' : selected.organization_id || orgId}
+        onClose={() => setSelectedId(null)}
+      />}
     </div>
   )
 }

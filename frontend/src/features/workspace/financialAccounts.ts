@@ -9,9 +9,9 @@ export interface FinancialAccount { id: string; name: string; provider: string; 
 export const FinancialWorkspaceContext = createContext<(Workspace & { visibilityRevision?: string }) | null>(null)
 export function useFinancialContext() { return useContext(FinancialWorkspaceContext) }
 
-export function useFinancialAccounts(ws?: string, org?: string) {
+export function useFinancialAccounts(ws?: string, org?: string, visibilityRevision?: string) {
   return useQuery({
-    queryKey: [ws ? 'ws-expense-accounts' : 'org-expense-accounts', ws ?? org],
+    queryKey: [ws ? 'ws-expense-accounts' : 'org-expense-accounts', ws ?? org, visibilityRevision],
     enabled: !!(ws || org),
     queryFn: async ({ signal }): Promise<FinancialAccount[]> => ws
       ? (await api.get<{ data: FinancialAccount[] }>(`/workspaces/${ws}/expense-accounts`, { signal })).data.data

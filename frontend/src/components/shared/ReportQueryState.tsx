@@ -1,4 +1,5 @@
 import { Button } from '@cloudflare/kumo/components/button'
+import { UpdatingResults } from './UpdatingResults'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -6,6 +7,7 @@ interface QueryState {
   isPending: boolean
   isError: boolean
   isFetching: boolean
+  isPlaceholderData?: boolean
   refetch: () => unknown
 }
 
@@ -15,11 +17,13 @@ export function ReportQueryState({
   children,
   errorMessage,
   loadingPlaceholder,
+  showUpdates,
 }: {
   query: QueryState
   children: ReactNode
   errorMessage?: string
   loadingPlaceholder?: ReactNode
+  showUpdates?: boolean
 }) {
   const { t } = useTranslation()
   if (query.isPending) {
@@ -39,5 +43,5 @@ export function ReportQueryState({
       </div>
     )
   }
-  return <>{children}</>
+  return showUpdates ? <UpdatingResults updating={!!query.isPlaceholderData}>{children}</UpdatingResults> : <>{children}</>
 }

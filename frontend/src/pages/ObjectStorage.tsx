@@ -9,12 +9,14 @@ import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, Database, Search } from 'lucide-react'
 import api from '../lib/api'
-import { fmtMoney, useOrgCurrency } from '../lib/format'
+import { useOrgCurrency } from '../lib/format'
+import { bucketBillAmount } from '../lib/objectStorage'
 import { providerLabel } from '../lib/providers'
 import { useOrgStore } from '../store/orgStore'
 import type { Organization } from '../types'
 import { BucketDetails } from '../features/object-storage/Details'
 import { Bills, Pager } from '../features/object-storage/Billing'
+import { ResourceTeam } from '../features/resources/attribution'
 import { failure, type Envelope, type Overview, type Period } from '../features/object-storage/types'
 import { reportingCurrency, useFinancialAccounts, useFinancialContext, type FinancialAccount } from '../features/workspace/financialAccounts'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
@@ -69,7 +71,7 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
       ).data,
   })
   const data = overview.data?.data
-  const money = (n: number | null) => (n === null ? t('storage.noBillingShort') : fmtMoney(n, data?.currency))
+  const money = (n: number | null) => (n === null ? t('storage.noBillingShort') : bucketBillAmount(n, data?.currency))
   function setParam(key: string, value: string | null) {
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
@@ -161,8 +163,8 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
               <strong>{data.bucket_count}</strong>
             </div>
             <div>
-              <span>{t('storage.unclaimed')}</span>
-              <strong>{data.unclaimed_count}</strong>
+              <span>{t('storage.teamCoverage')}</span>
+              <strong>{data.team_count == null ? '—' : `${data.team_count} / ${data.bucket_count}`}</strong>
             </div>
             <div>
               <span>
@@ -279,7 +281,7 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
                           </small>
                         </Table.Cell>
                         <Table.Cell>
-                          {[...new Set(b.owners.map((o) => o.team_name).filter(Boolean))].join(' / ') || '—'}
+                          <ResourceTeam asset={b} bucket />
                         </Table.Cell>
                         <Table.Cell>{money(b.cost)}</Table.Cell>
                       </Table.Row>

@@ -1,6 +1,6 @@
 WITH items AS (
  SELECT f.expense_id,f.raw_id,f.imported_at,f.account_name,f.cloud_resource_id,f.bucket_id,f.date,f.cost,f.currency,
- f.original_cost,f.original_currency,f.category,f.service,f.item,f.seq,
+ f.original_cost,f.original_currency,f.category,f.service,f.item,f.seq,f.billed_bucket_name,f.bill_source,
  f.allocation,f.weights
  FROM storage_attributed_lines f
  WHERE (f.organization_id,f.cloud_account_id) IN (SELECT organization_id,id FROM cloud_accounts WHERE id=ANY($1::uuid[])) AND f.date BETWEEN $2 AND $3 AND f.currency=$4 AND ($5::uuid IS NULL OR f.cloud_account_id=$5) AND ($6::uuid IS NULL OR f.bucket_id=$6)
