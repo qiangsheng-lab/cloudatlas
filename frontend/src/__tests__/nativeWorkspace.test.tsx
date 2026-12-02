@@ -1,9 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
+import { LinkProvider, type LinkComponentProps } from '@cloudflare/kumo/utils'
 import { MemoryRouter, Routes, Route, Link, useLocation } from 'react-router-dom'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Suspense } from 'react'
+import { forwardRef, Suspense } from 'react'
 import Layout from '../components/Layout'
 import WorkspaceRoute from '../features/workspace/WorkspaceRoute'
 import { routeForPath } from '../app/routeCatalog'
@@ -21,17 +22,23 @@ vi.mock('../components/BackgroundJobsIndicator',()=>({default:()=>null}))
 vi.mock('../components/GlobalSearch',()=>({default:()=>null}))
 const w={id:'one',name:'Test workspace'}
 const orgs=(['pre','prod'] as const).map(env=>({id:env,name:'Partition '+env,slug:env,workspace:{...w,environment:env},settings:{currency:'USD'}}))
+const topologyRoutes = ['/model-topology', '/ci-topology'].map(path => routeForPath(path)!)
+const RouterLink = forwardRef<HTMLAnchorElement, LinkComponentProps>(({ href, ...props }, ref) =>
+  <Link ref={ref} to={href ?? '/'} {...props} />,
+)
 function LocalTool(){
   const org=useOrgStore(s=>s.currentOrg)
   return <><p>active target {org?.id}</p><Link to="/cmdb">Workspace inventory</Link></>
 }
 function TestLocation(){return <output data-testid="where">{useLocation().search}</output>}
 function open(path:string){
-  render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={[path]}><Suspense fallback={null}><Routes><Route element={<Layout/>}>
+  render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={[path]}><LinkProvider component={RouterLink}><Suspense fallback={null}><Routes><Route element={<Layout/>}>
     <Route path="/expenses" element={<><TestLocation/><WorkspaceRoute><LocalTool/></WorkspaceRoute></>}/>
     <Route path="/cmdb" element={<WorkspaceRoute view="inventory"><LocalTool/></WorkspaceRoute>}/>
     <Route path="/k8s-rightsizing" element={<WorkspaceRoute view={routeForPath('/k8s-rightsizing')?.workspaceView}><K8sRightsizing/></WorkspaceRoute>}/>
-  </Route></Routes></Suspense></MemoryRouter></QueryClientProvider>)
+    {topologyRoutes.map(({ path, component: Page, workspaceView }) => <Route key={path} path={path}
+      element={<><TestLocation/><WorkspaceRoute view={workspaceView}><Page/></WorkspaceRoute></>}/>)}
+  </Route></Routes></Suspense></LinkProvider></MemoryRouter></QueryClientProvider>)
 }
 beforeEach(()=>{
   queryClient.clear();useOrgStore.getState().clearOrg()
@@ -50,6 +57,8 @@ beforeEach(()=>{
     ],meta:{total_pages:1,per_page:50}}}
     else if(url==='/workspaces/one/k8s/summary')return {data:{cluster_count:2,workload_count:0,evaluated_workload_count:0,currency_totals:[],top_namespaces:[],cluster_totals:{}}}
     else if(url.endsWith('/topology'))data={products:[],deployments:[],services:[]}
+    else if(url==='/workspaces/one/relationships')data={services:0,nodes:[],groups:[]}
+    else if(url==='/orgs/prod/cis')data=[]
     else if(url.endsWith('/cloud-accounts'))return {data:{data:[],meta:{total_pages:1}}}
     else if(url.endsWith('/inventory'))return {data:{data:[{id:'asset',name:'Across partitions',type_key:'cloud_instance',type_name:'Instance',is_builtin:true}],meta:{total:1,total_pages:1}}}
     else data={settings:{currency:'USD'}}
@@ -167,4 +176,32 @@ it('rejects a foreign operation URL without mounting the local tool',async()=>{
   open('/expenses?org=elsewhere')
   expect(await screen.findByText('This operation target is unavailable.')).toBeVisible()
   expect(screen.queryByText(/active target/)).toBeNull()
+})
+it('keeps the workspace relationship overview distinct from the source-scoped CI explorer',async()=>{
+  open('/model-topology')
+  const relationshipCounts={name:'0 models · 0 recorded relationships'}
+  expect(await screen.findByRole('heading',relationshipCounts)).toBeVisible()
+  expect(screen.queryByRole('combobox',{name:'Resource scope for this operation'})).not.toBeInTheDocument()
+  const navigation=within(screen.getByRole('navigation',{name:'Primary navigation'}))
+  const modelLink=navigation.getByRole('link',{name:/^Relationship Overview$/})
+  const ciLink=navigation.getByRole('link',{name:/^CI Topology$/})
+  expect(modelLink).toHaveAttribute('href','/model-topology')
+  expect(ciLink).toHaveAttribute('href','/ci-topology')
+  expect(modelLink).toHaveAttribute('aria-current','page')
+
+  await userEvent.click(ciLink)
+  expect(await screen.findByRole('heading',{name:'CI Topology',level:1})).toBeVisible()
+  expect(ciLink).toHaveAttribute('aria-current','page')
+  expect(screen.queryByRole('heading',relationshipCounts)).not.toBeInTheDocument()
+  const scope=await screen.findByRole('combobox',{name:'Resource scope for this operation'})
+  await chooseOption(scope,'Account prod · Partition prod')
+  expect(await screen.findByRole('heading',{name:'Choose a starting CI'})).toBeVisible()
+  expect(screen.getByRole('tab',{name:'Hierarchy tree'})).toBeVisible()
+  expect(screen.getByTestId('where')).toHaveTextContent('org=prod')
+  await waitFor(()=>expect(api.get).toHaveBeenCalledWith('/orgs/prod/cis',expect.anything()))
+
+  await userEvent.click(modelLink)
+  expect(await screen.findByRole('heading',relationshipCounts)).toBeVisible()
+  expect(screen.queryByRole('combobox',{name:'Resource scope for this operation'})).not.toBeInTheDocument()
+  expect(modelLink).toHaveAttribute('aria-current','page')
 })

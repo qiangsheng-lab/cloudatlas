@@ -11,7 +11,7 @@ export interface ProductRoute {
   help: string
   searchTerms?: string[]
   workspaceIndependent?: boolean
-  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'ci-topology' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
   navigation?: false
 }
 
@@ -45,7 +45,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/model-topology', workspaceView:'relationships', labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
   { path: '/model-topology/manage', navigation:false, labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
   { path: '/service-templates', labelKey: 'nav.serviceTemplates', section: 'nav.section.assetInventory', icon: ClipboardList, component: lazy(() => import('../pages/ServiceTemplates')), help: 'cmdb' },
-  { path: '/ci-topology', workspaceView:'relationships', labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
+  { path: '/ci-topology', workspaceView:'ci-topology', labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
   { path: '/ci-topology/manage', navigation:false, labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
   { path: '/field-templates', labelKey: 'nav.fieldTemplates', section: 'nav.section.assetInventory', icon: Layers, component: lazy(() => import('../pages/FieldTemplates')), help: 'cmdb' },
   { path: '/ci-import', labelKey: 'nav.ciImport', section: 'nav.section.assetInventory', icon: Download, component: lazy(() => import('../pages/CIImport')), help: 'cmdb' },
