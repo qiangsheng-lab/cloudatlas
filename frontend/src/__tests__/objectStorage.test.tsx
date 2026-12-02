@@ -102,12 +102,10 @@ it('debounces bucket search and keeps only inert results while the request is pe
   const meta = { page: 1, total_pages: 1, per_page: 20, total: 2 }
   const searched = { ...overview, buckets: [bucket] }
   let finishSearch!: () => void
-  get.mockImplementation(async (_url, config) => {
-    if (config?.params.search) {
-      await new Promise<void>(resolve => { finishSearch = resolve })
-      return { data: { data: searched, meta } }
-    }
-    return { data: { data: overview, meta } }
+  get.mockResolvedValueOnce({ data: { data: overview, meta } })
+  get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finishSearch = resolve })
+    return { data: { data: searched, meta } }
   })
 
   show()
