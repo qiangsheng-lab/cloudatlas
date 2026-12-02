@@ -12,7 +12,7 @@ use axum::{
 use chrono::{Days, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 pub mod inventory;
@@ -86,10 +86,10 @@ pub async fn overview(
     let user = c.user_id()?;
     ensure_member(&s.db, org, user).await?;
     let cur = currency(&s.db, org).await?;
-    let mut db = s.db.acquire().await?;
+    let mut db = s.db.begin().await?;
     let ids = local_accounts(&mut db, org).await?;
     let mut result = overview_read(&mut db, &ids, &cur, q).await?;
-    drop(db);
+    db.commit().await?;
     let v = &mut result["data"];
     v["can_bind"] = json!(allowed(&s.db, org, user, Permission::ManageCmdb).await?);
     v["can_import"] = json!(allowed(&s.db, org, user, Permission::ManageCloudAccounts).await?);
@@ -105,7 +105,7 @@ async fn local_accounts(db: &mut PgConnection, org: Uuid) -> AppResult<Vec<Uuid>
     )
 }
 pub(crate) async fn overview_read(
-    db: &mut PgConnection,
+    db: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
     cur: &str,
     q: StorageQuery,
@@ -115,6 +115,11 @@ pub(crate) async fn overview_read(
     if !matches!(q.ownership.as_str(), "" | "shared" | "unclaimed" | "owned") {
         return Err(AppError::Validation("Unknown ownership filter".into()));
     }
+    // Compiling the expanded billing and catalog views costs more than executing
+    // this interactive report. Keep the setting local to its read transaction.
+    sqlx::query("SET LOCAL jit = off")
+        .execute(&mut **db)
+        .await?;
     let mut v: Value = sqlx::query_scalar(include_str!("overview.sql"))
         .bind(ids)
         .bind(start)
@@ -127,7 +132,7 @@ pub(crate) async fn overview_read(
         .bind(page.limit)
         .bind(page.offset)
         .bind(q.service_id)
-        .fetch_one(db)
+        .fetch_one(&mut **db)
         .await?;
     let total = v["filtered_count"].as_i64().unwrap_or_default();
     v["currency"] = json!(cur);

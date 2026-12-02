@@ -380,6 +380,28 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
             };
             if uses_daily_snapshot {
                 let credentials = creds(&state, &credentials_enc);
+                let split_error = match aliyun_bss::refresh_recent_splits(
+                    &state,
+                    org_id,
+                    account_id,
+                    job_id,
+                    &credentials,
+                    &config,
+                    days,
+                )
+                .await
+                {
+                    Ok(Some((covered, rows))) => {
+                        result["oss_split_days"] = serde_json::json!(covered);
+                        result["oss_split_rows"] = serde_json::json!(rows);
+                        None
+                    }
+                    Ok(None) => return,
+                    Err(error) => {
+                        result["oss_split_incomplete"] = serde_json::json!(true);
+                        Some(error.to_string())
+                    }
+                };
                 match aliyun_bss::refresh_subscription_costs(
                     &state,
                     org_id,
@@ -399,6 +421,11 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
                         result["subscription_costs"] =
                             serde_json::json!({"error": error.to_string()});
                     }
+                }
+                if let Some(error) = split_error {
+                    jobs::finalize_job(&state.db, &job, "partial", Some(&error), result, None)
+                        .await;
+                    return;
                 }
             }
             jobs::finalize_job(&state.db, &job, "succeeded", None, result, None).await;

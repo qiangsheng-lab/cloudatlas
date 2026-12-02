@@ -123,7 +123,8 @@ pub struct TeamInput {
 pub struct ProductInput {
     pub name: String,
     pub code: String,
-    pub team_id: Uuid,
+    #[serde(default, deserialize_with = "present_nullable")]
+    pub team_id: Option<Option<Uuid>>,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -253,7 +254,7 @@ pub async fn create_product(
     .bind(ws)
     .bind(name(&body.name)?)
     .bind(catalog_code(&body.code)?)
-    .bind(body.team_id)
+    .bind(body.team_id.flatten())
     .fetch_one(&s.db)
     .await
     .map_err(write_error)?;
@@ -269,13 +270,14 @@ pub async fn update_product(
 ) -> AppResult<StatusCode> {
     let ws = editor(&s.db, org, c.user_id()?).await?;
     sqlx::query_scalar::<_, Uuid>(
-        "UPDATE workspace_products SET name=$3,code=$4,team_id=$5 WHERE workspace_id=$1 AND id=$2 RETURNING id",
+        "UPDATE workspace_products SET name=$3,code=$4,team_id=CASE WHEN $5 THEN $6 ELSE team_id END WHERE workspace_id=$1 AND id=$2 RETURNING id",
     )
     .bind(ws)
     .bind(id)
     .bind(name(&body.name)?)
     .bind(catalog_code(&body.code)?)
-    .bind(body.team_id)
+    .bind(body.team_id.is_some())
+    .bind(body.team_id.flatten())
     .fetch_optional(&s.db)
     .await
     .map_err(write_error)?
