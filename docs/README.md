@@ -20,6 +20,7 @@ This directory contains the documentation for CloudAtlas — a unified FinOps + 
 |----------|---------------|
 | [Alibaba Cloud Account Permissions (中文)](aliyun-account-permissions.md) | Configure RAM, billing, and ACK access and validate each collection path |
 | [Object Storage](object-storage.md) | Inventory formats, ownership, allocation, and duplicate evidence |
+| [Host Listener Inventory (中文)](cmdb-process-inventory.md) | Enroll hosts and submit signed Linux process and listener evidence |
 | [Quickstart Deployment](quickstart.md) | Start and verify the Docker or development stack |
 
 ## Engineering

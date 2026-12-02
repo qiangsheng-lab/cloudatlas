@@ -2671,7 +2671,7 @@ export const workspace = {
   "help.allocation.center.title": "建立业务归属",
   "help.allocation.center.body": "在成本分摊中打开“维护服务归属”，选择服务、成本中心和生效日期。系统按服务与成本中心的 ID 及费用日期分配，服务改名后归属保持有效。请将服务关联到带有正确云账号和云资源 ID 的 CI。",
   "help.allocation.conflict.title": "处理多重归属",
-  "help.allocation.conflict.body": "同一资产通过多个服务路径指向同一个成本中心时，只计算一次。若它指向不同成本中心，该费用在成本中心视角保持未分配，并列为归属冲突，不会自动假定分摊比例。修正服务与业务能力关系后刷新报表。资源池和成本中心是独立视角，不能将两者合计相加。",
+  "help.allocation.conflict.body": "同一资产通过多个服务路径指向同一个成本中心时，只计算一次。若它指向不同成本中心，成本分摊会将该费用列为未分配，并标明归属冲突。核对 CI 关联及账单日期对应的服务归属后刷新报表。资源池和成本中心分别与报表总额核对。",
   "help.service-cost.title": "服务归属成本与阿里云账单",
   "help.service-cost.summary": "查看直接费用、预付费摊销和 ACK 集群分摊。",
   "help.service-cost.basis.title": "核对两种费用口径",

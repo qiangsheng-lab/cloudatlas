@@ -416,10 +416,12 @@ The **Cost Map** provides four visual views of your cloud spend:
 
 | Tab | What it shows |
 |---|---|
-| **World Map** | Geographic distribution of spending; bubbles sized by cost across AWS/Azure/GCP regions with provider color coding; hover tooltips; provider bar chart; region breakdown table |
+| **World Map** | 2D map, cloud provider and region filters, region details, provider chart, and region breakdown |
 | **Treemap** | Hierarchical spending breakdown by any dimension (cloud, service, region, pool, resource type); drill-down with breadcrumb navigation; clickable top-nodes table |
 | **Unit Economics** | Per-resource-type metrics: count, total cost, daily average, cost per resource, % of total; bar chart and table |
-| **Budget Matrix** | All pools with MTD actual vs. budget; utilization bar; status badges (on track, warning, over budget, no budget) |
+| **Budget Matrix** | Actual spend against each budget in its calendar period and currency, with utilization and status |
+
+In **World Map**, select a cloud provider and region to narrow the map, provider chart, and region breakdown. Choose a map marker or a table row to open **Region details**. Entries without coordinates remain available in the breakdown.
 
 **Using the Treemap:**
 
@@ -861,9 +863,9 @@ From any CI, click **Impact Analysis** to see all CIs that depend on it (downstr
 
 ### 9.6 Relationship Overview and CI Topology
 
-In a linked workspace, **Relationship Overview** and **CI Topology** start with the shared relationship overview. Filter recorded connections by business, logical service, environment, or source account. Where available, **Model and instance tools** opens the organization-scoped tools for the sidebar entry you selected.
+In a linked workspace, open **Relationship Overview** to filter recorded connections by business, logical service, environment, or source account. Use the available management links to inspect the CI model or work in an organization scope.
 
-In an organization scope, use **Relationship Overview** to inspect CI models and their relationships, or **CI Topology** for instance-level links and the CI tree. For application-oriented relationships, start from **Services** and select the deployment or open **Manage deployments**.
+Open **CI Topology** to inspect instance relationships. Choose the organization under **Resource scope for this operation** if asked, then select a starting CI. Filter its two-dimensional relationship graph by relationship type and select a CI or connection for details. Switch to **Relationship list** for tabular evidence or **Hierarchy tree** for parent-child relationships. For application deployments, start from **Services**.
 
 ### 9.7 Service Templates
 
@@ -883,7 +885,7 @@ In an organization scope, use **Relationship Overview** to inspect CI models and
 
 **Using templates:**
 
-Templates serve as blueprints when creating new services — the template defines which CI types should be included and their roles, ensuring consistency across similar services.
+Templates serve as blueprints when creating new services — the template defines which CI types should be included and their roles, ensuring consistency across similar services. To compare expected listeners with evidence from a Linux host, use the [signed process inventory guide](cmdb-process-inventory.md).
 
 ### 9.8 CI Import
 

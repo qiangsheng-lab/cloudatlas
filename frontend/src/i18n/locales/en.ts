@@ -2672,7 +2672,7 @@ export const workspace = {
   "help.allocation.center.title": "Connect business ownership",
   "help.allocation.center.body": "In Showback, open Manage service assignments. Choose the service, its cost center and an effective date. Allocation uses those IDs and the expense date, so renaming the service keeps its assignment. Link the service to a CI with the correct cloud account and resource ID.",
   "help.allocation.conflict.title": "Review ambiguous ownership",
-  "help.allocation.conflict.body": "Multiple service paths to the same cost center count once. If one asset maps to different cost centers, its cost remains unallocated for the cost-center view and is shown as ambiguous; no automatic split is assumed. Correct the service/capability links, then refresh Showback. Pool and cost-center views are independent: do not add their totals together.",
+  "help.allocation.conflict.body": "Multiple service paths to the same cost center count once. If one asset maps to different cost centers, Showback lists that cost as unallocated with an ownership conflict. Check the CI links and service assignments for the billing dates, then refresh the report. Pools and cost centers each reconcile to the report total.",
   "help.service-cost.title": "Service costs and Alibaba Cloud billing",
   "help.service-cost.summary": "Read attributed charges, prepaid amortization and shared ACK costs.",
   "help.service-cost.basis.title": "Read the two cost figures",
