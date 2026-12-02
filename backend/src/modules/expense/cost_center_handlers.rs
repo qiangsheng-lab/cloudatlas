@@ -1,10 +1,11 @@
+use super::settlement::{write_assignment, writer, AssignmentInput};
 use crate::modules::cmdb::scoped_read::ensure_whole_environment;
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
     Json,
 };
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -147,6 +148,7 @@ pub async fn get_cost_center(
         .map_err(|_| AppError::NotFound("Cost center not found".into()))?;
     ensure_whole_environment(&state.db, user_id, org_id).await?;
 
+    ensure_org_member(&state.db, org_id, user_id).await?;
     Ok(Json(json!({ "data": row_to_json(&row) })))
 }
 
@@ -234,7 +236,19 @@ pub async fn delete_cost_center(
     let result = sqlx::query("DELETE FROM cost_centers WHERE id = $1")
         .bind(id)
         .execute(&state.db)
-        .await?;
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|e| e.is_foreign_key_violation())
+            {
+                AppError::Conflict(
+                    "This cost center is referenced by settlement history or a child center".into(),
+                )
+            } else {
+                AppError::Database(error)
+            }
+        })?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound("Cost center not found".into()));
@@ -266,21 +280,22 @@ pub async fn cost_center_expenses(
     // A bill may reach the same cost center through several services. Count it once.
     let (total_cost, resource_count): (f64, i64) = sqlx::query_as(
         r#"SELECT
-               COALESCE(SUM(e.cost)::float8, 0) AS total_cost,
+               (COALESCE(SUM(e.cost), 0) + COALESCE((SELECT sum(amount) FROM showback_adjustments
+                   WHERE organization_id=$2 AND cost_center_id=$1 AND currency=$3 AND
+                   posting_date BETWEEN DATE_TRUNC('month', CURRENT_DATE)::date AND CURRENT_DATE),0))::float8 AS total_cost,
                COUNT(DISTINCT (e.cloud_account_id, e.cloud_resource_id)) AS resource_count
            FROM expenses e
            WHERE e.organization_id = $2 AND e.currency = $3
              AND e.date BETWEEN DATE_TRUNC('month', CURRENT_DATE)::date AND CURRENT_DATE
              AND EXISTS (
                  SELECT 1
-                 FROM business_capabilities bc
-                 JOIN services svc ON svc.name = bc.name
-                     AND svc.organization_id = bc.organization_id AND svc.deleted_at IS NULL
+                 FROM services svc
                  JOIN service_cis sc ON sc.service_id = svc.id
                  JOIN ci_finops_resource_ids c ON c.ci_id = sc.ci_id AND c.organization_id = svc.organization_id
-                 WHERE bc.cost_center_id = $1 AND bc.organization_id = e.organization_id
+                 CROSS JOIN LATERAL showback_rule_at($2,svc.id,e.date) rule
+                 WHERE rule.cost_center_id = $1 AND svc.organization_id = $2 AND svc.deleted_at IS NULL
                    AND c.cloud_resource_id = e.cloud_resource_id
-                   AND (c.cloud_account_id IS NULL OR c.cloud_account_id = e.cloud_account_id)
+                   AND c.cloud_account_id = e.cloud_account_id
              )"#,
     )
     .bind(id)
@@ -304,6 +319,9 @@ pub async fn cost_center_expenses(
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct CreateBusinessCapabilityRequest {
+    /// An explicit service to which this capability assigns costs.
+    pub service_id: Option<Uuid>,
+    pub effective_from: Option<NaiveDate>,
     pub name: String,
     pub description: Option<String>,
     /// Owning cost center (validated against the org).
@@ -312,6 +330,8 @@ pub struct CreateBusinessCapabilityRequest {
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct UpdateBusinessCapabilityRequest {
+    pub service_id: Option<Uuid>,
+    pub effective_from: Option<NaiveDate>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub cost_center_id: Option<Uuid>,
@@ -337,7 +357,7 @@ pub async fn list_business_capabilities(
     ensure_org_member(&state.db, org_id, user_id).await?;
 
     let rows = sqlx::query(
-        r#"SELECT bc.id, bc.name, bc.description, bc.cost_center_id, bc.created_at,
+        r#"SELECT bc.id, bc.name, bc.description, bc.cost_center_id, bc.service_id, bc.created_at,
                   cc.code AS cost_center_code, cc.name AS cost_center_name
            FROM business_capabilities bc
            LEFT JOIN cost_centers cc ON cc.id = bc.cost_center_id
@@ -356,6 +376,7 @@ pub async fn list_business_capabilities(
                 "name": r.try_get::<String, _>("name").unwrap_or_default(),
                 "description": r.try_get::<Option<String>, _>("description").unwrap_or(None),
                 "cost_center_id": r.try_get::<Option<Uuid>, _>("cost_center_id").unwrap_or(None),
+                "service_id": r.try_get::<Option<Uuid>, _>("service_id").unwrap_or(None),
                 "cost_center_code": r.try_get::<Option<String>, _>("cost_center_code").unwrap_or(None),
                 "cost_center_name": r.try_get::<Option<String>, _>("cost_center_name").unwrap_or(None),
                 "created_at": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
@@ -406,25 +427,44 @@ pub async fn create_business_capability(
         }
     }
 
+    let mut tx = writer(&state.db, org_id).await?;
     let row = sqlx::query(
-        r#"INSERT INTO business_capabilities (organization_id, name, description, cost_center_id)
-           VALUES ($1, $2, $3, $4)
+        r#"INSERT INTO business_capabilities (organization_id, name, description, cost_center_id, service_id)
+           VALUES ($1, $2, $3, $4, $5)
            RETURNING id, name, created_at"#,
     )
     .bind(org_id)
     .bind(body.name.trim())
     .bind(body.description.as_deref())
     .bind(body.cost_center_id)
-    .fetch_one(&state.db)
+    .bind(body.service_id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         if e.to_string().contains("unique") || e.to_string().contains("duplicate") {
-            AppError::Conflict("A business capability with this name already exists".into())
+            AppError::Conflict("A business capability already uses this name or service".into())
         } else {
             AppError::Database(e)
         }
     })?;
 
+    if let Some(service_id) = body.service_id {
+        write_assignment(
+            &mut tx,
+            org_id,
+            user_id,
+            &AssignmentInput {
+                service_id,
+                cost_center_id: body.cost_center_id,
+                effective_from: body
+                    .effective_from
+                    .unwrap_or_else(|| Utc::now().date_naive()),
+            },
+            Some(row.get("id")),
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -489,27 +529,71 @@ pub async fn update_business_capability(
         }
     }
 
+    let mut tx = writer(&state.db, org_id).await?;
+    let (old_service,old_center): (Option<Uuid>,Option<Uuid>)=sqlx::query_as(
+        "SELECT service_id,cost_center_id FROM business_capabilities WHERE organization_id=$1 AND id=$2 FOR UPDATE")
+        .bind(org_id).bind(capability_id).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::NotFound("Business capability not found".into()))?;
+    if let (Some(old), Some(requested)) = (old_service, body.service_id) {
+        if old != requested {
+            return Err(AppError::Conflict(
+                "This capability is already linked to a service".into(),
+            ));
+        }
+    }
+    let center = body.cost_center_id.or(old_center);
+    let service = body.service_id.or(old_service);
+    if let Some(service_id) = service {
+        if service != old_service || center != old_center || body.effective_from.is_some() {
+            write_assignment(
+                &mut tx,
+                org_id,
+                user_id,
+                &AssignmentInput {
+                    service_id,
+                    cost_center_id: center,
+                    effective_from: body
+                        .effective_from
+                        .unwrap_or_else(|| Utc::now().date_naive()),
+                },
+                Some(capability_id),
+            )
+            .await?;
+        }
+    }
+
     let row = sqlx::query(
         r#"UPDATE business_capabilities
-           SET name = COALESCE($2, name),
-               description = COALESCE($3, description),
-               cost_center_id = COALESCE($4, cost_center_id)
+           SET name = COALESCE($2, name), description = COALESCE($3, description),
+               cost_center_id = $4, service_id=$5
            WHERE id = $1
-           RETURNING id, name, description, cost_center_id"#,
+           RETURNING id, name, description, cost_center_id, service_id"#,
     )
     .bind(capability_id)
     .bind(body.name.as_deref())
     .bind(body.description.as_deref())
-    .bind(body.cost_center_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Business capability not found".into()))?;
+    .bind(center)
+    .bind(service)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|e| e.is_unique_violation())
+        {
+            AppError::Conflict("A business capability already uses this name or service".into())
+        } else {
+            AppError::Database(error)
+        }
+    })?;
+    tx.commit().await?;
 
     Ok(Json(json!({
         "data": {
             "id": row.get::<Uuid, _>("id"),
             "name": row.get::<String, _>("name"),
             "description": row.get::<Option<String>, _>("description"),
+            "service_id": row.get::<Option<Uuid>,_>("service_id"),
             "cost_center_id": row.get::<Option<Uuid>, _>("cost_center_id"),
         }
     })))
@@ -550,9 +634,22 @@ pub async fn delete_business_capability(
     )
     .await?;
 
+    let mut tx = writer(&state.db, org_id).await?;
+    // Retire this capability's active and scheduled rules prospectively.
+    // Independent manual decisions and already issued reports stay authoritative.
+    sqlx::query(
+        "WITH linked AS (SELECT service_id FROM business_capabilities WHERE id=$1 AND organization_id=$2),
+         dates AS (SELECT CURRENT_DATE AS day UNION SELECT a.effective_from FROM showback_assignments a
+             JOIN linked l USING(service_id) WHERE a.organization_id=$2 AND a.effective_from>CURRENT_DATE)
+         INSERT INTO showback_assignments(organization_id,service_id,cost_center_id,effective_from,source,source_capability_id,created_by)
+         SELECT $2,l.service_id,NULL,d.day,'capability',$1,$3 FROM linked l CROSS JOIN dates d
+         CROSS JOIN LATERAL showback_rule_at($2,l.service_id,d.day) rule
+         WHERE rule.source_capability_id=$1 AND rule.cost_center_id IS NOT NULL"
+    ).bind(capability_id).bind(org_id).bind(user_id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM business_capabilities WHERE id = $1")
         .bind(capability_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

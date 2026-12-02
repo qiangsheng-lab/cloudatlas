@@ -1,3 +1,5 @@
+import { CommitmentReport, type CommitmentReportData } from '../features/expenses/CommitmentReport'
+import { Input } from '@cloudflare/kumo/components/input'
 import { PageTabs } from '../components/shared/PageTabs'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -10,6 +12,7 @@ import { useState, useMemo } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import api, { paginatedGet } from '../lib/api'
 import { fmtMoney as formatMoney, fmtMoneyShort as formatMoneyShort, useOrgCurrency } from '../lib/format'
+import { CurInvoices } from '../features/expenses/CurInvoices'
 import { billingDateRange } from '../lib/billingDates'
 import { usePagination } from '../lib/hooks/usePagination'
 import PaginationBar from '../components/PaginationBar'
@@ -73,10 +76,6 @@ interface AnomalyEntry {
   deviation_pct: number
 }
 interface TagKey { tag_key: string; total_cost: number; values: { tag_value: string; cost: number; pct: number }[] }
-interface RiCoverage {
-  ri_count: number; sp_count: number; total_instances: number
-  coverage_pct: number; on_demand_cost: number; commitment_cost: number; potential_savings: number
-}
 interface ResourceHistoryPoint { date: string; cost: number }
 
 function aggregateByGranularity(points: Array<{ date: string; cost: number }>, granularity: 'daily' | 'weekly' | 'monthly') {
@@ -137,7 +136,7 @@ const ANALYSIS_TAB_KEYS: Record<string, string> = {
   'Top Resources': 'expenses.tabTopResources',
   Forecast: 'expenses.tabForecast',
   Anomalies: 'expenses.tabAnomalies',
-  'RI Coverage': 'expenses.tabRiCoverage',
+  'RI Coverage': 'commitments.title',
   'By Tag': 'expenses.tabByTag',
 }
 
@@ -297,11 +296,15 @@ function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: stri
   const [typeFilter, setTypeFilter] = useState('')
   const [regionFilter, setRegionFilter] = useState('')
   const [activeTab, setActiveTab] = useState('Overview')
+  const [billingMonth, setBillingMonth] = useState('')
   const [granularity, setGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
   const [selectedResource, setSelectedResource] = useState<{ id: string; account?: string } | null>(null)
   const [expandedTagKey, setExpandedTagKey] = useState<string | null>(null)
 
-  const { startDate, endDate } = billingDateRange(DATE_RANGES[activeRange].days)
+  const monthSelected = activeTab === 'RI Coverage' && /^\d{4}-(0[1-9]|1[0-2])$/.test(billingMonth)
+  const monthEnd = monthSelected ? new Date(billingMonth + '-01T00:00:00Z') : null
+  if (monthEnd) monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1, 0)
+  const { startDate, endDate } = monthEnd ? billingDateRange(null, monthEnd) : billingDateRange(DATE_RANGES[activeRange].days)
   const { prevStartDate, prevEndDate } = previousPeriod(startDate, endDate)
 
   const { currency, currencies } = reportingCurrency(workspace ? cloudAccounts : [], accountFilter, chosenCurrency, preferred)
@@ -453,11 +456,13 @@ function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: stri
   })
 
   // ── RI Coverage ───────────────────────────────────────────────────────────
-  const { data: riData, isLoading: riLoading, isError: riDataFailed } = useQuery<{ data: RiCoverage }>({
+  const { data: riData, isLoading: riLoading, isError: riDataFailed } = useQuery<{ data: CommitmentReportData | null }>({
     queryKey: key('coverage', startDate, endDate),
     enabled: !!scopeId && activeTab === 'RI Coverage',
-    queryFn: async () => {
-      const { data: res } = await api.get(workspace ? `${base}/ri-coverage` : `/orgs/${orgId}/ri-coverage`, { params: { ...filterParams, start_date: startDate, end_date: endDate } })
+    queryFn: async ({ signal }) => {
+      const { data: res } = await api.get(workspace ? `${base}/ri-coverage` : `/orgs/${orgId}/ri-coverage`, {
+        signal, params: { ...filterParams, basis: 'cur', start_date: startDate, end_date: endDate },
+      })
       return res
     },
   })
@@ -544,8 +549,8 @@ function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: stri
             <button
               key={r.label}
               type="button"
-              aria-pressed={activeRange === i}
-              onClick={() => setActiveRange(i)}
+              aria-pressed={!monthSelected && activeRange === i}
+              onClick={() => { setBillingMonth(''); setActiveRange(i) }}
               className="segment min-w-11"
             >
               {r.label}
@@ -557,6 +562,7 @@ function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: stri
           {' → '}
           <time dateTime={endDate}>{endDate}</time>
         </p>
+        {activeTab === 'RI Coverage' && <Input type="month" label={t('curInvoices.month')} value={billingMonth} onChange={e => setBillingMonth(e.target.value)} />}
       </div>
 
       {!reportFailed && currentSummary && previousSummary && <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
@@ -622,6 +628,8 @@ function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: stri
       {/* ── Overview ─────────────────────────────────────────────────────── */}
       {!reportFailed && activeTab === 'Overview' && (
         <>
+          {cloudAccounts.some(a => a.id === accountFilter && a.provider === 'aws') &&
+            <CurInvoices key={scopeId + accountFilter} scopeId={scopeId} workspace={!!workspace} accountId={accountFilter} initialMonth={endDate.slice(0, 7)} />}
           <div className="bg-surface border border-edge rounded-xl p-5 mb-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-medium text-secondary">{t('expenses.costTrend')}</h3>
@@ -1069,93 +1077,9 @@ function ExpenseExplorer({ workspace, orgId, cloudAccounts }: { workspace?: stri
       )}
 
       {/* ── RI Coverage ──────────────────────────────────────────────────── */}
-      {!reportFailed && activeTab === 'RI Coverage' && (
-        <div className="space-y-4">
-          {riLoading ? (
-            <div className="h-[300px] animate-pulse bg-subtle rounded-xl" />
-          ) : !riData?.data ? (
-            <div className="h-[200px] flex items-center justify-center text-muted text-sm">{t('expenses.noRiData')}</div>
-          ) : (() => {
-            const d = riData.data
-            const covPct = d.coverage_pct
-            const color = covPct < 30 ? 'text-danger' : covPct < 60 ? 'text-warning' : 'text-success'
-            return (
-              <>
-                {/* Coverage gauge */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  {[
-                    { label: t('expenses.riCount'), value: d.ri_count, unit: t('expenses.unitReservations'), color: 'text-info' },
-                    { label: t('expenses.savingsPlans'), value: d.sp_count, unit: t('expenses.unitPlans'), color: 'text-violet' },
-                    { label: t('expenses.totalCompute'), value: d.total_instances, unit: t('expenses.unitInstances'), color: 'text-secondary' },
-                    { label: t('expenses.coverage'), value: `${covPct.toFixed(1)}%`, unit: '', color },
-                  ].map((card) => (
-                    <div key={card.label} className="bg-surface border border-edge rounded-xl p-4">
-                      <p className="text-xs text-muted">{card.label}</p>
-                      <p className={`text-2xl font-semibold mt-1 ${card.color}`}>{card.value}</p>
-                      {card.unit && <p className="text-xs text-muted mt-0.5">{card.unit}</p>}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Coverage bar */}
-                <div className="bg-surface border border-edge rounded-xl p-5">
-                  <div className="flex items-center justify-between mb-2">
-                    <p className="text-sm text-secondary">{t('expenses.commitmentCoverage')}</p>
-                    <p className={`text-sm font-semibold ${color}`}>{covPct.toFixed(1)}%</p>
-                  </div>
-                  <div className="h-3 bg-subtle rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${covPct < 30 ? 'bg-danger-solid' : covPct < 60 ? 'bg-warning-solid' : 'bg-success-solid'}`}
-                      style={{ width: `${Math.min(covPct, 100)}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-xs text-muted mt-1">
-                    <span>0%</span>
-                    <span>{t('expenses.targetCoverage')}</span>
-                    <span>100%</span>
-                  </div>
-                </div>
-
-                {/* Cost breakdown */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="bg-surface border border-edge rounded-xl p-4">
-                    <p className="text-xs text-muted">{t('expenses.onDemandCost30d')}</p>
-                    <p className="text-xl font-semibold text-primary mt-1">{fmtMoney(d.on_demand_cost)}</p>
-                  </div>
-                  <div className="bg-surface border border-edge rounded-xl p-4">
-                    <p className="text-xs text-muted">{t('expenses.commitmentCost30d')}</p>
-                    <p className="text-xl font-semibold text-success mt-1">{fmtMoney(d.commitment_cost)}</p>
-                  </div>
-                  <div className="bg-surface border border-accent/60 rounded-xl p-4">
-                    <p className="text-xs text-muted">{t('expenses.potentialSavings')}</p>
-                    <p className="text-xl font-semibold text-accent mt-1">{fmtMoney(d.potential_savings)}</p>
-                    <p className="text-xs text-muted mt-1">{t('expenses.savingsHint')}</p>
-                  </div>
-                </div>
-
-                <div className="bg-surface border border-edge rounded-xl p-5">
-                  <ResponsiveContainer width="100%" height={200}>
-                    <PieChart>
-                      <Pie isAnimationActive={false}
-                        data={[
-                          { name: t('expenses.onDemand'), value: d.on_demand_cost },
-                          { name: t('expenses.reservedSp'), value: d.commitment_cost },
-                        ]}
-                        dataKey="value" cx="50%" cy="50%" outerRadius={80} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                        labelLine={false}
-                      >
-                        <Cell fill={chartColors.danger} />
-                        <Cell fill={chartColors.green} />
-                      </Pie>
-                      <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), '']} contentStyle={tooltipStyle} />
-                      <Legend wrapperStyle={{ color: 'rgb(var(--text-muted))', fontSize: 12 }} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-              </>
-            )
-          })()}
-        </div>
+      {!reportFailed && activeTab === 'RI Coverage' && (riLoading
+        ? <div className="skeleton h-36" role="status" aria-label={t('common.loading')} />
+        : <CommitmentReport report={riData?.data} />
       )}
 
       {/* ── By Tag ───────────────────────────────────────────────────────── */}

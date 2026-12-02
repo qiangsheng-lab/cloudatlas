@@ -884,72 +884,70 @@ pub async fn export_expenses(
 
 // ─── ri_coverage ──────────────────────────────────────────────────────────────
 
+#[derive(Deserialize)]
+pub struct CommitmentQuery {
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+    cloud_account_id: Option<Uuid>,
+    basis: Option<String>,
+    resource_type: Option<String>,
+    cloud_region: Option<String>,
+    pool_id: Option<Uuid>,
+    service_name: Option<String>,
+    q: Option<String>,
+}
+
 pub async fn ri_coverage(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(org_id): Path<Uuid>,
+    Query(q): Query<CommitmentQuery>,
 ) -> AppResult<Json<Value>> {
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
-
-    let row = sqlx::query(
-        r#"SELECT
-               COUNT(*) FILTER (WHERE resource_type::text = 'reserved_instance') AS ri_count,
-               COUNT(*) FILTER (WHERE resource_type::text = 'savings_plan')       AS sp_count,
-               COUNT(*) FILTER (WHERE resource_type::text IN ('instance','rds_instance')) AS compute_count,
-               COALESCE(SUM(cost::float8) FILTER (WHERE resource_type::text IN ('instance','rds_instance')), 0) AS on_demand_cost,
-               COALESCE(SUM(cost::float8) FILTER (WHERE resource_type::text IN ('reserved_instance','savings_plan')), 0) AS commitment_cost
-           FROM expenses
-           WHERE organization_id = $1
-             AND currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id = $1), 'USD')
-             AND date >= CURRENT_DATE - INTERVAL '30 days'"#,
+    use crate::middleware::rbac::{require_permission, Permission};
+    require_permission(&state.db, user_id, org_id, Permission::ViewExpenses).await?;
+    let end = q.end_date.unwrap_or_else(|| Utc::now().date_naive());
+    let start = q
+        .start_date
+        .or_else(|| end.checked_sub_signed(Duration::days(29)))
+        .ok_or_else(|| AppError::Validation("Invalid period".into()))?;
+    if start > end {
+        return Err(AppError::Validation(
+            "Start date must precede end date".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM cloud_accounts WHERE organization_id=$1 AND ($2::uuid IS NULL OR id=$2)",
     )
     .bind(org_id)
-    .fetch_one(&state.db)
+    .bind(q.cloud_account_id)
+    .fetch_all(&mut *tx)
     .await?;
-
-    let ri_count: i64 = row.try_get("ri_count").unwrap_or(0);
-    let sp_count: i64 = row.try_get("sp_count").unwrap_or(0);
-    let compute_count: i64 = row.try_get("compute_count").unwrap_or(0);
-    let on_demand_cost: f64 = row.try_get("on_demand_cost").unwrap_or(0.0);
-    let commitment_cost: f64 = row.try_get("commitment_cost").unwrap_or(0.0);
-
-    let total = compute_count + ri_count + sp_count;
-    let coverage_pct = if total > 0 {
-        (ri_count + sp_count) as f64 / total as f64 * 100.0
-    } else {
-        0.0
-    };
-
-    Ok(Json(json!({
-        "data": {
-            "ri_count":          ri_count,
-            "sp_count":          sp_count,
-            "total_instances":   compute_count,
-            "coverage_pct":      (coverage_pct * 100.0).round() / 100.0,
-            "on_demand_cost":    on_demand_cost,
-            "commitment_cost":   commitment_cost,
-            "potential_savings": ((on_demand_cost * 0.35) * 100.0).round() / 100.0,
-        }
-    })))
-}
-
-/// GET /api/v1/orgs/{org_id}/showback
-///
-/// Showback/Chargeback allocation report.
-/// Returns cost breakdown by pool (with cost-center ownership) and by cost center
-/// over the last 30 days, including each bucket's share of total org spend.
-/// Intended for finance teams doing internal chargeback to business units.
-pub async fn showback_report(
-    State(state): State<AppState>,
-    Extension(claims): Extension<Claims>,
-    Path(org_id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    let user_id = claims.user_id()?;
-    ensure_org_member(&state.db, org_id, user_id).await?;
-
-    let report = super::reporting::showback(&state.db, org_id).await?;
-    Ok(Json(json!({ "data": report })))
+    if q.cloud_account_id.is_some() && ids.is_empty() {
+        return Err(AppError::Forbidden(
+            "Financial read access required for this account".into(),
+        ));
+    }
+    let dimension_filtered = q.resource_type.is_some()
+        || q.cloud_region.is_some()
+        || q.pool_id.is_some()
+        || q.service_name.is_some()
+        || q.q.is_some_and(|q| !q.trim().is_empty());
+    let report = super::commitments::report(
+        &mut tx,
+        &ids,
+        start,
+        end,
+        dimension_filtered,
+        q.basis.as_deref(),
+    )
+    .await?;
+    Ok(Json(report))
 }
 
 // ─── raw_expenses_by_resource ────────────────────────────────────────────────

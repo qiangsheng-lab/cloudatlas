@@ -1,3 +1,5 @@
+import { useAssignments } from '../features/showback/ledger'
+import { billingDateRange } from '../lib/billingDates'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Input, InputArea } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -193,7 +195,9 @@ export default function CostCenters() {
 
   // ── Business capabilities (T17) ──
   const [showCapModal, setShowCapModal] = useState(false)
-  const [capForm, setCapForm] = useState({ name: '', description: '', cost_center_id: '' })
+  const blankCapability = () => ({ name: '', description: '', cost_center_id: '', service_id: '', effective_from: billingDateRange(null).endDate })
+  const [capForm, setCapForm] = useState(blankCapability)
+  const assignmentOptions = useAssignments(orgId, showCapModal)
   const [capError, setCapError] = useState('')
 
   const { data: capabilities = [] } = useQuery<BusinessCapability[]>({
@@ -211,11 +215,14 @@ export default function CostCenters() {
         name: capForm.name.trim(),
         description: capForm.description.trim() || undefined,
         cost_center_id: capForm.cost_center_id || undefined,
+        ...(capForm.service_id && { service_id: capForm.service_id, effective_from: capForm.effective_from }),
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['business-capabilities', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['showback', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['showback-assignments', orgId] })
       setShowCapModal(false)
-      setCapForm({ name: '', description: '', cost_center_id: '' })
+      setCapForm(blankCapability())
       setCapError('')
     },
     onError: (err: any) => setCapError(err?.response?.data?.error?.message ?? t('costCenters.capCreateFailed')),
@@ -419,7 +426,7 @@ export default function CostCenters() {
           <Button
             variant="primary"
             onClick={() => {
-              setCapForm({ name: '', description: '', cost_center_id: '' })
+              setCapForm(blankCapability())
               setCapError('')
               setShowCapModal(true)
             }}
@@ -518,6 +525,15 @@ export default function CostCenters() {
                   ]}
                 />
               </div>
+              <SelectField label={t('showbackLedger.service')} value={capForm.service_id}
+                disabled={assignmentOptions.isPending || assignmentOptions.isError}
+                onValueChange={service_id => setCapForm({ ...capForm, service_id })}
+                items={[{ value: '', label: t('showbackLedger.noService') },
+                  ...(assignmentOptions.data?.services || []).map(s => ({ value: s.id, label: s.name }))]} />
+              {assignmentOptions.isError && <Button type="button" onClick={() => void assignmentOptions.refetch()}>
+                {t('showbackLedger.retryServices')}</Button>}
+              {capForm.service_id && <Input label={t('showbackLedger.effectiveFrom')} type="date" required
+                value={capForm.effective_from} onChange={e => setCapForm({ ...capForm, effective_from: e.target.value })} />}
               {capError && (
                 <div className="p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm">{capError}</div>
               )}

@@ -254,6 +254,9 @@ async fn map_service(state: &AppState, org: Uuid, center: Uuid, ci: Uuid, name: 
     .fetch_one(&state.db)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO showback_assignments(organization_id,service_id,cost_center_id,effective_from,source)
+                 VALUES ($1,$2,$3,CURRENT_DATE-30,'manual')")
+        .bind(org).bind(service).bind(center).execute(&state.db).await.unwrap();
     sqlx::query("INSERT INTO service_cis (service_id, ci_id) VALUES ($1,$2)")
         .bind(service)
         .bind(ci)
@@ -490,3 +493,12 @@ async fn reports_scope_accounts_deduplicate_ownership_and_reconcile_gaps() {
     assert_eq!(body["data"]["resource_count"], 1);
     cleanup(&state, org, user).await;
 }
+
+#[path = "support/showback_settlement.rs"]
+mod showback_settlement;
+
+#[path = "support/commitment_evidence.rs"]
+mod commitment_evidence;
+
+#[path = "support/cur_invoices.rs"]
+mod cur_invoices;

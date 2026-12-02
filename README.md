@@ -32,7 +32,7 @@ The console offers **English / 中文**, responsive navigation, and coordinated 
 
 - **Service costs with supporting evidence.** Follow cloud billing through resource and CI links, review shared-resource allocation, and see which costs still need attribution.
 - **One Rust binary and one PostgreSQL database.** Start the self-hosted stack with Docker Compose.
-- **Cost and resource optimization.** Review idle resources, sizing recommendations, storage cleanup, commitment coverage, security findings, and Kubernetes usage.
+- **Cost and resource optimization.** Review idle resources, rightsizing, storage cleanup, security findings, and Kubernetes usage. Cost Explorer shows Reserved Instances and Savings Plans coverage and utilization when supported by complete AWS billing evidence.
 - **Self-hosted, bilingual EN/中文, Apache-2.0** — your billing data stays on your infrastructure.
 
 ---
@@ -59,12 +59,12 @@ The console offers **English / 中文**, responsive navigation, and coordinated 
 | 🏦 **Multi-Cloud Billing** | Import AWS, Alibaba Cloud, and mock billing. Alibaba Cloud service views can use supported subscription amortization alongside billed amounts. |
 | **Service Cost** | Review billed and service-period costs by service, deployment, or catalog hierarchy. Trace direct, shared, and eligible ACK allocations and inspect coverage gaps. |
 | 💰 **Cost Pools & Budgets** | Hierarchical resource pools with budget tracking and alerts |
-| 📊 **Cost Map** | Treemap, world map, unit economics, and budget matrix views |
+| 📊 **Cost Map** | Interactive 2D world map with provider and region filters, treemap, unit economics, and budget matrix |
 | 📈 **Forecasting** | 14-point linear regression 30-day spend projections |
 | 🏷️ **Tagging Policies** | Tag enforcement and cost allocation by tag |
 | 🧾 **Showback / Chargeback** | Cost allocation reports by pool and business capability |
-| 📅 **Power Schedules** | Scheduled inventory checks for planned start/stop actions |
-| 🎯 **Recommendations** | 25+ detection modules: idle, orphan, rightsizing, RI/savings-plan coverage, security — with savings estimates |
+| 📅 **Power Schedules** | Scheduled inventory previews for planned start/stop actions, with match counts and failure status |
+| 🎯 **Recommendations** | Idle and orphaned resources, rightsizing, storage cleanup and security findings |
 | ⚠️ **Anomaly Detection** | Rolling-baseline spend anomaly alerts |
 | 🪣 **Object Storage** | Bucket inventory, CMDB ownership, cost reconciliation and evidence-based duplicate analysis. [Inventory formats and allocation](docs/object-storage.md) |
 | 📤 **BI Export** | Recurring CSV/JSON exports of expenses, resources, and recommendations for external BI tools |

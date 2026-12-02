@@ -549,7 +549,8 @@ pub async fn create_ci(
     }
 
     // T2: composite + single-field unique constraints.
-    super::validation::check_unique_constraints(&state.db, org_id, body.ci_type_id, &meta, None)
+    let mut tx = super::reconciliation::manual_write(&state.db, org_id, body.ci_type_id).await?;
+    super::validation::check_unique_constraints_on(&mut tx, org_id, body.ci_type_id, &meta, None)
         .await?;
 
     let ci = sqlx::query_as::<_, Ci>(sqlx::AssertSqlSafe(&*format!(
@@ -581,7 +582,7 @@ pub async fn create_ci(
     .bind(&meta)
     .bind(&tags)
     .bind(now)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         if e.to_string().contains("unique") || e.to_string().contains("duplicate") {
@@ -590,6 +591,8 @@ pub async fn create_ci(
             AppError::Database(e)
         }
     })?;
+
+    tx.commit().await?;
 
     write_audit_log(
         &state.db,
@@ -753,17 +756,18 @@ pub async fn update_ci(
         None
     };
 
+    let mut tx = super::reconciliation::manual_write(&state.db, org_id, old.ci_type_id).await?;
     // T1: attribute validation on full meta replacement.
     if let Some(ref new_meta) = body.meta {
-        let attr_defs = super::validation::load_attr_defs(&state.db, old.ci_type_id).await?;
+        let attr_defs = super::validation::load_attr_defs_on(&mut tx, old.ci_type_id).await?;
         if let Err(errors) =
             super::validation::validate_meta_update(&attr_defs, &old.meta, new_meta)
         {
             return Err(super::validation::validation_error(errors));
         }
         // T2: unique constraints (excluding this CI).
-        super::validation::check_unique_constraints(
-            &state.db,
+        super::validation::check_unique_constraints_on(
+            &mut tx,
             org_id,
             old.ci_type_id,
             new_meta,
@@ -810,9 +814,11 @@ pub async fn update_ci(
     .bind(body.remove_parent.unwrap_or(false))
     .bind(now)
     .bind(edit_base)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| if edit_base.is_some() { AppError::Conflict("Attributes changed; reload and retry".into()) } else { AppError::NotFound("CI not found".into()) })?;
+
+    tx.commit().await?;
 
     write_audit_log(
         &state.db,
@@ -2376,27 +2382,6 @@ pub async fn list_ci_object_associations(
     Ok(Json(json!({ "data": data, "total": data.len() })))
 }
 
-/// Audit helper used by the CSV import path (T7) — one create entry per row.
-pub(crate) async fn audit_import_row(
-    db: &sqlx::PgPool,
-    org_id: Uuid,
-    user_id: Option<Uuid>,
-    ci_id: Uuid,
-    ci_name: &str,
-) {
-    let _ = sqlx::query(
-        r#"INSERT INTO ci_audit_logs (id, ci_id, organization_id, user_id, operation, field_changes, source, created_at)
-           VALUES ($1, $2, $3, $4, 'create', $5, 'bulk_import', NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(ci_id)
-    .bind(org_id)
-    .bind(user_id)
-    .bind(json!({ "name": ci_name, "via": "csv_import" }))
-    .execute(db)
-    .await;
-}
-
 // ─── CI Full-text Search (T8) ────────────────────────────────────────────────
 
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
@@ -2653,8 +2638,9 @@ pub async fn batch_update_cis(
             }
             None => old.meta.clone(),
         };
+        let mut tx = super::reconciliation::manual_write(&state.db, org_id, old.ci_type_id).await?;
         if body.meta_patch.is_some() {
-            let attr_defs = super::validation::load_attr_defs(&state.db, old.ci_type_id).await?;
+            let attr_defs = super::validation::load_attr_defs_on(&mut tx, old.ci_type_id).await?;
             if let Err(errors) =
                 super::validation::validate_meta_update(&attr_defs, &old.meta, &effective_meta)
             {
@@ -2664,8 +2650,8 @@ pub async fn batch_update_cis(
                 continue;
             }
             // T2 unique constraints (excluding this CI).
-            if let Err(e) = super::validation::check_unique_constraints(
-                &state.db,
+            if let Err(e) = super::validation::check_unique_constraints_on(
+                &mut tx,
                 org_id,
                 old.ci_type_id,
                 &effective_meta,
@@ -2708,7 +2694,7 @@ pub async fn batch_update_cis(
         .bind(body.lifecycle_state.as_deref())
         .bind(body.pool_id)
         .bind(Utc::now())
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await
         {
             Ok(Some(c)) => c,
@@ -2723,6 +2709,8 @@ pub async fn batch_update_cis(
                 continue;
             }
         };
+
+        tx.commit().await?;
 
         let field_changes = json!({
             "batch_update": {

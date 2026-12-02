@@ -624,4 +624,52 @@ async fn financial_read_spans_granted_accounts_and_revokes_independently() {
             .len(),
         2
     );
+    // AWS billing evidence is available through financial grants for the source account.
+    let aws: Uuid = sqlx::query_scalar(
+        "INSERT INTO cloud_accounts(organization_id,name,provider,credentials_enc)
+         VALUES ($1,'AWS CUR source','aws','') RETURNING id",
+    )
+    .bind(prod)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let invoices = format!("{expenses}/cur-invoices?cloud_account_id={aws}&month=2026-10");
+    let coverage = format!(
+        "{expenses}/ri-coverage?start_date=2026-10-01&end_date=2026-10-31&cloud_account_id={aws}&currency=USD&basis=cur"
+    );
+    get(&app, &token, &invoices, forbidden).await;
+    get(&app, &token, &coverage, forbidden).await;
+    let aws_grant = format!("{root}/read-grants/expense/{aws}/{viewer}");
+    assert_eq!(
+        send(&app, Method::PUT, &aws_grant, Some(&admin_token), None)
+            .await
+            .0,
+        ok
+    );
+    let catalog = get(&app, &token, &accounts, ok).await;
+    let listed = catalog["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["id"] == json!(aws))
+        .unwrap();
+    assert_eq!(listed["provider"], "aws");
+    let invoice_evidence = get(&app, &token, &invoices, ok).await;
+    assert_eq!(invoice_evidence["data"]["invoices"], json!([]));
+    let commitment_evidence = get(&app, &token, &coverage, ok).await;
+    assert_eq!(commitment_evidence["data"]["source"], "aws_cur");
+    assert_eq!(
+        commitment_evidence["data"]["sources"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    get(
+        &app,
+        &token,
+        &format!("/api/v1/orgs/{prod}/expenses"),
+        forbidden,
+    )
+    .await;
 }

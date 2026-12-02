@@ -398,7 +398,7 @@ The **Cost Explorer** (sidebar: "Cost Explorer") is the primary tool for analyzi
 | **Top Resources** | Highest-spending individual resources |
 | **Forecast** | Projected monthly spend based on current trajectory |
 | **Anomalies** | Detected cost spikes with deviation scores |
-| **RI Coverage** | Reserved Instance utilization and coverage gaps |
+| **RI Coverage** | AWS shared Linux EC2 runtime covered by RI/SP at public On-Demand rates, plus separate utilization and unused-commitment measures from complete CUR evidence |
 | **By Tag** | Spend grouped by tag key-value pairs |
 
 **Using filters**
@@ -416,10 +416,12 @@ The **Cost Map** provides four visual views of your cloud spend:
 
 | Tab | What it shows |
 |---|---|
-| **World Map** | Geographic distribution of spending; bubbles sized by cost across AWS/Azure/GCP regions with provider color coding; hover tooltips; provider bar chart; region breakdown table |
+| **World Map** | 2D map, cloud provider and region filters, region details, provider chart, and region breakdown |
 | **Treemap** | Hierarchical spending breakdown by any dimension (cloud, service, region, pool, resource type); drill-down with breadcrumb navigation; clickable top-nodes table |
 | **Unit Economics** | Per-resource-type metrics: count, total cost, daily average, cost per resource, % of total; bar chart and table |
-| **Budget Matrix** | All pools with MTD actual vs. budget; utilization bar; status badges (on track, warning, over budget, no budget) |
+| **Budget Matrix** | Actual spend against each budget in its calendar period and currency, with utilization and status |
+
+In **World Map**, select a cloud provider and region to narrow the map, provider chart, and region breakdown. Choose a map marker or a table row to open **Region details**. Entries without coordinates remain available in the breakdown.
 
 **Using the Treemap:**
 
@@ -430,18 +432,19 @@ The **Cost Map** provides four visual views of your cloud spend:
 
 ### 7.3 Showback
 
-The **Showback** page generates allocation reports that attribute costs to internal teams for cross-charge reporting.
+Open **Showback** for a rolling 30-day view, or select a calendar month. The pool and cost-center views each reconcile to the report total. Multiple paths to the same center count once. Spend with conflicting centers stays unallocated.
 
-1. Go to **Showback** in the sidebar.
-2. The report breaks down the last 30 days of spend by:
-   - **Pool allocation** — each pool's share of total spend
-   - **Cost center allocation** — via business capabilities → services → CIs → expenses join
-3. View `allocation_pct` per bucket and unallocated cost summary.
-4. Export to CSV to share with finance.
+In **Showback**, a finance manager can select a service and cost center and set the first billing date for the assignment. Service and cost-center IDs identify the relationship across renames. A later effective date moves subsequent expenses to the new center. At upgrade, a uniquely matching legacy service and capability retain their cutover attribution for existing bills. The assignment history labels this inferred baseline.
+
+Close a completed month to issue a numbered snapshot of the report, applied rules and adjustments. Reopen with a reason to prepare a correction. Prior issued versions remain available in the month selector. To record a later refund, select its posting month, enter a negative adjustment and reference the original month and supporting document. Check that the refund has not already been included in the imported bill.
 
 ### 7.4 Budgets & Quotas
 
 The **Budgets & Quotas** page consolidates pool budgets, alert rules, and spending quotas. In a workspace with several organizations, select the organization in **Resource scope for this operation** before reviewing or changing its budgets.
+
+The matrix and both alert editors use the selected budget ID, original budget currency and inclusive calendar period. Monthly, quarterly and annual budgets start on their calendar boundary. The actual amount stops at the evaluation date. Crossing a configured threshold opens an alert episode. Repeated manual or scheduled evaluations of that breach share one event. Recovery closes the episode and a subsequent breach can open another.
+
+A pool limit with a malformed legacy organization currency stays stored but has no budget total in the matrix. Set the organization currency to a three-letter code, then save the pool limit to activate it. Existing budgets with their own currency keep their original amounts and periods.
 
 **Summary cards:**
 
@@ -860,9 +863,9 @@ From any CI, click **Impact Analysis** to see all CIs that depend on it (downstr
 
 ### 9.6 Relationship Overview and CI Topology
 
-In a linked workspace, **Relationship Overview** and **CI Topology** start with the shared relationship overview. Filter recorded connections by business, logical service, environment, or source account. Where available, **Model and instance tools** opens the organization-scoped tools for the sidebar entry you selected.
+In a linked workspace, open **Relationship Overview** to filter recorded connections by business, logical service, environment, or source account. Use the available management links to inspect the CI model or work in an organization scope.
 
-In an organization scope, use **Relationship Overview** to inspect CI models and their relationships, or **CI Topology** for instance-level links and the CI tree. For application-oriented relationships, start from **Services** and select the deployment or open **Manage deployments**.
+Open **CI Topology** to inspect instance relationships. Choose the organization under **Resource scope for this operation** if asked, then select a starting CI. Filter its two-dimensional relationship graph by relationship type and select a CI or connection for details. Switch to **Relationship list** for tabular evidence or **Hierarchy tree** for parent-child relationships. For application deployments, start from **Services**.
 
 ### 9.7 Service Templates
 
@@ -882,29 +885,16 @@ In an organization scope, use **Relationship Overview** to inspect CI models and
 
 **Using templates:**
 
-Templates serve as blueprints when creating new services — the template defines which CI types should be included and their roles, ensuring consistency across similar services.
+Templates serve as blueprints when creating new services — the template defines which CI types should be included and their roles, ensuring consistency across similar services. To compare expected listeners with evidence from a Linux host, use the [signed process inventory guide](cmdb-process-inventory.md).
 
 ### 9.8 CI Import
 
 **CI Import** allows bulk-importing configuration items into the CMDB using CSV data.
 
-**Import workflow:**
-
-1. Go to **CI Import** in the sidebar.
-2. Set **default values**:
-   - Default CI type (applied to all rows unless overridden)
-   - Default lifecycle state (e.g., `active`)
-3. Provide CSV data:
-   - **Paste** CSV directly into the text area, or
-   - **Upload** a `.csv` file, or
-   - Click **Load example** to see the expected format
-4. Click **Parse** to preview the first 10 rows.
-5. Review the preview table for correctness.
-6. Click **Import** (up to 500 CIs per batch).
-7. Review the import result summary:
-   - **Created** — successfully imported CIs
-   - **Skipped** — duplicates or already-existing CIs
-   - **Errors** — rows that failed validation with per-row error details
+1. Select the target CI type and download its CSV template. The importer accepts up to 1,000 rows per file.
+2. For repeat imports, supply a stable `source_id` column and enter the same **CSV source name** each time. A CloudAtlas `ci_id`, an account/resource ID pair or a complete model unique key can identify an existing CI.
+3. Choose whether to skip or update existing CIs and upload the file. A name-only candidate or conflicting stable matches go to identity review. Inspect the row results and follow the review link.
+4. In **External CMDB → Identity review**, compare the source observation and candidate accounts. Link to an existing CI, create a separate CI when permitted, or ignore the observation. Record a reason. The decisions appear in the review history.
 
 ### 9.9 Inventory Stats
 
@@ -953,9 +943,11 @@ The **CMDB Audit Log** records every create, update, and delete operation on CIs
    - **Config** — provider-specific JSON (endpoint, credentials, mapping), validated on save
 3. Save.
 
-**Running discovery:**
+**Pulling and reconciling records**
 
-Click **Run Discovery** to scan your active cloud accounts and reconcile discovered CIs against external systems. The result banner reports the discovery status and the number of active accounts processed.
+Preview a pull with **Dry run**, then use **Sync now**. Remote object identifiers are scoped to the connection and CI type. When the remote inventory provides the CloudAtlas cloud-account UUID and a native resource identifier, map both via `field_mapping.cloud_account_id` and `field_mapping.cloud_resource_id`. Otherwise, configure model unique attributes or review a potential match. Legacy identifiers without established source ownership require review. Inspect pending records in **Identity review** and choose the candidate by its stable identifiers.
+
+Under **Field authority by CI type**, select the source for a managed field. The default policy preserves manual corrections across refreshes. Explicitly assigning an external or named CSV source lets that source supply the effective value on its next import. Both the incoming observation and the stored value remain inspectable. Authorized CMDB managers can open **Source evidence and field ownership** in a CI's details to see observations, effective field sources and decision history.
 
 | Provider | Typical use |
 |---|---|
@@ -1093,12 +1085,12 @@ Click **Evaluate Now** to trigger on-demand evaluation of all active policies. N
 
 ### 10.7 Power Schedules
 
-Power schedules evaluate inventory for planned start and stop actions. Cloud resources keep their current power state.
+Power schedules preview active inventory for a planned start or stop. The preview records a count. Cloud resources retain their power state.
 
 1. Open **Power Schedules** and select **New Schedule**.
-2. Enter a name and timezone, then save.
-3. Expand **Triggers**, enter a cron expression, choose **Start** or **Stop** as the planned action, and select **Add Trigger**.
-4. Check the trigger's **Last Run** and **Next Run** timestamps.
+2. Enter a name and timezone. You can filter by a tag such as `tag:env=dev` or a JSON filter such as `{"resource_type":"instance","tags":{"env":"dev"}}`. A blank filter includes all active resources in the selected organization.
+3. Expand **Triggers** and select **Preview matches** for an existing trigger, or enter a five-field cron expression and select **Add Trigger**. For example, `0 20 * * 1-5` previews weekday inventory at 20:00 in the selected timezone.
+4. Check **Last preview** for the match count or failure reason and **Next preview** for the next due time. Older timestamps without a recorded result show an unknown outcome.
 
 ### 10.8 Apply Rules
 
@@ -1210,7 +1202,7 @@ The page displays cost centers in a nested tree with indentation. Each row shows
    - **Description**: Purpose of this cost center
 3. Save.
 
-Cost centers are used in the [Showback](#73-showback) report to allocate costs to business units via the chain: business capabilities → services → CIs → expenses.
+Use [Showback](#73-showback) to assign a service to a cost center from an effective billing date. A business capability can optionally link to a service by ID.
 
 ### 11.4 Alerts
 
@@ -1642,12 +1634,16 @@ flowchart LR
 
 ### Import and retry behavior
 
-Every input billing line contributes to its resource/day group; the provider details remain in `raw_expenses.cloud_specific.line_items`. Re-importing replaces the group's amount rather than appending duplicates, and aggregation retries even when no new source groups arrive. Processed counts represent daily resource groups, not provider line-item counts. Missing exchange rates fail the import before mislabeled costs are stored. AWS coverage depends on the selected CUR object.
+Every input billing line contributes to its resource/day group; the provider details remain in `raw_expenses.cloud_specific.line_items`. Re-importing replaces the group's amount rather than appending duplicates, and aggregation retries even when no new source groups arrive. Processed counts represent daily resource groups, not provider line-item counts. Missing exchange rates fail the import before mislabeled costs are stored. For legacy AWS CUR in S3, the requested days select billing months. Configure the bucket and prefix. When the prefix contains more than one report, select a specific `report_name`. The importer pins the current monthly manifest, reads every listed CSV shard (plain, gzip or zip) and publishes all requested months together. An incomplete import preserves the last published version. A revised report replaces prior rows, including fees, credits, refunds and removed items.
+
+On **Cost Explorer → Overview**, select an AWS account, open **AWS invoice reconciliation** and choose the billing month. The same report is available on **Billing Import** for accounts visible there. A financial reader sees the month’s latest attempt, last complete assembly, shard count and original-currency sums by payer and invoice. The signed total sums `lineItem/UnblendedCost`; usage charges show the subset for Usage, DiscountedUsage and SavingsPlanCoveredUsage. Compare the signed total with the provider invoice. Months imported before manifest tracking need a fresh complete import to supply these figures.
+
+On **Cost Explorer → RI Coverage**, coverage and utilization have different denominators. For eligible shared Linux EC2 BoxUsage, coverage weights covered and eligible charges by their public On-Demand cost. Savings Plans utilization uses purchased and used commitments on recurring fee lines. EC2 RI utilization uses entitlement and unused hours over whole billing months. Check the account, dates, source version and original currency on each result. Missing fields, unsupported sources and incomplete periods show their reason.
 
 Discovery writes the CI and resource projection in one transaction. A failed projection is reported as a failed job, not an update. Re-discovery preserves additional CI metadata and managed lifecycle states. Discovery and billing serialize their cost projections per account using PostgreSQL transaction locks. When observed jobs finish, the UI invalidates affected workspace data, including CMDB, resources, dashboards and allocation reports.
 
 ### Allocation rules and existing data
 
-Pool and cost-center views reconcile **independently** to total spend; never add the two views together. Cost-center ownership follows **Cost Center → Business Capability → same-named Service → CI → account-scoped bill**. Multiple paths to the same center count once. Conflicting centers leave the resource unallocated and surface its ambiguous cost for review. Deleted services and CIs do not participate.
+Pool and cost-center views reconcile **independently** to total spend; never add the two views together. Cost-center ownership follows the effective-dated service assignment, CI binding and account-scoped billing identity. Multiple paths to one center count once. Conflicting centers remain unallocated. Live reports use active service/CI bindings. Issued monthly snapshots preserve the result even when these bindings subsequently change.
 
 These changes do not automatically modify historical bills or cloud resources. If previous imports discarded additional daily line items, re-import the relevant original billing period after checking the workspace currency and exchange rates. Changing currency alone does not convert historical data. Source data that was never stored cannot be reconstructed locally.

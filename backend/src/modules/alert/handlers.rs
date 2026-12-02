@@ -58,8 +58,8 @@ pub async fn list_alerts(
 
     let rows = sqlx::query(
         r#"SELECT ba.id, ba.budget_id, ba.alert_type::text, ba.threshold::float8,
-                  b.pool_id,
-                  ba.is_active, ba.last_triggered_at, ba.created_at
+                  b.pool_id, b.name AS budget_name, b.currency::text AS currency, b.period::text AS period,
+                  ba.is_active, ba.last_triggered_at, ba.created_at, ba.description
            FROM budget_alerts ba
            JOIN budgets b ON b.id = ba.budget_id
            WHERE ba.organization_id = $1
@@ -88,6 +88,10 @@ pub async fn list_alerts(
             json!({
                 "id":               r.try_get::<Uuid, _>("id").ok(),
                 "budget_id":        r.try_get::<Uuid, _>("budget_id").ok(),
+                "budget_name":      r.get::<String, _>("budget_name"),
+                "currency":         r.get::<String, _>("currency"),
+                "description":      r.get::<Option<String>, _>("description"),
+                "period":           r.get::<String, _>("period"),
                 "pool_id":          r.try_get::<Option<Uuid>, _>("pool_id").unwrap_or(None),
                 "alert_type":       r.try_get::<String, _>("alert_type").unwrap_or_default(),
                 "threshold":        r.try_get::<f64, _>("threshold").unwrap_or(0.0),
@@ -101,6 +105,19 @@ pub async fn list_alerts(
     Ok(Json(
         json!({ "data": data, "meta": page_meta_json(total, &bounds) }),
     ))
+}
+
+fn validate_threshold(value: f64, kind: &str) -> AppResult<()> {
+    if !value.is_finite()
+        || value < 0.0001
+        || value >= 1e14
+        || (kind == "percentage" && value > 100.0)
+    {
+        return Err(AppError::Validation(
+            "Choose a positive threshold (up to 100 for percentage alerts)".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn create_alert(
@@ -119,50 +136,41 @@ pub async fn create_alert(
         ));
     }
 
-    // Resolve the watched budget: explicit budget_id wins; otherwise fall back
-    // to the pool's active budget (the UI selects pools, not budgets).
-    let budget_id = if let Some(bid) = body.budget_id {
-        let budget = sqlx::query("SELECT id FROM budgets WHERE id = $1 AND organization_id = $2")
-            .bind(bid)
-            .bind(org_id)
-            .fetch_optional(&state.db)
-            .await?;
-        if budget.is_none() {
-            return Err(AppError::NotFound("Budget not found".into()));
-        }
-        bid
-    } else if let Some(pid) = body.pool_id {
-        let budget = sqlx::query(
-            "SELECT id FROM budgets WHERE pool_id = $1 AND organization_id = $2 AND is_active ORDER BY created_at DESC LIMIT 1",
+    validate_threshold(body.threshold, &alert_type)?;
+    // Older clients specify a pool. Only resolve an unambiguous active budget.
+    let budget_id = match (body.budget_id, body.pool_id) {
+        (Some(id), pool) => sqlx::query_scalar::<_, Uuid>(
+            "SELECT b.id FROM budgets b LEFT JOIN pools p ON p.id=b.pool_id AND p.organization_id=b.organization_id
+             WHERE b.id=$1 AND b.organization_id=$2 AND b.is_active AND b.amount>0
+               AND ($3::uuid IS NULL OR b.pool_id=$3) AND (b.pool_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))",
         )
-        .bind(pid)
-        .bind(org_id)
-        .fetch_optional(&state.db)
-        .await?;
-        match budget {
-            Some(row) => row.try_get::<Uuid, _>("id").unwrap_or_default(),
-            None => {
-                return Err(AppError::Validation(
-                    "Pool has no active budget — create a budget on the pool first".into(),
-                ))
+        .bind(id).bind(org_id).bind(pool).fetch_optional(&state.db).await?
+        .ok_or_else(|| AppError::NotFound("Active budget not found".into()))?,
+        (None, Some(pool)) => {
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT b.id FROM budgets b JOIN pools p ON p.id=b.pool_id AND p.organization_id=b.organization_id
+                 WHERE b.organization_id=$1 AND b.pool_id=$2 AND b.is_active AND b.amount>0 AND p.deleted_at IS NULL LIMIT 2",
+            ).bind(org_id).bind(pool).fetch_all(&state.db).await?;
+            match ids.as_slice() {
+                [id] => *id,
+                [] => return Err(AppError::Validation("Pool has no active budget".into())),
+                _ => return Err(AppError::Validation("Select a budget_id for this pool".into())),
             }
         }
-    } else {
-        return Err(AppError::Validation(
-            "Either budget_id or pool_id is required".into(),
-        ));
+        _ => return Err(AppError::Validation("Select a budget".into())),
     };
 
     let id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO budget_alerts (id, budget_id, organization_id, alert_type, threshold)
-           VALUES ($1, $2, $3, $4::budget_alert_type, $5)"#,
+        r#"INSERT INTO budget_alerts (id, budget_id, organization_id, alert_type, threshold, description)
+           VALUES ($1, $2, $3, $4::budget_alert_type, $5, $6)"#,
     )
     .bind(id)
     .bind(budget_id)
     .bind(org_id)
     .bind(&alert_type)
     .bind(body.threshold)
+    .bind(body.description.as_deref())
     .execute(&state.db)
     .await?;
 
@@ -190,14 +198,20 @@ pub async fn update_alert(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    if let Some(ref t) = body.alert_type {
-        if t != "absolute" && t != "percentage" {
-            return Err(AppError::Validation(
-                "alert_type must be 'absolute' or 'percentage'".into(),
-            ));
-        }
+    let mut tx = state.db.begin().await?;
+    let current = sqlx::query_as::<_, (String, f64)>(
+        "SELECT alert_type::text, threshold::float8 FROM budget_alerts WHERE id=$1 AND organization_id=$2 FOR UPDATE",
+    ).bind(alert_id).bind(org_id).fetch_optional(&mut *tx).await?
+     .ok_or_else(|| AppError::NotFound("Alert not found".into()))?;
+    let kind = body
+        .alert_type
+        .as_deref()
+        .unwrap_or(&current.0)
+        .to_lowercase();
+    if !matches!(kind.as_str(), "percentage" | "absolute") {
+        return Err(AppError::Validation("Unknown alert type".into()));
     }
-
+    validate_threshold(body.threshold.unwrap_or(current.1), &kind)?;
     let row = sqlx::query(
         r#"UPDATE budget_alerts
            SET
@@ -209,12 +223,13 @@ pub async fn update_alert(
     )
     .bind(alert_id)
     .bind(org_id)
-    .bind(body.alert_type.as_deref())
+    .bind(&kind)
     .bind(body.threshold)
     .bind(body.is_active)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
+    tx.commit().await?;
     let r = row.ok_or_else(|| AppError::NotFound(format!("Alert {alert_id} not found")))?;
 
     Ok(Json(json!({
@@ -363,7 +378,7 @@ pub async fn list_alert_events(
     let rows = sqlx::query(
         r#"SELECT id, budget_alert_id, budget_id, pool_id,
                   alert_type::text, threshold::float8, actual_value::float8,
-                  message, acknowledged_at, created_at
+                  message, acknowledged_at, created_at, currency::text, threshold_amount::float8, resolved_at, period_start, period_end
            FROM alert_events
            WHERE organization_id = $1
            ORDER BY created_at DESC
@@ -380,6 +395,11 @@ pub async fn list_alert_events(
         .map(|r| {
             json!({
                 "id":                r.try_get::<Uuid, _>("id").ok(),
+                "currency":          r.get::<Option<String>, _>("currency"),
+                "period_start":      r.get::<Option<chrono::NaiveDate>, _>("period_start"),
+                "period_end":        r.get::<Option<chrono::NaiveDate>, _>("period_end"),
+                "threshold_amount":  r.get::<Option<f64>, _>("threshold_amount"),
+                "resolved_at":       r.get::<Option<chrono::DateTime<Utc>>, _>("resolved_at"),
                 "budget_alert_id":   r.try_get::<Option<Uuid>, _>("budget_alert_id").unwrap_or(None),
                 "budget_id":         r.try_get::<Option<Uuid>, _>("budget_id").unwrap_or(None),
                 "pool_id":           r.try_get::<Option<Uuid>, _>("pool_id").unwrap_or(None),
@@ -414,139 +434,15 @@ pub async fn evaluate_alerts(
     let user_id = claims.user_id()?;
     ensure_org_member(&state.db, org_id, user_id).await?;
 
-    // Fetch all active alerts joined to their budget + pool for this org
-    let alerts = sqlx::query(
-        r#"SELECT
-               ba.id          AS alert_id,
-               ba.budget_id,
-               ba.alert_type::text,
-               ba.threshold::float8,
-               b.pool_id,
-               b.amount::float8    AS budget_amount,
-               b.period::text      AS budget_period
-           FROM budget_alerts ba
-           JOIN budgets b ON b.id = ba.budget_id
-           WHERE ba.organization_id = $1
-             AND ba.is_active = true"#,
+    let result = evaluate_budget_episodes(&state.db, org_id).await?;
+    Ok((StatusCode::OK, Json(json!({ "data": result }))))
+}
+
+pub(crate) async fn evaluate_budget_episodes(db: &sqlx::PgPool, org_id: Uuid) -> AppResult<Value> {
+    Ok(sqlx::query_scalar(
+        "SELECT evaluate_budget_episodes($1,(current_timestamp AT TIME ZONE 'UTC')::date)",
     )
     .bind(org_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    let mut triggered_events: Vec<Value> = Vec::new();
-    let evaluated = alerts.len();
-
-    for alert in &alerts {
-        let alert_id: Uuid = alert.try_get("alert_id").unwrap_or(Uuid::nil());
-        let budget_id: Uuid = alert.try_get("budget_id").unwrap_or(Uuid::nil());
-        let pool_id: Option<Uuid> = alert.try_get("pool_id").unwrap_or(None);
-        let alert_type: String = alert.try_get("alert_type").unwrap_or_default();
-        let threshold: f64 = alert.try_get("threshold").unwrap_or(0.0);
-        let budget_amount: f64 = alert.try_get("budget_amount").unwrap_or(0.0);
-        let budget_period: String = alert
-            .try_get("budget_period")
-            .unwrap_or_else(|_| "monthly".into());
-
-        // Determine the date window for the budget period
-        // Using a fixed set of safe constant interval strings (not user input)
-        let interval_days: i64 = match budget_period.as_str() {
-            "daily" => 1,
-            "weekly" => 7,
-            "yearly" => 365,
-            _ => 30, // monthly (default)
-        };
-
-        // Compute actual spend for this pool in the current period
-        let actual_row = if let Some(pid) = pool_id {
-            sqlx::query(
-                r#"SELECT COALESCE(SUM(cost), 0)::float8 AS actual
-                   FROM expenses
-                   WHERE organization_id = $1
-                     AND pool_id = $2
-                     AND date >= CURRENT_DATE - $3 * INTERVAL '1 day'"#,
-            )
-            .bind(org_id)
-            .bind(pid)
-            .bind(interval_days)
-            .fetch_one(&state.db)
-            .await?
-        } else {
-            sqlx::query(
-                r#"SELECT COALESCE(SUM(cost), 0)::float8 AS actual
-                   FROM expenses
-                   WHERE organization_id = $1
-                     AND date >= CURRENT_DATE - $2 * INTERVAL '1 day'"#,
-            )
-            .bind(org_id)
-            .bind(interval_days)
-            .fetch_one(&state.db)
-            .await?
-        };
-
-        let actual: f64 = actual_row.try_get("actual").unwrap_or(0.0);
-
-        // Compute the alert trigger threshold value
-        let trigger_at = match alert_type.as_str() {
-            "percentage" => budget_amount * (threshold / 100.0),
-            _ => threshold, // absolute
-        };
-
-        if actual > trigger_at {
-            let message = format!(
-                "Spend ${actual:.2} exceeded {} alert threshold ${trigger_at:.2} on budget ${budget_amount:.2}",
-                alert_type
-            );
-
-            // Insert alert event (ignore conflict so we don't spam on repeated evaluations)
-            let event_id = Uuid::new_v4();
-            sqlx::query(
-                r#"INSERT INTO alert_events
-                       (id, organization_id, budget_alert_id, budget_id, pool_id,
-                        alert_type, threshold, actual_value, message)
-                   VALUES ($1, $2, $3, $4, $5, $6::budget_alert_type, $7, $8, $9)"#,
-            )
-            .bind(event_id)
-            .bind(org_id)
-            .bind(alert_id)
-            .bind(budget_id)
-            .bind(pool_id)
-            .bind(&alert_type)
-            .bind(threshold)
-            .bind(actual)
-            .bind(&message)
-            .execute(&state.db)
-            .await?;
-
-            // Stamp last_triggered_at on the alert row
-            sqlx::query(
-                r#"UPDATE budget_alerts SET last_triggered_at = NOW()
-                   WHERE id = $1"#,
-            )
-            .bind(alert_id)
-            .execute(&state.db)
-            .await?;
-
-            triggered_events.push(json!({
-                "event_id":    event_id,
-                "alert_id":    alert_id,
-                "budget_id":   budget_id,
-                "pool_id":     pool_id,
-                "alert_type":  alert_type,
-                "threshold":   trigger_at,
-                "actual":      actual,
-                "message":     message,
-            }));
-        }
-    }
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "data": {
-                "evaluated": evaluated,
-                "triggered": triggered_events.len(),
-                "events":    triggered_events,
-            }
-        })),
-    ))
+    .fetch_one(db)
+    .await?)
 }

@@ -15,7 +15,7 @@ use crate::{
     state::AppState,
 };
 
-use super::worker;
+use super::{aws_cur::invoice_evidence, worker};
 
 async fn ensure_org_member(db: &sqlx::PgPool, org_id: Uuid, user_id: Uuid) -> AppResult<()> {
     sqlx::query("SELECT id FROM organization_members WHERE organization_id = $1 AND user_id = $2")
@@ -263,4 +263,44 @@ pub async fn upsert_exchange_rates(
     }
 
     Ok(Json(json!({ "data": { "upserted": upserted } })))
+}
+
+#[derive(Deserialize)]
+pub struct InvoiceQuery {
+    cloud_account_id: Uuid,
+    month: String,
+}
+
+/// Return the published ledger and its latest refresh status for a billing month.
+#[utoipa::path(
+    get, path = "/api/v1/orgs/{org_id}/expenses/explorer/cur-invoices", tag = "expenses",
+    params(("org_id" = Uuid, Path), ("cloud_account_id" = Uuid, Query),
+           ("month" = String, Query, description = "Billing month YYYY-MM")),
+    responses((status = 200, description = "Original-currency invoice and usage totals"),
+              (status = 403, description = "Financial read access required"),
+              (status = 404, description = "AWS account unavailable in this organization")),
+    security(("bearer_auth" = []))
+)]
+pub async fn cur_invoices(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(org_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<InvoiceQuery>,
+) -> AppResult<Json<Value>> {
+    use crate::middleware::rbac::{require_permission, Permission};
+    require_permission(
+        &state.db,
+        claims.user_id()?,
+        org_id,
+        Permission::ViewExpenses,
+    )
+    .await?;
+    let result = invoice_evidence(
+        &mut *state.db.acquire().await?,
+        org_id,
+        q.cloud_account_id,
+        &q.month,
+    )
+    .await?;
+    Ok(Json(json!({"data": result})))
 }

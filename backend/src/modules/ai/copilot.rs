@@ -248,7 +248,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "get_budget_status",
-                "description": "Per-pool budget vs month-to-date spend"
+                "description": "Budget amount and actual spend by currency and budget period"
             }
         },
         {
@@ -473,36 +473,21 @@ pub async fn execute_tool(
             json!({ "recommendations": items })
         }
         "get_budget_status" => {
-            let rows = sqlx::query(
-                r#"SELECT b.amount::float8 AS amount,
-                          COALESCE((SELECT SUM(e.cost) FROM expenses e
-                                    WHERE e.pool_id = b.pool_id
-                                      AND e.date >= date_trunc('month', CURRENT_DATE)), 0)::float8 AS spent,
-                          p.name AS pool_name
-                   FROM budgets b
-                   JOIN pools p ON p.id = b.pool_id
-                   WHERE b.organization_id = $1"#,
-            )
-            .bind(org_id)
-            .fetch_all(db)
-            .await
-            .unwrap_or_default();
-
-            let pools: Vec<Value> = rows
-                .iter()
-                .map(|r| {
-                    let amount: f64 = r.get("amount");
-                    let spent: f64 = r.get("spent");
-                    let utilization = if amount > 0.0 { spent / amount } else { 0.0 };
-                    json!({
-                        "pool": r.get::<String, _>("pool_name"),
-                        "budget": round2(amount),
-                        "spent_mtd": round2(spent),
-                        "utilization_pct": round2(utilization * 100.0),
-                    })
-                })
-                .collect();
-            json!({ "pools": pools })
+            let rows = sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object('budget_id',budget_id,'budget_name',budget_name,'pool',pool_name,
+                     'period',period,'period_start',period_start,'period_end',period_end,'currency',currency,
+                     'budget',budget,'spent_period',actual,'spent_mtd',CASE WHEN period='monthly' THEN actual END,
+                     'utilization_pct',round(actual*100/nullif(budget,0),1))
+                 FROM budget_spend_at($1,(current_timestamp AT TIME ZONE 'UTC')::date)
+                 WHERE budget_id IS NOT NULL ORDER BY budget_name,budget_id",
+            ).bind(org_id).fetch_all(db).await;
+            match rows {
+                Ok(budgets) => json!({ "pools": budgets }),
+                Err(err) => {
+                    tracing::error!(%org_id, %err, "Failed to read budget status");
+                    json!({ "error": "Budget status unavailable" })
+                }
+            }
         }
         "get_anomalies" => {
             let days = args

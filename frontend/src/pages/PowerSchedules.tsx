@@ -55,6 +55,27 @@ function CronHint({ expr }: { expr: string }) {
   return <span className="text-xs text-muted">{t('powerSchedules.cronExample')}</span>
 }
 
+function filterText(filter: PowerSchedule['resource_filter']) {
+  if (typeof filter === 'string') return filter
+  return filter && Object.keys(filter).length ? JSON.stringify(filter) : ''
+}
+
+interface Preview { matched_resources: number; status: 'matched' | 'no_matches'; observed_at: string }
+
+function PreviewButton({ orgId, scheduleId }: { orgId: string; scheduleId: string }) {
+  const { t } = useTranslation()
+  const preview = useMutation({
+    mutationFn: async () => (await api.get<{ data: Preview }>(`/orgs/${orgId}/power-schedules/${scheduleId}/preview`)).data.data,
+  })
+  return <div className="flex flex-wrap items-center gap-2">
+    <Button type="button" size="sm" disabled={preview.isPending} onClick={() => preview.mutate()}>{t('powerSchedules.previewNow')}</Button>
+    {preview.isError && <span className="text-xs text-danger" role="alert">{t('powerSchedules.previewFailed')}</span>}
+    {preview.data && preview.isSuccess && <span className="text-xs text-secondary" role="status">
+      {t('powerSchedules.matchCount', { count: preview.data.matched_resources })} · {new Date(preview.data.observed_at).toLocaleString()}
+    </span>}
+  </div>
+}
+
 function TriggerRow({
   trigger,
   onDelete,
@@ -81,6 +102,11 @@ function TriggerRow({
       </Table.Cell>
       <Table.Cell className="px-4 py-2 text-xs text-muted">
         {trigger.last_run_at ? new Date(trigger.last_run_at).toLocaleString() : t('common.never')}
+        {trigger.last_run_at && <span className="block">
+          {trigger.preview_status === 'failed' ? t('powerSchedules.failed.' + trigger.preview_error, { defaultValue: t('powerSchedules.previewFailed') })
+            : trigger.matched_resources != null ? t('powerSchedules.matchCount', { count: trigger.matched_resources })
+            : t('powerSchedules.unrecorded')}
+        </span>}
       </Table.Cell>
       <Table.Cell className="px-4 py-2 text-xs text-muted">{trigger.next_run_at ? new Date(trigger.next_run_at).toLocaleString() : '—'}</Table.Cell>
       <Table.Cell className="px-4 py-2">
@@ -122,9 +148,10 @@ export default function PowerSchedules() {
     },
   })
 
-  const { data: triggers = [] } = useQuery<PowerScheduleTrigger[]>({
+  const triggersQuery = useQuery<PowerScheduleTrigger[]>({
     queryKey: ['power-schedule-triggers', orgId, expandedId],
     enabled: !!orgId && !!expandedId,
+    refetchInterval: 30_000,
     queryFn: async () => {
       const { data: res } = await api.get<{ data: PowerScheduleTrigger[] }>(
         `/orgs/${orgId}/power-schedules/${expandedId}/triggers`
@@ -132,6 +159,8 @@ export default function PowerSchedules() {
       return res.data ?? []
     },
   })
+
+  const triggers = triggersQuery.data ?? []
 
   const createScheduleMutation = useMutation({
     mutationFn: (payload: ScheduleForm) =>
@@ -194,7 +223,7 @@ export default function PowerSchedules() {
     setScheduleForm({
       name: s.name,
       timezone: s.timezone,
-      resource_filter: s.resource_filter ?? '',
+      resource_filter: filterText(s.resource_filter),
       is_active: s.is_active,
     })
     setScheduleFormError('')
@@ -232,7 +261,7 @@ export default function PowerSchedules() {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">{t('powerSchedules.title')}</h1>
+        <div><h1 className="page-title">{t('powerSchedules.title')}</h1><p className="page-description">{t('powerSchedules.previewDescription')}</p></div>
         <Button
           variant="primary"
           onClick={openCreate}
@@ -249,7 +278,7 @@ export default function PowerSchedules() {
 
       {isLoading ? (
         <div className="text-muted text-sm">{t('common.loading')}</div>
-      ) : schedules.length === 0 ? (
+      ) : isError ? null : schedules.length === 0 ? (
         <div className="bg-surface border border-edge rounded-xl px-5 py-8 text-center text-muted text-sm">
           {t('powerSchedules.noSchedules')}
         </div>
@@ -264,7 +293,7 @@ export default function PowerSchedules() {
                     <p className="font-medium text-primary">{schedule.name}</p>
                     <p className="text-xs text-muted mt-0.5">
                       {schedule.timezone}
-                      {schedule.resource_filter ? t('powerSchedules.filterSuffix', { filter: schedule.resource_filter }) : ''}
+                      {filterText(schedule.resource_filter) ? t('powerSchedules.filterSuffix', { filter: filterText(schedule.resource_filter) }) : ''}
                     </p>
                   </div>
                   <span
@@ -309,9 +338,11 @@ export default function PowerSchedules() {
               {/* Expanded triggers */}
               {expandedId === schedule.id && (
                 <div className="border-t border-edge px-5 py-4 bg-canvas/50">
-                  <h4 className="text-xs font-semibold text-secondary uppercase mb-3">{t('powerSchedules.triggers')}</h4>
+                  {orgId && <PreviewButton key={orgId + schedule.id + JSON.stringify(schedule.resource_filter)} orgId={orgId} scheduleId={schedule.id} />}
+                  <h4 className="mt-3 text-xs font-semibold text-secondary uppercase mb-3">{t('powerSchedules.triggers')}</h4>
 
-                  {triggers.length > 0 ? (
+                  {triggersQuery.isError ? <p role="alert" className="text-danger">{t('powerSchedules.loadFailed')}</p>
+                    : triggersQuery.isPending ? <p role="status">{t('common.loading')}</p> : triggers.length > 0 ? (
                     <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table className="mb-4">
                       <Table.Header variant="compact">
                         <Table.Row className="text-muted text-xs text-left">

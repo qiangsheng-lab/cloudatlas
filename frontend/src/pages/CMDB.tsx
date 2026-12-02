@@ -2,6 +2,7 @@ import { ResourceScopeNotice } from '../features/cmdb/ResourceScopeNotice'
 import { useCanManageCmdb } from '../features/cmdb/useVisibilityRevision'
 import { ColumnEditor, standardColumns, attributeKey, useColumnLayout } from '../features/cmdb/DisplayLayouts'
 import { typeLabel } from '../lib/modelTopology'
+import { SourceEvidence } from '../features/cmdb/SourceEvidence'
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { Search } from 'lucide-react'
 import { Table } from '@cloudflare/kumo/components/table'
@@ -358,6 +359,8 @@ function CIDrawer({ ci, onClose, panel, onPanel, canManage }: { canManage: boole
               )}
             </div>
           </div>
+
+          {orgId && <SourceEvidence org={orgId} ci={ci.id} />}
 
           {/* Parent (T11) */}
           <section>

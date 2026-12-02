@@ -6,6 +6,8 @@
 //!
 //! Run locally: `DATABASE_URL=postgres://cloudatlas:cloudatlas@localhost:5432/cloudatlas_test cargo test --test api_integration_tests`
 
+#[path = "support/budget_periods.rs"]
+mod budget_periods;
 #[path = "support/business_enums.rs"]
 mod business_enums;
 #[path = "support/business_views.rs"]
@@ -22,6 +24,8 @@ mod host_pool;
 mod network_evidence;
 #[path = "support/object_storage.rs"]
 mod object_storage;
+#[path = "support/reconciliation.rs"]
+mod reconciliation;
 #[path = "support/relation_cardinality.rs"]
 mod relation_cardinality;
 #[path = "support/service_ownership.rs"]
@@ -1085,6 +1089,34 @@ async fn full_api_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "member can read expenses");
+
+    for (method, endpoint) in [
+        (Method::POST, "showback/assignments"),
+        (Method::POST, "showback/periods/2026-10/close"),
+        (Method::POST, "showback/periods/2026-10/reopen"),
+        (Method::POST, "showback/periods/2026-10/adjustments"),
+        (Method::GET, "cmdb/reconciliation"),
+        (
+            Method::POST,
+            "cmdb/reconciliation/00000000-0000-0000-0000-000000000001/decision",
+        ),
+        (
+            Method::PUT,
+            "ci-types/00000000-0000-0000-0000-000000000001/field-authorities",
+        ),
+        (
+            Method::GET,
+            "cis/00000000-0000-0000-0000-000000000001/source-evidence",
+        ),
+    ] {
+        let path = format!("/api/v1/orgs/{org_id}/{endpoint}");
+        let (status, _) = send(&app, method, &path, Some(&member_token), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "member must be denied {endpoint}"
+        );
+    }
 
     // Member mutations are rejected with 403.
     let (status, body) = send(

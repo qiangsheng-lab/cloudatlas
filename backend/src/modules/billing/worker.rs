@@ -214,6 +214,7 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
     };
 
     // ── Phases: fetching → importing (→ aggregating at terminal) ──────────
+    let mut cur_periods = None;
     let outcome: AppResult<(bool, u32)> = async {
         match provider.as_str() {
             "alibaba" => {
@@ -294,14 +295,29 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
                     };
                     items
                 } else {
-                    // CUR resolves to a single object — no fetch progress.
-                    aws_cur::fetch_cur_line_items(
-                        &creds(&state, &credentials_enc),
-                        &config,
-                        days,
-                        None,
-                    )
-                    .await?
+                    let reporter = ProgressReporter::spawn(state.db.clone(), job_id, "importing");
+                    let result = {
+                        let mut hook = reporter.hook();
+                        aws_cur::import_manifest_reports(
+                            &state,
+                            aws_cur::ManifestImport {
+                                org: org_id,
+                                account: account_id,
+                                job: job_id,
+                            },
+                            &creds(&state, &credentials_enc),
+                            &config,
+                            days,
+                            &mut hook,
+                        )
+                        .await
+                    };
+                    if !reporter.finish().await {
+                        return Ok((false, 0));
+                    }
+                    let (inserted, periods) = result?;
+                    cur_periods = Some(periods);
+                    return Ok((true, inserted));
                 };
                 let (alive, inserted) = {
                     let reporter = ProgressReporter::spawn(state.db.clone(), job_id, "importing");
@@ -333,8 +349,14 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
             tracing::info!(job_id = %job_id, "billing import cancelled mid-run");
         }
         Ok((true, inserted)) => {
-            if let Err(e) =
-                phase_aggregate(&state, org_id, account_id, job_id, uses_daily_snapshot).await
+            if let Err(e) = phase_aggregate(
+                &state,
+                org_id,
+                account_id,
+                job_id,
+                uses_daily_snapshot || cur_periods.is_some(),
+            )
+            .await
             {
                 jobs::finalize_job(
                     &state.db,
@@ -347,11 +369,15 @@ pub async fn run_import(state: AppState, job_id: Uuid, run: ImportRun) {
                 .await;
                 return;
             }
-            let mut result = serde_json::json!({
-                "provider": provider,
-                "raw_rows_inserted": inserted,
-                "days_imported": days,
-            });
+            let mut result = match cur_periods {
+                Some(periods) => serde_json::json!({
+                    "provider": provider, "raw_rows_inserted": inserted,
+                    "days_requested": days, "billing_periods_published": periods,
+                }),
+                None => serde_json::json!({
+                    "provider": provider, "raw_rows_inserted": inserted, "days_imported": days,
+                }),
+            };
             if uses_daily_snapshot {
                 let credentials = creds(&state, &credentials_enc);
                 match aliyun_bss::refresh_subscription_costs(

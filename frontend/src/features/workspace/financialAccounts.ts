@@ -4,7 +4,7 @@ import { createContext, useContext } from 'react'
 import type { Workspace } from './directory'
 import { listOrgCloudAccounts } from './collectionAccounts'
 
-export interface FinancialAccount { id: string; name: string; currency: string }
+export interface FinancialAccount { id: string; name: string; provider: string; currency: string }
 
 export const FinancialWorkspaceContext = createContext<(Workspace & { visibilityRevision?: string }) | null>(null)
 export function useFinancialContext() { return useContext(FinancialWorkspaceContext) }

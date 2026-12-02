@@ -999,6 +999,7 @@ dependencies = [
  "chrono-tz",
  "config",
  "cron",
+ "croner",
  "csv",
  "dotenvy",
  "ed25519-dalek",
@@ -1023,6 +1024,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.1",
  "sqlx",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-test",
@@ -1035,6 +1037,7 @@ dependencies = [
  "utoipa-swagger-ui",
  "uuid",
  "yaml-rust2",
+ "zip",
 ]
 
 [[package]]
@@ -1228,6 +1231,15 @@ dependencies = [
  "once_cell",
  "phf 0.11.3",
  "winnow 0.7.15",
+]
+
+[[package]]
+name = "croner"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecc2cf2521b1ad228da5c87b135855eb146b4aed7a2da389afc682c540e5d515"
+dependencies = [
+ "chrono",
 ]
 
 [[package]]

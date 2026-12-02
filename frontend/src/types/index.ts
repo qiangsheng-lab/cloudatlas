@@ -149,7 +149,7 @@ export interface PowerSchedule {
   id: string
   name: string
   timezone: string
-  resource_filter: string
+  resource_filter: string | { pool_id?: string; resource_type?: string; tags?: Record<string, unknown> }
   is_active: boolean
   created_at: number
 }
@@ -160,6 +160,10 @@ export interface PowerScheduleTrigger {
   cron_expression: string
   action: 'start' | 'stop'
   created_at: string
+  mode?: 'preview'
+  preview_status?: 'matched' | 'no_matches' | 'failed' | null
+  matched_resources?: number | null
+  preview_error?: string | null
   last_run_at?: string | null
   next_run_at?: string | null
 }
@@ -169,7 +173,9 @@ export interface BudgetAlert {
   organization_id: string
   pool_id: string | null
   pool_name?: string
-  alert_type: 'ABSOLUTE' | 'PERCENTAGE'
+  budget_name?: string
+  currency?: string
+  alert_type: 'absolute' | 'percentage' | 'ABSOLUTE' | 'PERCENTAGE'
   threshold: number
   description: string | null
   is_active: boolean
@@ -177,6 +183,7 @@ export interface BudgetAlert {
 }
 
 export interface AlertEvaluationEvent {
+  currency?: string
   event_id: string
   alert_id: string
   budget_id: string
@@ -188,6 +195,8 @@ export interface AlertEvaluationEvent {
 }
 
 export interface AlertEvaluationSummary {
+  breached?: number
+  recovered?: number
   evaluated: number
   triggered: number
   events: AlertEvaluationEvent[]

@@ -150,15 +150,17 @@ fn test_create_pool_request_without_budget() {
 
 #[test]
 fn test_update_pool_request_partial() {
-    let req = UpdatePoolRequest {
-        name: Some("Renamed Pool".into()),
-        description: None,
-        owner_id: None,
-        monthly_budget: Some(25_000.0),
-    };
+    let req: UpdatePoolRequest = serde_json::from_value(serde_json::json!({
+        "name": "Renamed Pool", "monthly_budget": 25_000.0
+    }))
+    .unwrap();
     assert_eq!(req.name.as_deref(), Some("Renamed Pool"));
     assert!(req.description.is_none());
-    assert_eq!(req.monthly_budget, Some(25_000.0));
+    assert_eq!(req.monthly_budget, Some(Some(25_000.0)));
+    let clear: UpdatePoolRequest = serde_json::from_str(r#"{"monthly_budget":null}"#).unwrap();
+    let preserve: UpdatePoolRequest = serde_json::from_str("{}").unwrap();
+    assert_eq!(clear.monthly_budget, Some(None));
+    assert_eq!(preserve.monthly_budget, None);
 }
 
 // ─── PoolResponse From<Pool> conversion ──────────────────────────────────────

@@ -199,7 +199,7 @@ pub async fn aggregate(state: &AppState, org_id: Uuid, account_id: Uuid) -> AppR
     Ok(())
 }
 
-async fn lock_cost_projection(
+pub(super) async fn lock_cost_projection(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
 ) -> AppResult<()> {
@@ -211,7 +211,7 @@ async fn lock_cost_projection(
     Ok(())
 }
 
-async fn aggregate_expenses(
+pub(super) async fn aggregate_expenses(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     account_id: Uuid,

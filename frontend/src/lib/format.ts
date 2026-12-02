@@ -26,21 +26,21 @@ export function useOrgCurrency() {
   }, getOrgCurrency, getOrgCurrency)
 }
 
-function formatMoney(value: number, currency: string, notation: 'standard' | 'compact') {
+function formatMoney(value: number, currency: string, notation: 'standard' | 'compact', maximumFractionDigits = 2) {
   try {
     return new Intl.NumberFormat(undefined, {
       style: 'currency',
       currency,
       notation,
-      maximumFractionDigits: 2,
+      maximumFractionDigits,
     }).format(value)
   } catch {
-    return `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${currency}`
+    return `${value.toLocaleString(undefined, { maximumFractionDigits })} ${currency}`
   }
 }
 
-export function fmtMoney(value: number, currency = orgCurrency): string {
-  return formatMoney(value, currency, 'standard')
+export function fmtMoney(value: number, currency = orgCurrency, maximumFractionDigits = 2): string {
+  return formatMoney(value, currency, 'standard', maximumFractionDigits)
 }
 
 export function fmtMoneyShort(value: number, currency?: string): string {
