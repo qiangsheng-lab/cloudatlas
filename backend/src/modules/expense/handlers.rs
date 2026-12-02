@@ -1383,7 +1383,7 @@ pub async fn expenses_by_tag_breakdown(
 
 /// Dimension name → static SQL expression + whether it needs a cloud_accounts JOIN.
 /// All values are whitelisted here; no user input is ever interpolated into SQL.
-fn dim_sql_expr(dim: &str) -> Option<&'static str> {
+pub(crate) fn dim_sql_expr(dim: &str) -> Option<&'static str> {
     match dim {
         "cloud" => Some("COALESCE(ca.provider::text, 'Unknown')"),
         "service" => Some("COALESCE(e.service_name, 'Unknown')"),
@@ -1670,19 +1670,11 @@ pub async fn region_expenses(
     let (start_date, end_date) =
         resolve_date_range(q.start_date.as_deref(), q.end_date.as_deref())?;
 
-    #[derive(sqlx::FromRow)]
-    struct Spend {
-        region: String,
-        cloud_type: String,
-        cdn_area: bool,
-        resource_count: i64,
-        total_cost: f64,
-    }
     let area_codes: Vec<_> = super::regions::CDN_AREAS
         .iter()
         .map(|area| area.0)
         .collect();
-    let rows = sqlx::query_as::<_, Spend>(
+    let rows = sqlx::query_as::<_, super::regions::RegionSpend>(
         r#"WITH charges AS (
             SELECT COALESCE(btrim(e.cloud_region), '') AS region,
                    COALESCE(a.provider::text, 'unknown') AS cloud_type,
@@ -1705,31 +1697,7 @@ pub async fn region_expenses(
     .fetch_all(&state.db)
     .await?;
 
-    let grand_total: f64 = rows.iter().map(|r| r.total_cost).sum();
-
-    let expenses: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let cost = r.total_cost;
-            let location = super::regions::locate(&r.cloud_type, &r.region, r.cdn_area);
-            json!({
-                "region":         r.region,
-                "cloud_type":     r.cloud_type,
-                "total_cost":     (cost * 100.0).round() / 100.0,
-                "resource_count": r.resource_count,
-                "pct":            if grand_total > 0.0 { (cost / grand_total * 1000.0).round() / 10.0 } else { 0.0 },
-                "coordinates":    location.coordinates,
-                "location_kind":  location.location_kind,
-                "label":          location.label,
-                "label_zh":       location.label_zh,
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "expenses":    expenses,
-        "total_cost":  (grand_total * 100.0).round() / 100.0,
-        "start_date":  start_date.to_string(),
-        "end_date":    end_date.to_string(),
-    })))
+    Ok(Json(super::regions::region_report(
+        &rows, start_date, end_date,
+    )))
 }

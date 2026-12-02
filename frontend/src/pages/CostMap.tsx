@@ -27,7 +27,8 @@ import { ReportQueryState } from '../components/shared/ReportQueryState'
 import { visibilityOptions } from '../features/cmdb/useVisibilityRevision'
 import { RegionMap } from '../features/cost-map/RegionMap'
 import { hasMapLocation, locationLabel, regionKey, type RegionExpense, type WorldGeography } from '../features/cost-map/regions'
-import { useOrgStore } from '../store/orgStore'
+import { reportingCurrency, useFinancialAccounts, useFinancialContext } from '../features/workspace/financialAccounts'
+import { useOrgStore, workspaceKey } from '../store/orgStore'
 import { useThemeStore } from '../store/themeStore'
 
 const DATE_RANGES = [7, 30, 90, null]
@@ -136,12 +137,30 @@ function TreemapCell(props: {
 
 export default function CostMap() {
   const { t, i18n } = useTranslation()
-  const { currentOrg } = useOrgStore()
+  const { currentOrg, organizations } = useOrgStore()
   const orgId = currentOrg?.id
-  const currency = useOrgCurrency()
-  // Layout requests the visibility revision for the active organization.
+  const workspace = useFinancialContext()
+  const preferredCurrency = useOrgCurrency()
+  const directory = useFinancialAccounts(workspace?.id, undefined, workspace?.visibilityRevision)
+  const accounts = directory.data ?? []
+  const [account, setAccount] = useState('')
+  const [currencyChoice, setCurrencyChoice] = useState('')
+  const [budgetSelection, setBudgetSelection] = useState<string>()
+  const { currency, currencies } = reportingCurrency(accounts, account, currencyChoice, preferredCurrency)
+  // Layout subscribes to standalone organization visibility. WorkspaceRoute supplies the workspace revision.
   const visibility = useQuery({ ...visibilityOptions(orgId), enabled: false })
-  const reportScope = [orgId, visibility.data?.meta?.access_revision, currency]
+  const revision = workspace?.visibilityRevision ?? visibility.data?.meta?.access_revision
+  const base = workspace ? `/workspaces/${workspace.id}/expenses` : `/orgs/${orgId}/expenses`
+  const reportScope = [base, revision, account, currency]
+  const selectionScope = JSON.stringify(reportScope)
+  const reportsReady = workspace ? directory.isSuccess && accounts.length > 0 : !!orgId
+  const currencyParams = workspace ? { currency, cloud_account_id: account || undefined } : {}
+  const budgetOrganizations = workspace ? organizations.filter(org => workspaceKey(org) === workspace.id) : []
+  const budgetOrgId = workspace
+    ? budgetOrganizations.find(org => org.id === budgetSelection)?.id
+      ?? budgetOrganizations.find(org => org.id === orgId)?.id
+      ?? (budgetOrganizations.length === 1 ? budgetOrganizations[0].id : undefined)
+    : orgId
   const formatCost = (amount: number) => fmtMoney(amount, currency)
   const { theme } = useThemeStore()
   const isDark = theme === 'dark'
@@ -165,15 +184,15 @@ export default function CostMap() {
 
   const [activeRange, setActiveRange] = useState(1)
   const [activeTab, setActiveTab] = useState('World Map')
-  const [mapFilters, setMapFilters] = useState<{ orgId?: string; provider: string; region?: RegionExpense }>({ provider: '' })
-  const [selection, setSelection] = useState<{ orgId?: string; key: string }>()
+  const [mapFilters, setMapFilters] = useState<{ scope?: string; provider: string; region?: RegionExpense }>({ provider: '' })
+  const [selection, setSelection] = useState<{ scope: string; key: string }>()
   const detailsId = useId()
   const detailsContainer = useRef<HTMLDivElement>(null)
   const detailsHeading = useRef<HTMLHeadingElement>(null)
-  const { provider, region } = mapFilters.orgId === orgId ? mapFilters : { provider: '', region: undefined }
+  const { provider, region } = mapFilters.scope === selectionScope ? mapFilters : { provider: '', region: undefined }
   const regionFilter = region ? regionKey(region) : ''
   const filterActive = provider !== '' || regionFilter !== ''
-  const selectedKey = selection?.orgId === orgId ? selection?.key ?? '' : ''
+  const selectedKey = selection?.scope === selectionScope ? selection.key : ''
   const [primaryDim, setPrimaryDim] = useState('service')
   const [secondaryDim, setSecondaryDim] = useState('')
   const [drillFilter, setDrillFilter] = useState<{ dim: string; val: string } | null>(null)
@@ -186,10 +205,10 @@ export default function CostMap() {
   const regionQuery = useQuery({
     queryKey: [...regionScope, startDate, endDate],
     placeholderData: retainQueryData(regionScope),
-    enabled: !!orgId && activeTab === 'World Map',
+    enabled: reportsReady && activeTab === 'World Map',
     queryFn: async ({ signal }) => {
-      const { data: res } = await api.get<RegionExpensesResponse>(`/orgs/${orgId}/expenses/region-expenses`, {
-        params: { start_date: startDate, end_date: endDate },
+      const { data: res } = await api.get<RegionExpensesResponse>(`${base}/region-expenses`, {
+        params: { ...currencyParams, start_date: startDate, end_date: endDate },
         signal,
       })
       return res
@@ -198,7 +217,7 @@ export default function CostMap() {
   const regionData = regionQuery.data
   const geographyQuery = useQuery({
     queryKey: ['world-geography', worldGeographyUrl],
-    enabled: !!orgId && activeTab === 'World Map',
+    enabled: reportsReady && activeTab === 'World Map',
     staleTime: Infinity,
     queryFn: async ({ signal }) => {
       const response = await fetch(worldGeographyUrl, { signal })
@@ -218,9 +237,10 @@ export default function CostMap() {
   const costMapQuery = useQuery({
     queryKey: [...treemapScope, startDate, endDate, primaryDim, secondaryDim, drillFilter],
     placeholderData: retainQueryData(treemapScope),
-    enabled: !!orgId && activeTab === 'Treemap',
+    enabled: reportsReady && activeTab === 'Treemap',
     queryFn: async ({ signal }) => {
-      const params: Record<string, string> = {
+      const params: Record<string, string | undefined> = {
+        ...currencyParams,
         start_date: startDate,
         end_date: endDate,
         primary_dim: primaryDim,
@@ -230,7 +250,7 @@ export default function CostMap() {
         params.filter_dim = drillFilter.dim
         params.filter_val = drillFilter.val
       }
-      const { data: res } = await api.get<CostMapResponse>(`/orgs/${orgId}/expenses/cost-map`, { params, signal })
+      const { data: res } = await api.get<CostMapResponse>(`${base}/cost-map`, { params, signal })
       return res
     },
   })
@@ -242,10 +262,10 @@ export default function CostMap() {
   const unitEconQuery = useQuery({
     queryKey: [...unitEconomicsScope, startDate, endDate],
     placeholderData: retainQueryData(unitEconomicsScope),
-    enabled: !!orgId && activeTab === 'Unit Economics',
+    enabled: reportsReady && activeTab === 'Unit Economics',
     queryFn: async ({ signal }) => {
-      const { data: res } = await api.get<{ data: UnitEcon[]; total_cost: number }>(`/orgs/${orgId}/expenses/unit-economics`, {
-        params: { start_date: startDate, end_date: endDate },
+      const { data: res } = await api.get<{ data: UnitEcon[]; total_cost: number }>(`${base}/unit-economics`, {
+        params: { ...currencyParams, start_date: startDate, end_date: endDate },
         signal,
       })
       return res
@@ -256,10 +276,10 @@ export default function CostMap() {
   // ── Budget Matrix ────────────────────────────────────────────────────────────
 
   const budgetQuery = useQuery({
-    queryKey: ['cost-map-budget-matrix', orgId],
-    enabled: !!orgId && activeTab === 'Budget Matrix',
+    queryKey: ['cost-map-budget-matrix', budgetOrgId, revision],
+    enabled: !!budgetOrgId && activeTab === 'Budget Matrix',
     queryFn: async ({ signal }) => {
-      const { data: res } = await api.get<{ data: BudgetRow[] }>(`/orgs/${orgId}/pools/budget-matrix`, { signal })
+      const { data: res } = await api.get<{ data: BudgetRow[] }>(`/orgs/${budgetOrgId}/pools/budget-matrix`, { signal })
       return res
     },
   })
@@ -295,7 +315,7 @@ export default function CostMap() {
     .sort((a, b) => b.cost - a.cost)
 
   function selectRegion(key: string, reveal = false) {
-    setSelection({ orgId, key })
+    setSelection({ scope: selectionScope, key })
     if (reveal) detailsHeading.current?.focus()
   }
 
@@ -319,7 +339,13 @@ export default function CostMap() {
     index: i,
   }))
 
-  if (!orgId) return <div className="empty-state">{t('dashboard.selectWorkspace')}</div>
+  function clearReportSelection() {
+    setDrillFilter(null)
+    setMapFilters({ provider: '' })
+    setSelection(undefined)
+  }
+
+  if (!workspace && !orgId) return <div className="empty-state">{t('dashboard.selectWorkspace')}</div>
 
   return (
     <div className="flex flex-col text-primary">
@@ -331,7 +357,7 @@ export default function CostMap() {
         </div>
 
         {/* Date range */}
-        <div className="segmented-control ml-auto" role="group" aria-label={t('expenses.dateRange')}>
+        {activeTab !== 'Budget Matrix' && <div className="segmented-control ml-auto" role="group" aria-label={t('expenses.dateRange')}>
           {DATE_RANGES.map((days, i) => (
             <button type="button" aria-pressed={activeRange === i}
               key={days ?? 'mtd'}
@@ -341,11 +367,36 @@ export default function CostMap() {
               {days === null ? t('common.monthToDateShort') : t('common.daysShort', { count: days })}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
 
+      {workspace && activeTab !== 'Budget Matrix' && (
+        <ReportQueryState query={directory}>
+          {accounts.length ? <div className="mb-4 grid max-w-2xl gap-3 sm:grid-cols-2">
+            <SelectField
+              label={t('storage.account')}
+              value={account}
+              items={[{ value: '', label: t('expenses.allCloudAccounts') }, ...accounts.map(a => ({ value: a.id, label: a.name }))]}
+              onValueChange={value => {
+                setAccount(value)
+                clearReportSelection()
+              }}
+            />
+            {!account && currencies.length > 1 && <SelectField
+              label={t('ws.reportingCurrency')}
+              value={currency}
+              items={currencies.map(value => ({ value, label: value }))}
+              onValueChange={value => {
+                setCurrencyChoice(value)
+                clearReportSelection()
+              }}
+            />}
+          </div> : <p className="empty-state">{t('ws.noExpenses')}</p>}
+        </ReportQueryState>
+      )}
+
       {/* Total cost banner */}
-      {regionQuery.isSuccess && regionData && activeTab === 'World Map' && (
+      {reportsReady && regionQuery.isSuccess && regionData && activeTab === 'World Map' && (
         <div className="map-summary">
           <div>
             <p className="text-xs text-muted">{t(filterActive ? 'costMap.filteredSpend' : 'costMap.totalSpend')}</p>
@@ -377,7 +428,7 @@ export default function CostMap() {
       <div className="flex-1 py-5 space-y-6">
 
         {/* ── World Map ───────────────────────────────────────────────────── */}
-        {activeTab === 'World Map' && (
+        {reportsReady && activeTab === 'World Map' && (
           <div className="space-y-6">
             <ReportQueryState query={regionQuery} showUpdates>
               <>
@@ -389,7 +440,7 @@ export default function CostMap() {
                       value={provider}
                       onValueChange={value => {
                         const nextRegion = region && (!value || expenseProvider(region) === value) ? region : undefined
-                        setMapFilters({ orgId, provider: value, region: nextRegion })
+                        setMapFilters({ scope: selectionScope, provider: value, region: nextRegion })
                       }}
                       items={[{ value: '', label: t('common.all') }, ...Array.from(providers, value => (
                         { value, label: providerLabel(value, t) }
@@ -399,7 +450,7 @@ export default function CostMap() {
                       label={t('cmdb.region')}
                       value={regionFilter}
                       onValueChange={value => {
-                        setMapFilters({ orgId, provider, region: regionOptions.get(value) })
+                        setMapFilters({ scope: selectionScope, provider, region: regionOptions.get(value) })
                         selectRegion(value)
                       }}
                       items={[{ value: '', label: t('common.all') }, ...Array.from(regionOptions, ([value, entry]) => (
@@ -575,7 +626,7 @@ export default function CostMap() {
         )}
 
         {/* ── Treemap ─────────────────────────────────────────────────────── */}
-        {activeTab === 'Treemap' && (
+        {reportsReady && activeTab === 'Treemap' && (
           <div className="space-y-4">
             {/* Dimension controls */}
             <div className="bg-surface rounded-xl border border-edge p-4 flex flex-wrap gap-4 items-center">
@@ -686,7 +737,7 @@ export default function CostMap() {
         )}
 
         {/* ── Unit Economics ───────────────────────────────────────────────── */}
-        {activeTab === 'Unit Economics' && (
+        {reportsReady && activeTab === 'Unit Economics' && (
           <div className="space-y-4">
             <ReportQueryState query={unitEconQuery} showUpdates>{!unitEcon || unitEcon.data.length === 0 ? (
               <div className="flex items-center justify-center h-64 text-muted text-sm">{t('costMap.noData')}</div>
@@ -779,7 +830,17 @@ export default function CostMap() {
         {/* ── Budget Matrix ────────────────────────────────────────────────── */}
         {activeTab === 'Budget Matrix' && (
           <div className="space-y-4">
-            <ReportQueryState query={budgetQuery}>{!budgetMatrix || budgetMatrix.data.length === 0 ? (
+            {budgetOrganizations.length > 1 && <div className="max-w-lg">
+              <SelectField
+                label={t('ws.operationTarget')}
+                value={budgetOrgId ?? ''}
+                items={budgetOrganizations.map(org => ({ value: org.id, label: org.name }))}
+                placeholder={t('ws.choose')}
+                onValueChange={setBudgetSelection}
+              />
+            </div>}
+            {budgetOrganizations.length === 0 && !budgetOrgId && <p className="empty-state">{t('ws.noOperation')}</p>}
+            {budgetOrgId && <ReportQueryState query={budgetQuery}>{!budgetMatrix || budgetMatrix.data.length === 0 ? (
               <div className="flex items-center justify-center h-64 text-muted text-sm">{t('costMap.noPools')}</div>
             ) : (
               <>
@@ -884,7 +945,7 @@ export default function CostMap() {
                   </div>
                 </div>
               </>
-            )}</ReportQueryState>
+            )}</ReportQueryState>}
           </div>
         )}
       </div>

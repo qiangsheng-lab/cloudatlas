@@ -12,7 +12,7 @@ export interface ProductRoute {
   searchTerms?: string[]
   workspaceIndependent?: boolean
   screenPath?: string
-  workspaceView?: 'home' | 'inventory' | 'relationships' | 'ci-topology' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'resources' | 'recommendations' | 'rightsizing'
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'ci-topology' | 'business' | 'accounts' | 'billing' | 'expenses' | 'cost-map' | 'storage' | 'data-flow' | 'resources' | 'recommendations' | 'rightsizing'
   navigation?: false
 }
 
@@ -26,7 +26,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/checklist', labelKey: 'nav.checklist', section: 'nav.section.overview', icon: ListChecks, component: lazy(() => import('../pages/Checklist')), help: 'start' },
   { path: '/ai-center', labelKey: 'nav.aiCenter', section: 'nav.section.overview', icon: Sparkles, component: lazy(() => import('../pages/AICenter')), help: 'start' },
   { path: '/expenses', workspaceView:'expenses', labelKey: 'nav.expenses', section: 'nav.section.costManagement', icon: DollarSign, component: lazy(() => import('../pages/Expenses')), help: 'finops' },
-  { path: '/cost-map', labelKey: 'nav.costMap', section: 'nav.section.costManagement', icon: Map, component: lazy(() => import('../pages/CostMap')), help: 'finops' },
+  { path: '/cost-map', workspaceView: 'cost-map', labelKey: 'nav.costMap', section: 'nav.section.costManagement', icon: Map, component: lazy(() => import('../pages/CostMap')), help: 'finops' },
   { path: '/showback', labelKey: 'nav.showback', section: 'nav.section.costManagement', icon: ArrowLeftRight, component: lazy(() => import('../pages/Showback')), help: 'allocation' },
   { path: '/quotas-budgets', labelKey: 'nav.budgetsQuotas', section: 'nav.section.costManagement', icon: Wallet, component: lazy(() => import('../pages/QuotasBudgets')), help: 'finops' },
   { path: '/cost-comparison', labelKey: 'nav.costComparison', section: 'nav.section.costManagement', icon: Scale, component: lazy(() => import('../pages/CostComparison')), help: 'finops' },

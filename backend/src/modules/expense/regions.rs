@@ -4,11 +4,13 @@
 //! DCDN billing areas: https://www.alibabacloud.com/help/en/edge-security-acceleration/dcdn/product-overview/overview-7
 //! Cross-border OSS traffic: https://www.alibabacloud.com/help/en/oss/transfer-acceleration-fees
 
-use serde::Serialize;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum LocationKind {
+pub(crate) enum LocationKind {
     Region,
     BillingArea,
     CrossRegion,
@@ -18,13 +20,13 @@ pub(super) enum LocationKind {
 }
 
 #[derive(Debug, Serialize, PartialEq)]
-pub(super) struct Coordinates {
+pub(crate) struct Coordinates {
     pub lat: f64,
     pub lon: f64,
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct Location {
+pub(crate) struct Location {
     pub location_kind: LocationKind,
     /// English display name retained for existing API clients.
     pub label: &'static str,
@@ -214,7 +216,7 @@ fn physical(provider: &str, code: &str) -> Option<Location> {
 
 // These are pricing areas only on CDN/DCDN bills. In other products, e.g. "NA"
 // may be a placeholder. The report keeps those separate even when both occur.
-pub(super) const CDN_AREAS: &[(&str, &str, &str)] = &[
+pub(crate) const CDN_AREAS: &[(&str, &str, &str)] = &[
     ("CN", "Chinese mainland", "中国内地"),
     ("NA", "North America", "北美"),
     ("EU", "Europe", "欧洲"),
@@ -225,7 +227,7 @@ pub(super) const CDN_AREAS: &[(&str, &str, &str)] = &[
     ("MEAA", "Middle East and Africa", "中东和非洲"),
 ];
 
-pub(super) fn locate(provider: &str, region: &str, cdn_area: bool) -> Location {
+pub(crate) fn locate(provider: &str, region: &str, cdn_area: bool) -> Location {
     use LocationKind::*;
     let provider = provider.trim().to_ascii_lowercase();
     let provider = match provider.as_str() {
@@ -235,21 +237,21 @@ pub(super) fn locate(provider: &str, region: &str, cdn_area: bool) -> Location {
     let code = region.trim().to_ascii_lowercase();
     match code.as_str() {
         "" | "-" | "n/a" | "unknown" | "unspecified" => {
-            return Location::without_point(Unspecified, "Region not provided", "账单未提供地域")
+            return Location::without_point(Unspecified, "Region not provided", "账单未提供地域");
         }
         "global" => return Location::without_point(Global, "Global", "全球"),
         "global-common" if provider == "alibaba" => {
-            return Location::without_point(Global, "Global", "全球")
+            return Location::without_point(Global, "Global", "全球");
         }
         "chinese-mainland" if provider == "alibaba" => {
-            return Location::without_point(BillingArea, "Chinese mainland", "中国内地")
+            return Location::without_point(BillingArea, "Chinese mainland", "中国内地");
         }
         "acc_m2o_o2m" if provider == "alibaba" => {
             return Location::without_point(
                 CrossRegion,
                 "Chinese mainland ↔ overseas",
                 "中国内地 ↔ 海外",
-            )
+            );
         }
         _ => {}
     }
@@ -280,6 +282,49 @@ pub(super) fn locate(provider: &str, region: &str, cdn_area: bool) -> Location {
         }
     }
     Location::without_point(Unrecognized, "Unrecognized region code", "未识别的地域代码")
+}
+
+#[derive(sqlx::FromRow, Deserialize)]
+pub(crate) struct RegionSpend {
+    pub region: String,
+    pub cloud_type: String,
+    pub cdn_area: bool,
+    pub resource_count: i64,
+    pub total_cost: f64,
+}
+
+pub(crate) fn region_report(
+    rows: &[RegionSpend],
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+) -> Value {
+    let grand_total: f64 = rows.iter().map(|r| r.total_cost).sum();
+
+    let expenses: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let cost = r.total_cost;
+            let location = locate(&r.cloud_type, &r.region, r.cdn_area);
+            json!({
+                "region":         r.region,
+                "cloud_type":     r.cloud_type,
+                "total_cost":     (cost * 100.0).round() / 100.0,
+                "resource_count": r.resource_count,
+                "pct":            if grand_total > 0.0 { (cost / grand_total * 1000.0).round() / 10.0 } else { 0.0 },
+                "coordinates":    location.coordinates,
+                "location_kind":  location.location_kind,
+                "label":          location.label,
+                "label_zh":       location.label_zh,
+            })
+        })
+        .collect();
+
+    json!({
+        "expenses":    expenses,
+        "total_cost":  (grand_total * 100.0).round() / 100.0,
+        "start_date":  start_date.to_string(),
+        "end_date":    end_date.to_string(),
+    })
 }
 
 #[cfg(test)]

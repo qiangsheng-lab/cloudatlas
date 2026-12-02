@@ -136,7 +136,7 @@ export default function WorkspaceRoute({
         {children}
       </Operation>
     )
-  if (view === 'expenses' || view === 'storage' || view === 'data-flow' || view === 'resources' || view === 'recommendations' || view === 'rightsizing') return (
+  if (view === 'expenses' || view === 'cost-map' || view === 'storage' || view === 'data-flow' || view === 'resources' || view === 'recommendations' || view === 'rightsizing') return (
     <ReportQueryState query={visibility}><FinancialWorkspaceContext.Provider key={workspace.id + visibility.data?.revision} value={financialWorkspace ?? null}>{children}</FinancialWorkspaceContext.Provider></ReportQueryState>
   )
   if (view === 'accounts' || view === 'business' || view === 'billing') return <>{children}</>
