@@ -19,6 +19,24 @@ pub async fn tree(
     Ok(Json(json!({"data":data})))
 }
 
+#[utoipa::path(get,path="/api/v1/workspaces/{ws}/topology/services/{id}/gateway-paths",tag="workspace",security(("bearer_auth"=[])),responses((status=200,description="Declared inner gateway paths with scoped deployment and ingress evidence"),(status=404,description="Service outside scope")))]
+pub async fn gateway_paths(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((w, id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let u = c.user_id()?;
+    let mut tx = transaction(&s, w, u, false).await?;
+    let data: Value = sqlx::query_scalar(include_str!("gateway_paths.sql"))
+        .bind(w)
+        .bind(u)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Json(json!({"data":data})))
+}
+
 #[derive(sqlx::FromRow)]
 struct DeploymentAccess {
     org_id: Uuid,

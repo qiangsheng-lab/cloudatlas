@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@cloudflare/kumo/components/button'
+import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Layers, Server } from 'lucide-react'
@@ -12,11 +12,13 @@ import { ReportQueryState } from '../../components/shared/ReportQueryState'
 import { ServiceOwnership } from '../cmdb/ServiceOwnership'
 import { attributeError } from '../cmdb/AttributeFields'
 import { ReadGrants } from './ReadGrants'
+import { GatewayPaths } from './GatewayPaths'
 import type { Workspace } from './directory'
 
 interface Product {
   id: string
   name: string
+  has_rds?: boolean
   full_business: boolean
 }
 interface Service {
@@ -72,21 +74,32 @@ interface Page {
   data: Asset[]
   meta: { total: number; total_pages: number }
 }
-export function BusinessDirectory({ workspace, legacy }: { workspace: Workspace; legacy: boolean }) {
+export function BusinessDirectory({ workspace, canOpenCatalog, visibilityRevision }: {
+  workspace: Workspace
+  canOpenCatalog: boolean
+  visibilityRevision?: string
+}) {
   const { t } = useTranslation(),
     [params, setParams] = useSearchParams(),
-    [search, find] = useState(''),
-    [chosenBusiness, setBiz] = useState<string | null>(null)
-  const biz=chosenBusiness ?? params.get('productId') ?? ''
+    [search, find] = useState('')
+  const biz = params.get('productId') ?? ''
   const ws = workspace.id
   const q = useQuery({
-    queryKey: ['ws-tree', ws],
+    queryKey: ['ws-tree', ws, visibilityRevision],
     queryFn: async ({ signal }) =>
       (await api.get<{ data: Tree }>('/workspaces/' + ws + '/topology', { signal })).data.data,
   })
   const tree = q.data,
     serviceId = params.get('serviceId') || params.get('service'),
     deployId = params.get('deploymentId') || (params.get('by') === 'deployment' ? params.get('subject') : null)
+  const activeProduct = tree?.products.find(product => product.id === biz)
+  const productTopology = activeProduct && '/services?' + new URLSearchParams({
+    view: 'topology',
+    by: 'product',
+    subject: activeProduct.id,
+    tab: 'dependencies',
+    network_mode: 'forwarding',
+  })
   const requested =
     serviceId ||
     tree?.deployments.find((d) => d.id === deployId)?.service_id ||
@@ -102,12 +115,11 @@ export function BusinessDirectory({ workspace, legacy }: { workspace: Workspace;
   const selected =
     tree?.services.find((s) => s.id === requested) ||
     (!requested && !deployId && matches.length === 1 ? matches[0] : undefined)
-  function pick(id: string) {
-    const next = new URLSearchParams({ view: 'business', serviceId: id })
-    setParams(next)
-  }
-  function clearSelection() {
-    setParams({ view: 'business' }, { replace: true })
+  function updateDirectory(productId: string, serviceId?: string, replace = false) {
+    const next = new URLSearchParams({ view: 'business' })
+    if (productId) next.set('productId', productId)
+    if (serviceId) next.set('serviceId', serviceId)
+    setParams(next, { replace })
   }
   return (
     <div className="space-y-4">
@@ -116,13 +128,13 @@ export function BusinessDirectory({ workspace, legacy }: { workspace: Workspace;
           <h1 className="page-title">{t('ws.businessTopology')}</h1>
           <p className="page-description">{workspace.name}</p>
         </div>
-        {legacy && (
-          <div className="flex gap-3 text-sm">
+        {canOpenCatalog && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <LinkButton href="/services?view=topology" size="sm" variant="secondary">
+              {t('ws.openDependencyTopology')}
+            </LinkButton>
             <Link className="text-link" to="/services?view=catalog">
               {t('ws.editCatalog')}
-            </Link>
-            <Link className="text-link" to="/services?view=topology">
-              {t('ws.localTools')}
             </Link>
           </div>
         )}
@@ -136,22 +148,29 @@ export function BusinessDirectory({ workspace, legacy }: { workspace: Workspace;
                 <SelectField
                   label={t('ws.business')}
                   value={biz}
-                  onValueChange={(v) => {
-                    setBiz(v)
-                    clearSelection()
-                  }}
+                  onValueChange={(v) => updateDirectory(v)}
                   items={[
                     { value: '', label: t('ws.allBusinesses') },
                     ...tree.products.map((p) => ({ value: p.id, label: p.name })),
                   ]}
                 />
+                {canOpenCatalog && productTopology && (
+                  <LinkButton href={productTopology} size="sm" variant="secondary">
+                    {t('ws.openProductDependencies')}
+                  </LinkButton>
+                )}
+                {activeProduct?.has_rds && (
+                  <Link className="text-link" to={'/resources?type=rds_instance&project_id=' + biz}>
+                    {t('attribution.projectResources')}
+                  </Link>
+                )}
                 <Input
                   type="search"
                   label={t('ws.searchService')}
                   value={search}
                   onChange={(e) => {
                     find(e.target.value)
-                    clearSelection()
+                    updateDirectory(biz, undefined, true)
                   }}
                 />
                 <div className="max-h-[55vh] overflow-auto divide-y divide-edge" aria-label={t('ws.services')}>
@@ -160,7 +179,7 @@ export function BusinessDirectory({ workspace, legacy }: { workspace: Workspace;
                       type="button"
                       key={s.id}
                       aria-pressed={s.id === selected?.id}
-                      onClick={() => pick(s.id)}
+                      onClick={() => updateDirectory(biz, s.id)}
                       className={
                         'block w-full text-left rounded-md px-2 py-2.5 hover:bg-subtle ' +
                         (s.id === selected?.id ? 'bg-accent-soft' : '')
@@ -188,6 +207,7 @@ export function BusinessDirectory({ workspace, legacy }: { workspace: Workspace;
                   product={tree.products.find((p) => p.id === selected.product_id)}
                   rows={tree.deployments.filter((d) => d.service_id === selected.id)}
                   initial={deployId}
+                  visibilityRevision={visibilityRevision}
                 />
               ) : (
                 <section className="panel p-6 empty-state">
@@ -209,12 +229,14 @@ function ServiceDeployments({
   product,
   rows,
   initial,
+  visibilityRevision,
 }: {
   ws: string
   service: Service
   product?: Product
   rows: Deployment[]
   initial: string | null
+  visibilityRevision?: string
 }) {
   const { t } = useTranslation(),
     [env, setEnv] = useState('')
@@ -242,6 +264,7 @@ function ServiceDeployments({
       {product?.full_business && !env && rows.length > 0 && !rows.some((d) => d.bk_set_env === 3) && (
         <p className="text-sm text-muted">{t('ws.noProduction')}</p>
       )}
+      {rows.length > 1 && <GatewayPaths workspaceId={ws} serviceId={service.id} environment={env} visibilityRevision={visibilityRevision} />}
       {filtered.map((d) => (
         <DeploymentPanel key={d.id} ws={ws} d={d} initial={d.id === initial || filtered.length === 1} />
       ))}

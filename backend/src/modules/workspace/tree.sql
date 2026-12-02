@@ -10,7 +10,11 @@ WITH visible AS MATERIALIZED (SELECT * FROM workspace_catalog_access($1,$2)), de
  LEFT JOIN cmdb_cluster_instances original ON original.id=m.instance_id
  LEFT JOIN cmdb_cluster_instances i ON i.id=m.instance_id AND i.organization_id=m.organization_id AND i.product_id=a.product_id
 ), products AS (
- SELECT p.id,p.name,EXISTS(SELECT FROM workspace_product_readers g WHERE (g.workspace_id,g.product_id,g.user_id)=($1,p.id,$2)) AS full_business
+ SELECT p.id,p.name,EXISTS(
+     SELECT FROM resource_project_details u JOIN workspace_expense_accounts($1,$2) financial ON financial.id=u.cloud_account_id
+     JOIN resources r ON r.id=u.resource_id AND r.resource_type='rds_instance' AND r.active
+     WHERE u.workspace_id=$1 AND u.product_id=p.id
+ ) AS has_rds,EXISTS(SELECT FROM workspace_product_readers g WHERE (g.workspace_id,g.product_id,g.user_id)=($1,p.id,$2)) AS full_business
  FROM workspace_products p WHERE p.workspace_id=$1 AND (EXISTS(SELECT FROM visible s WHERE s.product_id=p.id)
  OR EXISTS(SELECT FROM workspace_product_readers g WHERE (g.workspace_id,g.product_id,g.user_id)=($1,p.id,$2))
  OR EXISTS(SELECT FROM workspace_organizations e JOIN organization_members m USING(organization_id)
