@@ -2,6 +2,7 @@ import { Button } from '@cloudflare/kumo/components/button'
 import { Component, ReactNode } from 'react'
 import { withTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
+import { isPreloadError } from '../lib/preloadRecovery'
 
 interface Props {
   children: ReactNode
@@ -40,6 +41,12 @@ class ErrorBoundaryInner extends Component<Props, State> {
     this.setState({ hasError: false, error: null })
   }
 
+  handleRetry = () => {
+    // Resetting the boundary alone cannot clear React.lazy's rejected import.
+    if (isPreloadError(this.state.error)) window.location.reload()
+    else this.handleReset()
+  }
+
   render() {
     const { t } = this.props
     if (this.state.hasError) {
@@ -60,7 +67,7 @@ class ErrorBoundaryInner extends Component<Props, State> {
             )}
             <div className="flex gap-3 justify-center pt-2">
               <Button variant="primary"
-                onClick={this.handleReset}
+                onClick={this.handleRetry}
               >
                 {t('errorBoundary.retry')}
               </Button>
