@@ -1581,12 +1581,18 @@ For the full interactive reference, open the **Swagger UI** at `http://localhost
 
 ### Database migration fails
 
+Back up the database before upgrading. For a database that ran the earlier
+revision of migration 047, use the Compose migration service with the same
+project name and override files as the running instance. The service recognizes
+the archived checksum and applies the subsequent budget migration.
+
 ```bash
 # Check migration status
-docker compose run --rm cloudatlas-migrate sqlx migrate info
+docker compose run --rm migrate sqlx migrate info --source ./migrations
 
-# Re-run migrations manually
-docker compose run --rm cloudatlas-migrate
+# Rebuild the migration image and run it
+docker compose build migrate
+docker compose run --rm migrate
 ```
 
 ### Frontend cannot reach the API
