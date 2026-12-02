@@ -4,7 +4,7 @@ import { Combobox } from '@cloudflare/kumo/components/combobox'
 import { Input } from '@cloudflare/kumo/components/input'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { topologyError } from './topologyError'
-import { ArrowRight, Box, ChevronDown, ChevronRight, GitBranch, Network, Workflow } from 'lucide-react'
+import { ArrowRight, ChevronDown, ChevronRight, GitBranch, Workflow } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
@@ -17,7 +17,7 @@ import { catalogLabel } from '../service-catalog/types'
 import { CompactTopology } from './CompactTopology'
 import { RelationshipGraph } from './RelationshipGraph'
 import { overviewGraph } from './overviewGraph'
-import { dimensions, type Dimension, type SubjectOption } from './perspective'
+import { ciTopologyLink, dimensions, type Dimension, type SubjectOption } from './perspective'
 import { nodeIcon, type Diagram } from './topologyTypes'
 import { PathEvidence } from './PathEvidence'
 import { dependencyOptions } from './dependencyOptions'
@@ -33,7 +33,6 @@ const directions = ['downstream', 'upstream', 'both'] as const
 const distances = ['all', 'direct', 'indirect'] as const
 const depths = ['0', '1', '2', '3', '4'] as const
 const clearFilters = { ciType: undefined, distance: undefined, match: undefined, resultPage: undefined, pathCI: undefined }
-const ciLink = (id: string) => `/ci-topology?view=graph&ci=${encodeURIComponent(id)}`
 
 function choice<T extends string>(choices: readonly T[], input: string | null, fallback: T): T {
   return choices.find(value => value === input) ?? fallback
@@ -110,7 +109,7 @@ export function DependencyResults({ orgId, params, change, compact, by, subject,
   const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1
   const perPage = Number(choice(['20', '50', '100'], params.get('perPage'), '20'))
   const open = params.get('pathCI')
-  const spatial = params.get('view') === '3d'
+  const targetOrg = params.get('org')
   const [fallback, setFallback] = useState(false)
   const onUnavailable = useCallback(() => setFallback(true), [])
   const query = useQuery({
@@ -132,6 +131,9 @@ export function DependencyResults({ orgId, params, change, compact, by, subject,
     if (id === 'services') filter({ ciType: undefined, distance: 'direct' })
     else filter({ ciType: id === type ? undefined : id })
   }
+  function pickGraphItem(id: string) {
+    pickType(graph.edges.find(edge => edge.id === id)?.target ?? id)
+  }
   const number = (n: number) => n.toLocaleString(i18n.language)
   return <ReportQueryState query={query} errorMessage={t(topologyError(query.error))}>
     {report && meta && <>
@@ -144,15 +146,11 @@ export function DependencyResults({ orgId, params, change, compact, by, subject,
       {report.total_cis === 0 ? <div className="perspective-start"><Workflow size={24} /><p>{t(report.services ? 'perspective.noBindings' : 'perspective.noDeployments')}</p></div> : <>
         <div className="perspective-map-heading">
           <h3>{t('perspective.map')}</h3>
-          <div className="segmented-control" role="group" aria-label={t('topology.view')}>
-            <button className="segment" aria-pressed={!spatial} onClick={() => { setFallback(false); change({ view: undefined }) }}><Network size={14} />{t(compact ? 'topology.grouped' : 'topology.flat')}</button>
-            <button className="segment" aria-pressed={spatial} onClick={() => { setFallback(false); change({ view: '3d' }) }}><Box size={14} />3D</button>
-          </div>
         </div>
         <div className="perspective-map" data-dense={diagram.nodes.length > 6}>
-          {fallback || (compact && !spatial) ? <CompactTopology diagram={diagram} label={t('perspective.map')} selected={type}
-            onPick={id => pickType(graph.edges.find(e => e.id === id)?.target ?? id)} />
-            : <RelationshipGraph diagram={diagram} label={t('perspective.map')} selection={type} onSelect={pickType} spatial={spatial} onUnavailable={onUnavailable} />}
+          {fallback || compact ? <CompactTopology diagram={diagram} label={t('perspective.map')} selected={type} onPick={pickGraphItem} />
+            : <RelationshipGraph diagram={diagram} label={t('perspective.map')} selection={type}
+                onSelect={pickType} onEdgeSelect={pickGraphItem} onUnavailable={onUnavailable} />}
         </div>
         <section className="perspective-results" aria-labelledby="perspective-results-title">
           <header><h3 id="perspective-results-title">{t('perspective.results')}</h3>
@@ -172,11 +170,11 @@ export function DependencyResults({ orgId, params, change, compact, by, subject,
               const expanded = open === ci.id
               return <li key={ci.id}><div className="perspective-row">
                 <span className="topology-glyph" data-family={node?.family}><Icon size={17} /></span>
-                <div className="perspective-ci"><Link to={ciLink(ci.id)}>{ci.name}</Link><small>{node?.name} · <ImpactLink id={ci.id} name={ci.name} orgId={orgId}/></small></div>
+                <div className="perspective-ci"><Link to={ciTopologyLink(ci.id, targetOrg)}>{ci.name}</Link><small>{node?.name} · <ImpactLink id={ci.id} name={ci.name} orgId={orgId}/></small></div>
                 <span className="perspective-distance" data-direct={ci.depth === 0}>{t(ci.depth ? 'perspective.hops' : 'perspective.direct', { count: ci.depth })}</span>
                 <button type="button" className="perspective-path-toggle" aria-expanded={expanded} aria-label={t('perspective.pathFor', { name: ci.name })}
                   onClick={() => change({ pathCI: expanded ? undefined : ci.id })}>{t('perspective.path')}{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button>
-              </div>{expanded && <PathEvidence path={ci.path} resourceId={ci.cloud_resource_id} />}</li>
+              </div>{expanded && <PathEvidence path={ci.path} resourceId={ci.cloud_resource_id} targetOrg={targetOrg} />}</li>
             })}</ul> : <p className="model-notice" role="status">{t(meta.total > 0 ? 'perspective.emptyPage' : 'perspective.noMatches')}</p>}
               {page > 1 && !report.items.length ? <Button size="sm" onClick={() => filter({ resultPage: undefined })}>{t('perspective.firstPage')} <ArrowRight size={14} /></Button>
                 : meta.total > 0 && <PaginationBar total={meta.total} page={page} totalPages={meta.total_pages} perPage={perPage}

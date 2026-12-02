@@ -4,17 +4,9 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { SelectField } from '../components/shared/SelectField'
 import { cloudServiceLabel } from '../lib/objectStorage'
 import { providerKey, providerLabel } from '../lib/providers'
-import { chartPalette, chartAxis, chartTooltipStyle, providerChartColor, providerChartColors } from '../lib/chartTheme'
-import { useState, useCallback, useMemo, useEffect } from 'react'
+import { chartPalette, chartAxis, chartTooltipStyle, providerChartColor } from '../lib/chartTheme'
+import { useId, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Globe, Map as MapIcon } from 'lucide-react'
-import {
-  ComposableMap,
-  Geographies,
-  Geography,
-  Marker,
-  ZoomableGroup,
-} from 'react-simple-maps'
 import {
   BarChart,
   Bar,
@@ -31,8 +23,8 @@ import api from '../lib/api'
 import { billingDateRange } from '../lib/billingDates'
 import { fmtMoney, useOrgCurrency } from '../lib/format'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
-import { CostGlobe } from '../features/cost-map/CostGlobe'
-import { hasMapLocation, type RegionExpense, type WorldGeography } from '../features/cost-map/regions'
+import { RegionMap } from '../features/cost-map/RegionMap'
+import { hasMapLocation, locationLabel, regionKey, type RegionExpense, type WorldGeography } from '../features/cost-map/regions'
 import { useOrgStore } from '../store/orgStore'
 import { useThemeStore } from '../store/themeStore'
 
@@ -46,12 +38,6 @@ const DATE_RANGES = [
 const TREEMAP_COLORS = chartPalette
 
 const VIEW_TABS = ['World Map', 'Treemap', 'Unit Economics', 'Budget Matrix']
-
-// Scale bubble radius based on sqrt of cost fraction — clamp to [6, 48]
-function bubbleRadius(cost: number, maxCost: number): number {
-  if (maxCost <= 0) return 6
-  return Math.max(6, Math.min(48, Math.sqrt(Math.max(0, cost) / maxCost) * 48))
-}
 
 interface RegionExpensesResponse {
   expenses: RegionExpense[]
@@ -92,55 +78,7 @@ const DIM_OPTIONS = [
   { value: 'pool',          label: 'Pool' },
 ]
 
-// Theme-dependent configs are computed inside the component (see mapTheme below)
-
-// ─── Tooltip Overlay ──────────────────────────────────────────────────────────
-
-function MapTooltip({
-  entry,
-  position,
-  currency,
-}: {
-  entry: RegionExpense | null
-  position: { x: number; y: number }
-  currency: string
-}) {
-  const { t } = useTranslation()
-  if (!entry) return null
-  const color = providerChartColor(entry.cloud_type)
-  return (
-    <div
-      className="pointer-events-none absolute z-50 bg-surface border border-strong rounded-lg px-3 py-2 text-xs shadow-lg min-w-[160px]"
-      style={{ top: position.y + 12, left: position.x + 12 }}
-    >
-      <p className="font-semibold text-primary">{entry.label || entry.region}</p>
-      <p className="text-secondary">{entry.region}</p>
-      <p className="text-secondary mt-1">
-        <span className="text-muted">{t('costMap.cost')}: </span>
-        <span className="text-accent font-medium">{fmtMoney(entry.total_cost, currency)}</span>
-      </p>
-      <p className="text-secondary">
-        <span className="text-muted">{t('costMap.resources')}: </span>
-        {entry.resource_count}
-      </p>
-      <p className="text-secondary">
-        <span className="text-muted">{t('costMap.share')}: </span>
-        {entry.pct}%
-      </p>
-      <p className="mt-1">
-        <span
-          className="inline-block rounded px-1.5 py-0.5 text-[10px] font-medium"
-          style={{
-            background: `color-mix(in srgb, ${color} 12%, transparent)`,
-            color,
-          }}
-        >
-          {providerLabel(entry.cloud_type, t)}
-        </span>
-      </p>
-    </div>
-  )
-}
+const expenseProvider = (entry: RegionExpense) => providerKey(entry.cloud_type) ?? entry.cloud_type
 
 // ─── Budget Status Badge ──────────────────────────────────────────────────────
 
@@ -200,7 +138,7 @@ function TreemapCell(props: {
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function CostMap() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
   const currency = useOrgCurrency()
@@ -225,32 +163,20 @@ export default function CostMap() {
     'Budget Matrix': t('costMap.tabBudgetMatrix'),
   }
 
-  // Theme-dependent style tokens
-  const mapTheme = {
-    mapBg: 'rgb(var(--surface))',
-    geoFill: 'rgb(var(--map-land))',
-    geoStroke: 'rgb(var(--map-edge))',
-    geoHover: 'rgb(var(--border-strong))',
-    labelFill: 'rgb(var(--text-primary))',
-    tooltip: chartTooltipStyle,
-    axisTickStyle: chartAxis.tick,
-  }
-
   const [activeRange, setActiveRange] = useState(1)
   const [activeTab, setActiveTab] = useState('World Map')
-  const [projection, setProjection] = useState<'flat' | 'globe'>('flat')
-  const [globeUnavailable, setGlobeUnavailable] = useState(false)
-  const handleGlobeUnavailable = useCallback(() => {
-    setProjection('flat')
-    setGlobeUnavailable(true)
-  }, [])
-  const [hoveredRegion, setHoveredRegion] = useState<RegionExpense | null>(null)
-  const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 })
+  const [mapFilters, setMapFilters] = useState<{ orgId?: string; provider: string; region?: RegionExpense }>({ provider: '' })
+  const [selection, setSelection] = useState<{ orgId?: string; key: string }>()
+  const detailsId = useId()
+  const detailsContainer = useRef<HTMLDivElement>(null)
+  const detailsHeading = useRef<HTMLHeadingElement>(null)
+  const { provider, region } = mapFilters.orgId === orgId ? mapFilters : { provider: '', region: undefined }
+  const regionFilter = region ? regionKey(region) : ''
+  const filterActive = provider !== '' || regionFilter !== ''
+  const selectedKey = selection?.orgId === orgId ? selection?.key ?? '' : ''
   const [primaryDim, setPrimaryDim] = useState('service')
   const [secondaryDim, setSecondaryDim] = useState('')
   const [drillFilter, setDrillFilter] = useState<{ dim: string; val: string } | null>(null)
-  const [mapZoom, setMapZoom] = useState(1.0)
-  const [mapCenter, setMapCenter] = useState<[number, number]>([0, 20])
 
   const { startDate, endDate } = billingDateRange(DATE_RANGES[activeRange].days)
 
@@ -333,43 +259,26 @@ export default function CostMap() {
   })
   const budgetMatrix = budgetQuery.data
 
-  const handleMapMouseMove = useCallback((e: React.MouseEvent<SVGElement>) => {
-    setTooltipPos({ x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY })
-  }, [])
-
   const expenses = useMemo(() => regionData?.expenses ?? [], [regionData])
-  const mappedRegions = useMemo(() => expenses.filter(hasMapLocation), [expenses])
-  const maxCost = Math.max(...mappedRegions.map((e) => e.total_cost), 1)
-
-  // ── Auto-fit: derive zoom + center from bounding box of loaded regions ───────
-  const { autoZoom, autoCenter } = useMemo((): { autoZoom: number; autoCenter: [number, number] } => {
-    if (mappedRegions.length === 0) return { autoZoom: 1.0, autoCenter: [0, 20] }
-    const lons = mappedRegions.map((e) => e.coordinates.lon)
-    const lats = mappedRegions.map((e) => e.coordinates.lat)
-    const minLon = Math.min(...lons), maxLon = Math.max(...lons)
-    const minLat = Math.min(...lats), maxLat = Math.max(...lats)
-    const centerLon = (minLon + maxLon) / 2
-    const centerLat = (minLat + maxLat) / 2
-    // Enforce a minimum span so a single point still gets a reasonable zoom
-    const lonSpan = Math.max(maxLon - minLon, 20)
-    const latSpan = Math.max(maxLat - minLat, 20)
-    // 360° and 170° represent the full world in Mercator; multiply spans by 1.6 for padding
-    const zFromLon = 360 / (lonSpan * 1.6)
-    const zFromLat = 170 / (latSpan * 1.6)
-    const zoom = Math.max(1.0, Math.min(6, Math.min(zFromLon, zFromLat)))
-    return { autoZoom: zoom, autoCenter: [centerLon, centerLat] }
-  }, [mappedRegions])
-
-  // Sync map view whenever auto-fit values change (new data or date range)
-  useEffect(() => {
-    setMapZoom(autoZoom)
-    setMapCenter(autoCenter)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoZoom, autoCenter[0], autoCenter[1]])
+  const providers = new Set(expenses.map(expenseProvider))
+  if (provider) providers.add(provider)
+  const providerExpenses = useMemo(
+    () => provider ? expenses.filter(entry => expenseProvider(entry) === provider) : expenses,
+    [expenses, provider],
+  )
+  const visibleExpenses = useMemo(
+    () => regionFilter ? providerExpenses.filter(entry => regionKey(entry) === regionFilter) : providerExpenses,
+    [providerExpenses, regionFilter],
+  )
+  const mappedRegions = useMemo(() => visibleExpenses.filter(hasMapLocation), [visibleExpenses])
+  const mappedProviders = new Set(mappedRegions.map(expenseProvider))
+  const regionOptions = new Map(providerExpenses.map(entry => [regionKey(entry), entry]))
+  if (region && !regionOptions.has(regionFilter)) regionOptions.set(regionFilter, region)
+  const selectedRegion = visibleExpenses.find(entry => regionKey(entry) === selectedKey)
 
   const providerTotals = new Map<string, number>()
-  for (const expense of expenses) {
-    const key = providerKey(expense.cloud_type) ?? expense.cloud_type
+  for (const expense of visibleExpenses) {
+    const key = expenseProvider(expense)
     providerTotals.set(key, (providerTotals.get(key) ?? 0) + expense.total_cost)
   }
   const byProvider = Array.from(providerTotals, ([key, cost]) => ({
@@ -378,6 +287,15 @@ export default function CostMap() {
     cost: Math.round(cost * 100) / 100,
   }))
     .sort((a, b) => b.cost - a.cost)
+
+  function selectRegion(key: string, reveal = false) {
+    setSelection({ orgId, key })
+    if (reveal) detailsHeading.current?.focus()
+  }
+
+  const regionOptionLabel = (entry: RegionExpense) =>
+    [locationLabel(entry, i18n.language), providerLabel(entry.cloud_type, t), entry.region].filter(Boolean).join(' · ')
+  const shareLabel = (pct: number) => (pct / 100).toLocaleString(i18n.language, { style: 'percent', maximumFractionDigits: 1 })
 
   function dimensionLabel(dim: string, value: string) {
     if (dim === 'cloud') return providerLabel(value, t)
@@ -404,7 +322,7 @@ export default function CostMap() {
         </div>
 
         {/* Date range */}
-        <div className="segmented-control ml-auto">
+        <div className="segmented-control ml-auto" role="group" aria-label={t('expenses.dateRange')}>
           {DATE_RANGES.map((r, i) => (
             <button aria-pressed={activeRange === i}
               key={r.label}
@@ -421,13 +339,15 @@ export default function CostMap() {
       {regionQuery.isSuccess && regionData && activeTab === 'World Map' && (
         <div className="map-summary">
           <div>
-            <p className="text-xs text-muted">{t('costMap.totalSpend')}</p>
-            <p className="text-2xl font-semibold text-primary">{formatCost(regionData.total_cost)}</p>
+            <p className="text-xs text-muted">{t(filterActive ? 'costMap.filteredSpend' : 'costMap.totalSpend')}</p>
+            <p className="text-2xl font-semibold text-primary">{formatCost(filterActive
+              ? visibleExpenses.reduce((sum, entry) => sum + entry.total_cost, 0)
+              : regionData.total_cost)}</p>
           </div>
           <div className="map-summary-divider" />
           <div>
-            <p className="text-xs text-muted">{t('costMap.regions')}</p>
-            <p className="text-lg font-semibold text-accent">{expenses.length}</p>
+            <p className="text-xs text-muted">{t('costMap.mappedRegions')}</p>
+            <p className="text-lg font-semibold text-accent">{mappedRegions.length}</p>
           </div>
           <div className="map-summary-divider" />
           <div>
@@ -452,136 +372,93 @@ export default function CostMap() {
           <div className="space-y-6">
             <ReportQueryState query={regionQuery}>
               <>
-                {/* Map */}
-                <div className="bg-surface rounded-xl border border-edge p-2 relative">
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2">
-                    <p className="text-sm font-semibold text-primary">{t('costMap.cloudRegionSpend')}</p>
-                    <div role="group" aria-label={t('costMap.mapView')} className="segmented-control">
-                      <button type="button" className="segment inline-flex items-center gap-1.5" aria-pressed={projection === 'flat'}
-                        onClick={() => { setGlobeUnavailable(false); setProjection('flat') }}>
-                        <MapIcon size={15} />{t('costMap.flatMap')}
-                      </button>
-                      <button type="button" className="segment inline-flex items-center gap-1.5" aria-pressed={projection === 'globe'}
-                        onClick={() => { setHoveredRegion(null); setGlobeUnavailable(false); setProjection('globe') }}>
-                        <Globe size={15} />{t('costMap.globe')}
-                      </button>
-                    </div>
+                <section className="panel space-y-4 p-4" aria-labelledby="cost-region-map-title">
+                  <h2 className="panel-title" id="cost-region-map-title">{t('costMap.cloudRegionSpend')}</h2>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <SelectField
+                      label={t('providers.field')}
+                      value={provider}
+                      onValueChange={value => {
+                        const nextRegion = region && (!value || expenseProvider(region) === value) ? region : undefined
+                        setMapFilters({ orgId, provider: value, region: nextRegion })
+                      }}
+                      items={[{ value: '', label: t('common.all') }, ...Array.from(providers, value => (
+                        { value, label: providerLabel(value, t) }
+                      ))]}
+                    />
+                    <SelectField
+                      label={t('cmdb.region')}
+                      value={regionFilter}
+                      onValueChange={value => {
+                        setMapFilters({ orgId, provider, region: regionOptions.get(value) })
+                        selectRegion(value)
+                      }}
+                      items={[{ value: '', label: t('common.all') }, ...Array.from(regionOptions, ([value, entry]) => (
+                        { value, label: regionOptionLabel(entry) }
+                      ))]}
+                    />
                   </div>
-                  <div className="px-3 pb-3">
-                    <div className="flex flex-wrap gap-x-3 gap-y-2">
-                      {Object.entries(providerChartColors).filter(([k]) => k !== 'unknown').map(([k, c]) => (
-                        <span key={k} className="flex items-center gap-1.5 text-xs text-secondary">
-                          <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: c }} />
-                          {providerLabel(k, t)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  {globeUnavailable && <p role="status" className="px-3 pb-2 text-xs text-secondary">{t('costMap.globeUnavailable')}</p>}
-                  <ReportQueryState
-                    query={geographyQuery}
-                    errorMessage={t('costMap.geographyLoadFailed')}
-                    loadingPlaceholder={<div className="skeleton h-[420px]" role="status" aria-label={t('common.loading')} />}
-                  >
-                    {geographyQuery.data && (projection === 'globe' ? (
-                      <CostGlobe geography={geographyQuery.data} regions={mappedRegions} currency={currency} onUnavailable={handleGlobeUnavailable} />
-                    ) : (
-                      <div
-                        className="relative overflow-hidden rounded-lg"
-                        onMouseMove={handleMapMouseMove as unknown as React.MouseEventHandler<HTMLDivElement>}
-                      >
-                        <ComposableMap
-                          projection="geoMercator"
-                          projectionConfig={{ scale: 130, center: [0, 20] }}
-                          style={{ width: '100%', height: '420px', background: mapTheme.mapBg, transition: 'background 0.2s' }}
-                        >
-                          <ZoomableGroup
-                            zoom={mapZoom}
-                            center={mapCenter}
-                            onMoveEnd={({ zoom, coordinates }: { zoom: number; coordinates: [number, number] }) => {
-                              setMapZoom(zoom)
-                              setMapCenter(coordinates)
-                            }}
-                          >
-                            <Geographies geography={geographyQuery.data}>
-                              {({ geographies }: { geographies: object[] }) =>
-                                geographies.map((geo: object) => (
-                                  <Geography
-                                    key={(geo as { rsmKey: string }).rsmKey}
-                                    geography={geo}
-                                    fill={mapTheme.geoFill}
-                                    stroke={mapTheme.geoStroke}
-                                    strokeWidth={0.5}
-                                    style={{
-                                      default: { outline: 'none' },
-                                      hover: { fill: mapTheme.geoHover, outline: 'none' },
-                                      pressed: { outline: 'none' },
-                                    }}
-                                  />
-                                ))
-                              }
-                            </Geographies>
-
-                            {mappedRegions.map((entry) => {
-                              const r = bubbleRadius(entry.total_cost, maxCost)
-                              const color = providerChartColor(entry.cloud_type)
-                              return (
-                                <Marker
-                                  key={`${entry.region}-${entry.cloud_type}`}
-                                  coordinates={[entry.coordinates.lon, entry.coordinates.lat]}
-                                  onMouseEnter={() => setHoveredRegion(entry)}
-                                  onMouseLeave={() => setHoveredRegion(null)}
-                                >
-                                  <circle
-                                    r={r / mapZoom}
-                                    fill={color}
-                                    fillOpacity={0.75}
-                                    stroke={color}
-                                    strokeWidth={1.5 / mapZoom}
-                                    strokeOpacity={0.9}
-                                    style={{ cursor: 'pointer' }}
-                                  />
-                                  {r > 18 && (
-                                    <text
-                                      textAnchor="middle"
-                                      y={(r / mapZoom) + (10 / mapZoom)}
-                                      style={{ fontFamily: 'sans-serif', fill: mapTheme.labelFill, fontSize: `${10 / mapZoom}px` }}
-                                    >
-                                      {entry.label || entry.region}
-                                    </text>
-                                  )}
-                                </Marker>
-                              )
-                            })}
-                          </ZoomableGroup>
-                        </ComposableMap>
-
-                        {/* Tooltip */}
-                        <MapTooltip entry={hoveredRegion} position={tooltipPos} currency={currency} />
-
-                        {/* Zoom controls */}
-                        <div className="absolute bottom-3 right-3 flex flex-col gap-1">
-                          {[{ label: '+', delta: 0.5 }, { label: '−', delta: -0.5 }].map(({ label, delta }) => (
-                            <button
-                              key={label}
-                              onClick={() => setMapZoom((z) => Math.max(0.8, Math.min(8, z + delta)))}
-                              className="w-7 h-7 bg-subtle hover:bg-emphasis border border-strong rounded text-secondary text-sm font-bold flex items-center justify-center"
-                            >
-                              {label}
-                            </button>
-                          ))}
-                          <button
-                            onClick={() => { setMapZoom(autoZoom); setMapCenter(autoCenter) }}
-                            title={t('costMap.resetFit')}
-                            className="w-7 h-7 bg-subtle hover:bg-emphasis border border-strong rounded text-muted text-[10px] flex items-center justify-center"
-                          >
-                            ⊕
-                          </button>
-                        </div>
-                      </div>
+                  {mappedProviders.size > 0 && <ul className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-secondary">
+                    {Array.from(mappedProviders, value => (
+                      <li key={value} className="inline-flex items-center gap-1.5">
+                        <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full" style={{ background: providerChartColor(value) }} />
+                        {providerLabel(value, t)}
+                      </li>
                     ))}
-                  </ReportQueryState>
-                </div>
+                  </ul>}
+                  {visibleExpenses.length > mappedRegions.length && <p className="text-xs text-secondary">
+                    {t('costMap.nonPointCharges', { count: visibleExpenses.length - mappedRegions.length })}{' '}
+                    <a className="text-link" href="#cost-map-regions">{t('costMap.regionBreakdown')}</a>
+                  </p>}
+                  <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_16rem]">
+                    <div className="min-w-0">
+                      {mappedRegions.length ? (
+                        <ReportQueryState
+                          query={geographyQuery}
+                          errorMessage={t('costMap.geographyLoadFailed')}
+                          loadingPlaceholder={<div className="skeleton h-[420px]" role="status" aria-label={t('common.loading')} />}
+                        >
+                          {geographyQuery.data && <RegionMap geography={geographyQuery.data} regions={mappedRegions}
+                            selectedKey={selectedKey} detailsId={detailsId} onSelect={(key, pointer) => {
+                              selectRegion(key)
+                              if (pointer) requestAnimationFrame(() => detailsContainer.current?.scrollIntoView({ block: 'nearest' }))
+                            }} />}
+                        </ReportQueryState>
+                      ) : <p role="status" className="empty-state">
+                        {t(!visibleExpenses.length && filterActive ? 'costMap.noMatchingRegions' : 'costMap.noMappedRegions')}
+                      </p>}
+                    </div>
+                    <div className="scroll-m-4 scroll-mb-20 rounded-lg border border-edge bg-subtle p-4" id={detailsId} ref={detailsContainer}>
+                      <h3 tabIndex={-1} ref={detailsHeading} className="text-sm font-semibold text-primary">
+                        {t('costMap.regionDetails')}
+                      </h3>
+                      <div aria-live="polite" aria-atomic="true" className="mt-3">
+                        {selectedRegion ? (
+                          <>
+                            <p className="font-medium text-primary">{locationLabel(selectedRegion, i18n.language)}</p>
+                            <p className="mt-1 break-words text-xs text-secondary">
+                              {[providerLabel(selectedRegion.cloud_type, t), selectedRegion.region].filter(Boolean).join(' · ')}
+                            </p>
+                            <dl className="mt-4 space-y-2 text-sm">
+                              <div>
+                                <dt className="text-xs text-muted">{t('costMap.cost')}</dt>
+                                <dd className="text-2xl font-semibold tabular-nums">{formatCost(selectedRegion.total_cost)}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-secondary">{t('costMap.shareOfTotal')}</dt>
+                                <dd>{shareLabel(selectedRegion.pct)}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-secondary">{t('costMap.resources')}</dt>
+                                <dd>{selectedRegion.resource_count.toLocaleString(i18n.language)}</dd>
+                              </div>
+                            </dl>
+                          </>
+                        ) : <p className="text-sm text-secondary">{t('costMap.chooseRegionDetails')}</p>}
+                      </div>
+                    </div>
+                  </div>
+                </section>
 
                 {/* Provider breakdown bar chart */}
                 {byProvider.length > 0 && (
@@ -589,10 +466,10 @@ export default function CostMap() {
                     <p className="text-sm font-semibold text-secondary mb-4">{t('costMap.spendByProvider')}</p>
                     <ResponsiveContainer width="100%" height={120}>
                       <BarChart data={byProvider} layout="vertical" margin={{ left: 16, right: 24 }}>
-                        <XAxis {...chartAxis} type="number" tick={mapTheme.axisTickStyle} tickFormatter={formatCost} />
-                        <YAxis {...chartAxis} type="category" dataKey="name" tick={mapTheme.axisTickStyle} width={116} />
+                        <XAxis {...chartAxis} type="number" tick={chartAxis.tick} tickFormatter={formatCost} />
+                        <YAxis {...chartAxis} type="category" dataKey="name" tick={chartAxis.tick} width={116} />
                         <Tooltip
-                          contentStyle={mapTheme.tooltip}
+                          contentStyle={chartTooltipStyle}
                           formatter={(v: number) => [formatCost(v), t('costMap.cost')]}
                         />
                         <Bar isAnimationActive={false} maxBarSize={32} dataKey="cost" radius={[0, 4, 4, 0]}>
@@ -611,10 +488,10 @@ export default function CostMap() {
                 {/* Region table */}
                 <div className="bg-surface rounded-xl border border-edge overflow-hidden">
                   <div className="px-5 py-3 border-b border-edge">
-                    <p className="text-sm font-semibold text-secondary">{t('costMap.regionBreakdown')}</p>
+                    <h2 id="cost-map-regions" tabIndex={-1} className="text-sm font-semibold text-secondary">{t('costMap.regionBreakdown')}</h2>
                   </div>
                   <div className="overflow-x-auto">
-                    <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
+                    <div role="region" aria-labelledby="cost-map-regions" className="table-scroll" tabIndex={0}><Table aria-labelledby="cost-map-regions">
                       <Table.Header variant="compact">
                         <Table.Row className="border-b border-edge text-xs text-muted uppercase tracking-wider">
                           <Table.Head className="px-5 py-3 text-left">{t('cmdb.region')}</Table.Head>
@@ -622,21 +499,34 @@ export default function CostMap() {
                           <Table.Head className="px-5 py-3 text-left">{t('costMap.cloud')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-right">{t('costMap.resources')}</Table.Head>
                           <Table.Head className="px-5 py-3 text-right">{t('costMap.cost')}</Table.Head>
-                          <Table.Head className="px-5 py-3 text-right">{t('costMap.share')}</Table.Head>
+                          <Table.Head className="px-5 py-3 text-right">{t('costMap.shareOfTotal')}</Table.Head>
                         </Table.Row>
                       </Table.Header>
                       <Table.Body>
-                        {expenses.length === 0 ? (
+                        {visibleExpenses.length === 0 ? (
                           <Table.Row>
                             <Table.Cell colSpan={6} className="px-5 py-8 text-center text-muted text-sm">
-                              {t('costMap.noExpenseData')}
+                              {t(filterActive ? 'costMap.noMatchingRegions' : 'costMap.noExpenseData')}
                             </Table.Cell>
                           </Table.Row>
                         ) : (
-                          expenses.map((e) => (
-                            <Table.Row key={`${e.region}-${e.cloud_type}`} className="border-b border-edge/50 hover:bg-subtle/30 transition-colors">
-                              <Table.Cell className="px-5 py-3 font-mono text-xs text-secondary">{e.region}</Table.Cell>
-                              <Table.Cell className="px-5 py-3 text-secondary">{e.label}</Table.Cell>
+                          visibleExpenses.map((e) => (
+                            <Table.Row key={regionKey(e)} className={`border-b border-edge/50 hover:bg-subtle transition-colors ${selectedRegion === e ? 'bg-accent-soft' : ''}`}>
+                              <Table.Cell className="px-5 py-3 font-mono text-xs text-secondary">{e.region || '—'}</Table.Cell>
+                              <Table.Cell className="px-5 py-3 text-secondary">
+                                <button
+                                  type="button"
+                                  className="text-link text-left"
+                                  aria-label={regionOptionLabel(e)}
+                                  aria-pressed={selectedRegion === e}
+                                  aria-controls={detailsId}
+                                  onClick={() => selectRegion(regionKey(e), true)}
+                                >
+                                  {locationLabel(e, i18n.language)}
+                                </button>
+                                {e.location_kind === 'billing_area' && <small className="block text-muted">{t('costMap.billingArea')}</small>}
+                                {e.location_kind === 'cross_region' && <small className="block text-muted">{t('costMap.crossRegion')}</small>}
+                              </Table.Cell>
                               <Table.Cell className="px-5 py-3">
                                 <span
                                   className="inline-block rounded px-2 py-0.5 text-xs font-medium"
@@ -657,10 +547,10 @@ export default function CostMap() {
                                   <div className="w-16 bg-subtle rounded-full h-1.5">
                                     <div
                                       className="h-1.5 rounded-full bg-accent"
-                                      style={{ width: `${Math.min(100, e.pct)}%` }}
+                                      style={{ width: `${Math.max(0, Math.min(100, e.pct))}%` }}
                                     />
                                   </div>
-                                  <span className="text-secondary text-xs w-10 text-right">{e.pct}%</span>
+                                  <span className="text-secondary text-xs min-w-10 text-right">{shareLabel(e.pct)}</span>
                                 </div>
                               </Table.Cell>
                             </Table.Row>
@@ -798,10 +688,10 @@ export default function CostMap() {
                   <p className="text-sm font-semibold text-secondary mb-4">{t('costMap.totalCostByType')}</p>
                   <ResponsiveContainer width="100%" height={220}>
                     <BarChart data={unitEcon.data} margin={{ left: 8, right: 16 }}>
-                      <XAxis {...chartAxis} dataKey="resource_type" tick={mapTheme.axisTickStyle} />
-                      <YAxis {...chartAxis} width={92} tick={mapTheme.axisTickStyle} tickFormatter={formatCost} />
+                      <XAxis {...chartAxis} dataKey="resource_type" tick={chartAxis.tick} />
+                      <YAxis {...chartAxis} width={92} tick={chartAxis.tick} tickFormatter={formatCost} />
                       <Tooltip
-                        contentStyle={mapTheme.tooltip}
+                        contentStyle={chartTooltipStyle}
                         formatter={(v: number) => [formatCost(v), t('resources.colTotalCost')]}
                       />
                       <Bar isAnimationActive={false} maxBarSize={32} dataKey="total_cost" radius={[4, 4, 0, 0]}>

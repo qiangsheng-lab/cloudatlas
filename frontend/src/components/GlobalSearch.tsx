@@ -1,6 +1,6 @@
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { Button } from '@cloudflare/kumo/components/button'
-import { recommendationTitle, storageRecommendationType } from '../lib/objectStorage'
+import { recommendationTitle, recommendationType } from '../lib/recommendations'
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -61,7 +61,7 @@ export default function GlobalSearch({ open, onOpenChange: setOpen }: {
     })) },
     { label: t('search.groupCis'), items: results.cis.map((r) => ({ key: `ci:${r.id}`, label: r.display_name || r.name, sub: r.name, path: workspaceId ? `/cmdb?ci_id=${encodeURIComponent(r.id)}` : `/cmdb?ci=${encodeURIComponent(r.id)}&org=${encodeURIComponent(currentOrg!.id)}` })) },
     { label: t('nav.resources'), items: results.resources.map((r) => ({ key: `resource:${r.id}`, label: r.name ?? r.id, sub: `${r.resource_type ?? ''} · ${fmtMoney(r.cost)}`, path: '/resources' + (workspaceId&&orgId?'?org='+orgId:'') })) },
-    { label: t('nav.recommendations'), items: results.recommendations.map((r) => ({ key: `rec:${r.id}`, label: recommendationTitle(r), sub: `${storageRecommendationType(r.rec_type)} · ${fmtMoney(r.savings)}`, path: '/recommendations' + (workspaceId&&orgId?'?org='+orgId:'') })) },
+    { label: t('nav.recommendations'), items: results.recommendations.map((r) => ({ key: `rec:${r.id}`, label: recommendationTitle(t, r), sub: `${recommendationType(t, r.rec_type)} · ${fmtMoney(r.savings)}`, path: '/recommendations' + (workspaceId&&orgId?'?org='+orgId:'') })) },
     { label: t('nav.services'), items: results.services.map((r) => ({ key: `service:${r.id}`, label: r.display_name || r.name, sub: r.name === (r.display_name || r.name) ? '' : r.name, path: workspaceId ? `/services?view=business&serviceId=${encodeURIComponent(r.id)}` : '/services' })) },
     { label: t('nav.pools'), items: results.pools.map((r) => ({ key: `pool:${r.id}`, label: r.name, sub: '', path: '/pools' + (workspaceId&&orgId?'?org='+orgId:'') })) },
   ].filter((group) => group.items.length > 0)

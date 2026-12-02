@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -319,6 +319,7 @@ function Pairs({
               </Table.Body>
             </Table>
           </div>
+          {q.data.data.length === 0 && <p className="empty-state">{t('topology.emptyPairs')}</p>}
           <Pager page={page} pages={q.data.meta.total_pages} change={setPage} />
         </>
       )}
@@ -328,20 +329,26 @@ function Pairs({
 function Relations({
   ws,
   values,
-  goType,
-  spatial,
+  assetHref,
+  graphType,
   change,
   selected,
 }: {
   ws: string
   values: FilterParams & { focus_ci?: string }
-  goType: (id: string) => void
-  spatial: boolean
+  assetHref: (id: string) => string
+  graphType: string
   change: (k: string, v: string) => void
   selected: string
 }) {
   const { t, i18n } = useTranslation(),
     [unavailable, setUnavailable] = useState(false)
+  const onUnavailable = useCallback(() => setUnavailable(true), [])
+  const detail = useRef<HTMLDivElement>(null)
+  function inspect(id: string, fromPointer?: boolean) {
+    change('selected', id)
+    if (fromPointer) detail.current?.scrollIntoView({ block: 'nearest' })
+  }
   const q = useQuery({
     queryKey: ['ws-relationships', ws, values],
     queryFn: async ({ signal }) =>
@@ -352,77 +359,84 @@ function Relations({
     () => overviewGraph(undefined, q.data, false, t, i18n.language),
     [q.data, t, i18n.language],
   )
-  const diagram: Diagram = useMemo(() => ({ nodes: graph.nodes, edges: graph.edges, layout: 'global' }), [graph])
-  const selection = graph.edges.find((g) => g.id === selected)
+  const filteredType = graph.byId.get(graphType)?.id ?? ''
+  const diagram: Diagram = useMemo(() => {
+    if (!filteredType) return { nodes: graph.nodes, edges: graph.edges, layout: 'global' }
+    const edges = graph.edges.filter((edge) => edge.source === filteredType || edge.target === filteredType)
+    const endpoints = new Set([filteredType, ...edges.flatMap((edge) => [edge.source, edge.target])])
+    return { nodes: graph.nodes.filter((node) => endpoints.has(node.id)), edges, layout: 'global' }
+  }, [filteredType, graph])
+  const edgeSelection = graph.edges.find((edge) => edge.id === selected && diagram.edges.includes(edge))
+  const nodeSelection = diagram.nodes.find((node) => node.id === selected)
   return (
     <ReportQueryState query={q}>
       {q.data && (
         <section className="panel p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="panel-title">
-              {t('ws.graphCounts', {
-                types: q.data.nodes.length,
-                count: graph.edges.reduce((n, e) => n + (e.count || 0), 0),
-              })}
-            </h2>
-            {!unavailable && (
-              <div className="flex gap-1">
-                {['2d', '3d'].map((mode) => (
-                  <Button
-                    type="button"
-                    size="sm"
-                    key={mode}
-                    aria-pressed={(mode === '3d') === spatial}
-                    onClick={() => change('view', mode)}
-                  >
-                    {mode.toUpperCase()}
-                  </Button>
-                ))}
+          <h2 className="panel-title">
+            {t('ws.graphCounts', {
+              types: diagram.nodes.length,
+              count: diagram.edges.reduce((count, edge) => count + (edge.count ?? 0), 0),
+            })}
+          </h2>
+          {!!graph.nodes.length && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <SelectField
+                label={t('ws.type')}
+                value={filteredType}
+                onValueChange={(id) => change('graph_type', id)}
+                items={[{ value: '', label: t('ws.all') }, ...graph.nodes.map(({ id, name }) => ({ value: id, label: name }))]}
+              />
+              <SelectField
+                label={t('ws.recordedGroup')}
+                value={edgeSelection?.id || ''}
+                onValueChange={(id) => change('selected', id)}
+                disabled={!diagram.edges.length}
+                items={[
+                  { value: '', label: t('ws.choose') },
+                  ...diagram.edges.map((edge) => ({
+                    value: edge.id,
+                    label: `${graph.byId.get(edge.source)?.name} ${edge.directed ? '→' : '↔'} ${graph.byId.get(edge.target)?.name} · ${edge.label} (${edge.count})`,
+                  })),
+                ]}
+              />
+            </div>
+          )}
+          {!diagram.edges.length && <p className="empty-state">{t('ws.noEdges')}</p>}
+          {!!diagram.nodes.length && (
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(16rem,1fr)]">
+              {unavailable ? (
+                <p className="empty-state">{t('ws.diagramUnavailable')}</p>
+              ) : (
+                <RelationshipGraph
+                  diagram={diagram}
+                  selection={selected}
+                  label={t('nav.modelTopology')}
+                  onSelect={inspect}
+                  onEdgeSelect={inspect}
+                  onUnavailable={onUnavailable}
+                />
+              )}
+              <div className="min-w-0 space-y-3 rounded-lg border border-edge p-3">
+                <div aria-live="polite" ref={detail}>
+                  <h3 className="panel-title">{edgeSelection?.label || nodeSelection?.name || t('ws.graphDetail')}</h3>
+                  {edgeSelection ? (
+                    <p className="panel-caption">
+                      {graph.byId.get(edgeSelection.source)?.name} {edgeSelection.directed ? '→' : '↔'} {graph.byId.get(edgeSelection.target)?.name}
+                    </p>
+                  ) : (
+                    <p className="panel-caption">{nodeSelection?.subtitle || t('ws.chooseGraphDetail')}</p>
+                  )}
+                </div>
+                {nodeSelection && (
+                  <Link className="text-link" to={assetHref(nodeSelection.id)}>
+                    {t(nodeSelection.id === 'services' ? 'ws.services' : 'ws.viewModelAssets')}
+                  </Link>
+                )}
+                {edgeSelection?.recorded && (
+                  <Pairs key={edgeSelection.id + JSON.stringify(values)} ws={ws} values={values} group={edgeSelection.recorded} />
+                )}
               </div>
-            )}
-          </div>
-          {graph.nodes.length > 0 && !unavailable && (
-            <RelationshipGraph
-              diagram={diagram}
-              spatial={spatial}
-              selection={selected}
-              label={t('nav.modelTopology')}
-              onSelect={goType}
-              onEdgeSelect={(id) => change('selected', id)}
-              onUnavailable={() => setUnavailable(true)}
-            />
-          )}
-          {graph.edges.length > 0 ? (
-            <SelectField
-              label={t('ws.recordedGroup')}
-              value={selection?.id || ''}
-              onValueChange={(v) => change('selected', v)}
-              items={[
-                { value: '', label: t('ws.choose') },
-                ...graph.edges.map((e) => ({
-                  value: e.id,
-                  label:
-                    graph.byId.get(e.source)?.name +
-                    ' → ' +
-                    graph.byId.get(e.target)?.name +
-                    ' · ' +
-                    e.label +
-                    ' (' +
-                    e.count +
-                    ')',
-                })),
-              ]}
-            />
-          ) : (
-            <p className="empty-state">{t('ws.noEdges')}</p>
-          )}
-          {selection?.recorded && (
-            <Pairs
-              key={selection.id + JSON.stringify(values)}
-              ws={ws}
-              values={values}
-              group={selection.recorded}
-            />
+            </div>
           )}
         </section>
       )}
@@ -438,8 +452,7 @@ export default function WorkspaceConsole({
 }) {
   const [params, set] = useSearchParams(),
     { pathname } = useLocation(),
-    { t } = useTranslation(),
-    navigate = useNavigate()
+    { t } = useTranslation()
   const tree = useDirectoryTree(workspace.id),
     accounts = useAccounts(workspace.id),
     canOperate = useOrgStore((s) => s.organizations.some((o) => workspaceKey(o) === workspace.id))
@@ -460,13 +473,14 @@ export default function WorkspaceConsole({
       (old) => {
         const next = new URLSearchParams(old)
         if (key !== 'page') next.delete('page')
-        if (key !== 'selected' && key !== 'view') next.delete('selected')
+        if (key !== 'selected') next.delete('selected')
+        if (view === 'relationships') next.delete('view')
         if (key === 'product_id') next.delete('service_id')
         if (value) next.set(key, value)
         else next.delete(key)
         return next
       },
-      { replace: true },
+      { replace: true, preventScrollReset: true },
     )
   const pick = (key: string, label: string, options: { id: string; name: string }[]) => (
     <SelectField
@@ -528,7 +542,7 @@ export default function WorkspaceConsole({
           />
         )}
         {Array.from(params.keys()).some((k) =>
-          [...filters, 'ci', 'type', 'focus_ci', 'subject'].some((f) => f === k),
+          [...filters, 'ci', 'type', 'focus_ci', 'subject', 'graph_type'].some((f) => f === k),
         ) && (
           <Button size="sm" onClick={() => set({})}>
             {t('ws.clearFilters')}
@@ -541,19 +555,17 @@ export default function WorkspaceConsole({
         <Relations
           ws={workspace.id}
           values={{ ...values, focus_ci: params.get('focus_ci') || undefined }}
-          spatial={params.get('view') === '3d'}
+          graphType={params.get('graph_type') || ''}
           selected={params.get('selected') || ''}
           change={change}
-          goType={(id) => {
-            if (id === 'services') {
-              navigate('/services')
-              return
+          assetHref={(id) => {
+            if (id === 'services') return values.service_id ? serviceUrl(values.service_id) : '/services'
+            const next = new URLSearchParams()
+            for (const key of filters) {
+              if (values[key]) next.set(key, values[key])
             }
-            const next = new URLSearchParams(params)
-            next.delete('selected')
-            next.delete('focus_ci')
             next.set('ci_type_id', id)
-            navigate('/cmdb?' + next)
+            return '/cmdb?' + next
           }}
         />
       )}

@@ -7,12 +7,10 @@ import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { recordedLabel } from './overviewGraph'
-import type { PathStep } from './perspective'
+import { ciTopologyLink, type PathStep } from './perspective'
 import './perspective.css'
 
-const ciLink = (id: string) => `/ci-topology?view=graph&ci=${encodeURIComponent(id)}`
-
-export function PathEvidence({ path, resourceId }: { path: PathStep[]; resourceId: string | null }) {
+export function PathEvidence({ path, resourceId, targetOrg }: { path: PathStep[]; resourceId: string | null; targetOrg?: string | null }) {
   const { t } = useTranslation()
   const orgId = useOrgStore((s) => s.currentOrg?.id)
   const heading = useId()
@@ -52,7 +50,7 @@ export function PathEvidence({ path, resourceId }: { path: PathStep[]; resourceI
                   )}
                 </span>
               </span>
-              <Link className="proof-node" to={ciLink(id)}>
+              <Link className="proof-node" to={ciTopologyLink(id, targetOrg)}>
                 {name}
               </Link>
               {orgId && <ImpactLink orgId={orgId} id={id} name={name} compact />}

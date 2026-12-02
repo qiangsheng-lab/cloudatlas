@@ -1,11 +1,9 @@
 import { Graph, layout } from '@dagrejs/dagre'
-import { MOUSE, OrthographicCamera, TOUCH, Vector3 } from 'three'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Diagram, DiagramEdge } from './topologyTypes'
 export type { Diagram, DiagramEdge, DiagramNode } from './topologyTypes'
 
 interface Point { x: number; y: number }
-interface Placement extends Point { id: string; z: number }
+interface Placement extends Point { id: string }
 interface Route { edge: DiagramEdge; points: Point[]; label: Point }
 export interface Frame {
   nodes: Placement[]
@@ -32,7 +30,7 @@ function arrange(diagram: Diagram, vertical: boolean) {
   const { width, height } = graph.graph()
   const nodes: Placement[] = diagram.nodes.map(n => {
     const pos = graph.node(n.id)
-    return { id: n.id, x: pos.x, y: pos.y, z: Math.min(120, 12 * (pos.rank ?? 0)) }
+    return { id: n.id, x: pos.x, y: pos.y }
   })
   const routes: Route[] = diagram.edges.map(edge => {
     const route = graph.edge({ v: edge.source, w: edge.target, name: edge.id })
@@ -58,117 +56,127 @@ function port(node: Point, toward: Point, w: number, h: number): Point {
   return { x: node.x + dx / length, y: node.y + dy / length }
 }
 
-export function projectRelationships(host: HTMLDivElement, diagram: Diagram, spatial: boolean, publish: (frame: Frame) => void) {
-  const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100000)
-  camera.position.set(0, 0, 16000)
-  const controls = new OrbitControls(camera, host)
-  controls.enableRotate = spatial
-  controls.screenSpacePanning = true
-  controls.mouseButtons.LEFT = spatial ? MOUSE.ROTATE : MOUSE.PAN
-  controls.touches.ONE = spatial ? TOUCH.ROTATE : TOUCH.PAN
-  controls.enableDamping = false
-  const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  let plan = arrange(diagram, host.clientWidth < 620)
+export function projectRelationships(host: HTMLDivElement, diagram: Diagram, publish: (frame: Frame) => void) {
   let vertical = host.clientWidth < 620
-  let width = 1, height = 1, fit = 1, frame = 0
-  const point = new Vector3()
+  let plan = arrange(diagram, vertical)
+  let width = 0, height = 0, fit = 1, frame = 0
+  let zoomLevel = 1
+  let center = { x: plan.width / 2, y: plan.height / 2 }
+  let drag: { pointer: number; x: number; y: number } | undefined
 
   function schedule() { if (!frame) frame = requestAnimationFrame(draw) }
-  function project(x: number, y: number, z: number): Point {
-    point.set(x - plan.width / 2, plan.height / 2 - y, spatial ? z : 0).project(camera)
-    return { x: (1 + point.x) * width / 2, y: (1 - point.y) * height / 2 }
+  function project(p: Point): Point {
+    const scale = fit * zoomLevel
+    return { x: (p.x - center.x) * scale + width / 2, y: (p.y - center.y) * scale + height / 2 }
   }
   function draw() {
-    controls.enableDamping = spatial && !motion.matches
-    const changed = controls.update()
-    camera.updateMatrixWorld()
-    const scale = camera.zoom
-    const nodes = plan.nodes.map(n => ({ ...n, ...project(n.x, n.y, n.z) }))
+    frame = 0
+    const scale = fit * zoomLevel
+    const nodes = plan.nodes.map(n => ({ id: n.id, ...project(n) }))
     const byId = new Map(nodes.map(n => [n.id, n]))
     const edges = plan.routes.map(({ edge, points, label }) => {
       const a = byId.get(edge.source)!, b = byId.get(edge.target)!
-      const bends = points.slice(1, -1).map((p, i) => project(p.x, p.y, a.z + (b.z - a.z) * (i + 1) / (points.length - 1)))
+      const bends = points.slice(1, -1).map(project)
       const w = plan.cardWidth * scale / 2 + 1, h = plan.cardHeight * scale / 2 + 1
       const start = port(a, bends[0] ?? b, w, h)
       const end = port(b, bends[bends.length - 1] ?? a, w, h)
-      return { edge, path: curve([start, ...bends, end]), label: project(label.x, label.y, (a.z + b.z) / 2) }
+      return { edge, path: curve([start, ...bends, end]), label: project(label) }
     })
-    publish({ nodes, edges, scale, zoom: Math.round(scale / fit * 100), cardWidth: plan.cardWidth, cardHeight: plan.cardHeight })
-    frame = 0
-    if (changed && controls.enableDamping) schedule()
+    publish({ nodes, edges, scale, zoom: Math.round(zoomLevel * 100), cardWidth: plan.cardWidth, cardHeight: plan.cardHeight })
   }
-  function reset(readable = false) {
-    controls.target.set(0, 0, 0)
-    camera.position.set(spatial ? 3400 : 0, spatial ? 3300 : 0, 16000)
-    camera.zoom = fit
-    if (readable && spatial && vertical && diagram.layout === 'global' && fit < 0.75) {
-      const degrees = new Map<string, number>()
-      for (const e of diagram.edges) {
-        degrees.set(e.source, (degrees.get(e.source) ?? 0) + 1)
-        degrees.set(e.target, (degrees.get(e.target) ?? 0) + 1)
-      }
-      const hub = plan.nodes.reduce((best, n) => (degrees.get(n.id) ?? 0) > (degrees.get(best.id) ?? 0) ? n : best)
-      controls.target.set(hub.x - plan.width / 2, plan.height / 2 - hub.y, hub.z)
-      camera.position.add(controls.target)
-      camera.zoom = 0.85
-    }
-    camera.updateProjectionMatrix()
-    controls.update()
+  function reset() {
+    center = { x: plan.width / 2, y: plan.height / 2 }
+    zoomLevel = 1
     schedule()
   }
   function resize() {
-    width = Math.max(1, host.clientWidth)
-    height = Math.max(1, host.clientHeight)
-    if ((width < 620) !== vertical) { vertical = width < 620; plan = arrange(diagram, vertical) }
-    camera.left = -width / 2; camera.right = width / 2; camera.top = height / 2; camera.bottom = -height / 2
+    const nextWidth = Math.max(1, host.clientWidth)
+    const nextHeight = Math.max(1, host.clientHeight)
+    if (nextWidth === width && nextHeight === height) return
+
+    width = nextWidth
+    height = nextHeight
+    if ((width < 620) !== vertical) {
+      vertical = width < 620
+      plan = arrange(diagram, vertical)
+      reset()
+    }
     fit = Math.min(1.12, (width - Math.min(48, width * 0.08)) / Math.max(1, plan.width), (height - Math.min(38, height * 0.08)) / Math.max(1, plan.height))
-    controls.minZoom = fit * 0.5
-    controls.maxZoom = Math.max(3, fit * 4)
-    reset(true)
+    schedule()
+  }
+  function zoom(factor: number, pivotX = 0, pivotY = 0) {
+    const nextZoom = Math.max(0.5, Math.min(Math.max(4, 2 / fit), zoomLevel * factor))
+    const shift = (1 / zoomLevel - 1 / nextZoom) / fit
+    center.x += pivotX * shift
+    center.y += pivotY * shift
+    zoomLevel = nextZoom
+    schedule()
+  }
+  function pan(dx: number, dy: number) {
+    center.x -= dx / (fit * zoomLevel)
+    center.y -= dy / (fit * zoomLevel)
+    schedule()
+  }
+  function wheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) return
+    event.preventDefault()
+    const rect = host.getBoundingClientRect()
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1)
+    zoom(Math.exp(-Math.max(-120, Math.min(120, delta)) * 0.0025), event.clientX - rect.left - width / 2, event.clientY - rect.top - height / 2)
+  }
+  function pointerDown(event: PointerEvent) {
+    if (event.button !== 0 || !event.isPrimary) return
+    host.setPointerCapture(event.pointerId)
+    drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY }
+  }
+  function pointerMove(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointer) return
+    pan(event.clientX - drag.x, event.clientY - drag.y)
+    drag.x = event.clientX
+    drag.y = event.clientY
+  }
+  function endDrag(event: PointerEvent) {
+    if (drag?.pointer === event.pointerId) drag = undefined
   }
   function keyboard(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey) return
-    const delta = 45 / camera.zoom
-    if (event.key === 'Home') reset()
-    else if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
-    else if (spatial) {
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') controls.rotateLeft(event.key === 'ArrowLeft' ? 0.18 : -0.18)
-      else controls.rotateUp(event.key === 'ArrowUp' ? 0.18 : -0.18)
-    } else {
-      const x = event.key === 'ArrowRight' ? delta : event.key === 'ArrowLeft' ? -delta : 0
-      const y = event.key === 'ArrowUp' ? delta : event.key === 'ArrowDown' ? -delta : 0
-      controls.target.x += x; camera.position.x += x
-      controls.target.y += y; camera.position.y += y
-      controls.update(); schedule()
+    switch (event.key) {
+      case 'Home': reset(); break
+      case 'ArrowLeft': pan(45, 0); break
+      case 'ArrowRight': pan(-45, 0); break
+      case 'ArrowUp': pan(0, 45); break
+      case 'ArrowDown': pan(0, -45); break
+      default: return
     }
     event.preventDefault()
   }
   const observer = new ResizeObserver(resize)
   observer.observe(host)
-  controls.addEventListener('change', schedule)
   host.addEventListener('keydown', keyboard)
+  host.addEventListener('wheel', wheel, { passive: false })
+  host.addEventListener('pointerdown', pointerDown)
+  host.addEventListener('pointermove', pointerMove)
+  host.addEventListener('lostpointercapture', endDrag)
   resize()
   return {
     reset,
-    zoom: (inward: boolean) => inward ? controls.dollyIn(0.80) : controls.dollyOut(0.80),
+    zoom: (inward: boolean) => zoom(inward ? 1.25 : 0.8),
     reveal(id: string, link: boolean) {
       const anchor = link ? plan.routes.find(r => r.edge.id === id)?.label : plan.nodes.find(n => n.id === id)
       if (!anchor) return
-      const z = spatial && 'z' in anchor ? Number(anchor.z) : 0
-      const screen = project(anchor.x, anchor.y, z)
-      const margin = link ? 18 : plan.cardWidth * camera.zoom / 2
+      const screen = project(anchor)
+      const margin = link ? 18 : plan.cardWidth * fit * zoomLevel / 2
       if (screen.x >= margin && screen.x <= width - margin && screen.y >= 24 && screen.y <= height - 24) return
-      const delta = new Vector3(anchor.x - plan.width / 2, plan.height / 2 - anchor.y, z).sub(controls.target)
-      controls.target.add(delta)
-      camera.position.add(delta)
-      controls.update()
+      center = { x: anchor.x, y: anchor.y }
       schedule()
     },
     dispose() {
-      controls.removeEventListener('change', schedule)
       host.removeEventListener('keydown', keyboard)
+      host.removeEventListener('wheel', wheel)
+      host.removeEventListener('pointerdown', pointerDown)
+      host.removeEventListener('pointermove', pointerMove)
+      host.removeEventListener('lostpointercapture', endDrag)
       observer.disconnect()
-      controls.dispose()
       cancelAnimationFrame(frame)
     },
   }

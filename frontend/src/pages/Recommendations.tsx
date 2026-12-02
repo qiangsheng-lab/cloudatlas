@@ -1,6 +1,6 @@
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
-import { recommendationTitle, recommendationDescription } from '../lib/objectStorage'
+import { recommendationDescription, recommendationTitle, recommendationType } from '../lib/recommendations'
 import { NativeDialog } from '../components/shared/NativeDialog'
 import { fmtMoney, useMoneyFormatter, useOrgCurrency } from '../lib/format'
 import { useDeferredValue, useMemo, useState } from 'react'
@@ -110,7 +110,7 @@ function RecModal({
   const { t } = useTranslation()
   const steps = getActionSteps(rec.rec_type).map((k) => t(`recommendations.actionStep.${k}`))
   return (
-    <NativeDialog className="items-center justify-center p-4" label={recommendationTitle(rec)} onClose={onClose}>
+    <NativeDialog className="items-center justify-center p-4" label={recommendationTitle(t, rec)} onClose={onClose}>
       <div className="dialog-panel w-full max-w-lg">
         <div className="p-5 border-b border-edge flex items-start justify-between">
           <div>
@@ -119,16 +119,16 @@ function RecModal({
                 {t(`recStatus.${rec.status}`, { defaultValue: rec.status })}
               </span>
               <span className="text-xs text-muted uppercase">
-                {t(`recType.${rec.rec_type}`, { defaultValue: rec.rec_type })}
+                {recommendationType(t, rec.rec_type)}
               </span>
             </div>
-            <h3 className="text-lg font-semibold text-primary">{recommendationTitle(rec)}</h3>
+            <h3 className="text-lg font-semibold text-primary">{recommendationTitle(t, rec)}</h3>
           </div>
           <Button variant="ghost" shape="square" onClick={onClose} aria-label={t('common.close')} className="ml-4">✕</Button>
         </div>
 
         <div className="p-5 space-y-4">
-          <p className="text-secondary text-sm">{recommendationDescription(rec)}</p>
+          <p className="text-secondary text-sm">{recommendationDescription(t, rec)}</p>
 
           <div className="grid grid-cols-2 gap-4">
             <div className="bg-subtle/60 rounded-lg p-3">
@@ -137,7 +137,7 @@ function RecModal({
             </div>
             <div className="bg-success/10 border border-success/25 rounded-lg p-3">
               <p className="text-xs text-muted mb-1">{t('recommendations.potentialSavings')}</p>
-              <p className="text-success font-semibold">{fmt(rec.potential_savings)}/mo</p>
+              <p className="text-success font-semibold">{t('pools.perMonth', { amount: fmt(rec.potential_savings) })}</p>
             </div>
           </div>
 
@@ -510,11 +510,11 @@ export default function Recommendations() {
                       {t(`recStatus.${rec.status}`, { defaultValue: rec.status })}
                     </span>
                     <span className="text-xs text-muted uppercase">
-                      {t(`recType.${rec.rec_type}`, { defaultValue: rec.rec_type })}
+                      {recommendationType(t, rec.rec_type)}
                     </span>
                   </div>
-                  <h3 className="font-semibold text-primary">{recommendationTitle(rec)}</h3>
-                  <p className="text-sm text-secondary mt-1 line-clamp-2">{recommendationDescription(rec)}</p>
+                  <h3 className="font-semibold text-primary">{recommendationTitle(t, rec)}</h3>
+                  <p className="text-sm text-secondary mt-1 line-clamp-2">{recommendationDescription(t, rec)}</p>
                   {rec.status === 'dismissed' && (
                     <div className="mt-3 flex flex-wrap gap-3 text-xs text-muted">
                       <span>{t('recommendations.dismissedAtLabel', { date: formatTimestamp(rec.dismissed_at) })}</span>
@@ -525,7 +525,7 @@ export default function Recommendations() {
                 <div className="flex w-full sm:w-auto sm:flex-col items-center sm:items-end justify-between gap-2 flex-shrink-0">
                   <div className="text-left sm:text-right">
                     <p className="text-xs text-muted">{t('recommendations.potentialSavings')}</p>
-                    <p className="text-lg font-bold text-success">{fmt(rec.potential_savings)}/mo</p>
+                    <p className="text-lg font-bold text-success">{t('pools.perMonth', { amount: fmt(rec.potential_savings) })}</p>
                     <p className="text-xs text-muted mt-0.5">
                       {t('recommendations.currentCost', { amount: fmt(rec.current_monthly_cost) })}
                     </p>

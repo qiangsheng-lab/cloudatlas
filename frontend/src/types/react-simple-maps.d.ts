@@ -12,12 +12,15 @@ declare module 'react-simple-maps' {
   export interface ZoomableGroupProps {
     zoom?: number
     center?: [number, number]
-    onMoveEnd?: (evt: { coordinates: [number, number]; zoom: number }) => void
+    minZoom?: number
+    maxZoom?: number
+    filterZoomEvent?: (event: Event) => boolean
+    onMoveEnd?: (evt: { coordinates?: [number, number]; zoom?: number }) => void
     children?: ReactNode
   }
   export function ZoomableGroup(props: ZoomableGroupProps): JSX.Element
 
-  export interface GeographiesProps {
+  export interface GeographiesProps extends Omit<SVGProps<SVGGElement>, 'children'> {
     geography: string | object
     children: (args: { geographies: object[] }) => ReactNode
   }

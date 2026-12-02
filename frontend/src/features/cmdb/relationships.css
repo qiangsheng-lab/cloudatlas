@@ -15,7 +15,7 @@
 }
 .cmdb-graph[data-global='true'] .cmdb-graph-stage { height: clamp(25rem, 48vh, 36rem); }
 .cmdb-graph-orbit, .cmdb-graph-drawing { position:absolute; inset:0; width:100%; height:100%; }
-.cmdb-graph-orbit { cursor:grab; }
+.cmdb-graph-orbit { cursor:grab; touch-action:pan-y; }
 .cmdb-graph-orbit:active { cursor:grabbing; }
 .cmdb-graph-orbit:focus-visible { outline:2px solid rgb(var(--accent)); outline-offset:-3px; }
 .cmdb-graph-drawing { pointer-events:none; }
@@ -40,7 +40,7 @@
   background:linear-gradient(110deg,color-mix(in srgb,rgb(var(--family)) 6%,rgb(var(--surface))),rgb(var(--surface)) 68%); color:rgb(var(--text-primary)); text-align:start;
   box-shadow:0 2px 5px rgb(var(--text-primary) / .065), inset 0 1px 0 rgb(var(--surface));
 }
-.cmdb-graph-node:is(:hover, :focus-visible, [aria-pressed='true']) {
+.cmdb-graph-node:is(:hover, :focus-visible, [aria-pressed='true'], [data-highlighted='true']) {
   border-color:rgb(var(--family)); box-shadow:0 0 0 2px rgb(var(--family) / .15), 0 3px 8px rgb(var(--family) / .14); z-index:2;
 }
 .cmdb-graph-node[data-muted='true']:not(:hover, :focus-visible) { opacity:.66; }

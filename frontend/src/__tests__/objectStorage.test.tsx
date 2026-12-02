@@ -1,3 +1,4 @@
+import i18n from '../i18n'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -6,7 +7,8 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import api from '../lib/api'
 import ObjectStorage from '../pages/ObjectStorage'
 import { useOrgStore } from '../store/orgStore'
-import { cloudServiceLabel, recommendationTitle } from '../lib/objectStorage'
+import { cloudServiceLabel } from '../lib/objectStorage'
+import { recommendationTitle } from '../lib/recommendations'
 
 vi.mock('../lib/api', () => ({ default: { get: vi.fn() } }))
 const get=vi.mocked(api.get)
@@ -57,5 +59,5 @@ it('localizes provider product labels without editing identifiers inside a resou
  expect(cloudServiceLabel('Aliyun OSS')).toContain('Object Storage')
  expect(cloudServiceLabel('Amazon S3')).toContain('AWS')
  expect(cloudServiceLabel('OSS-archive-account')).toBe('OSS-archive-account')
- expect(recommendationTitle({rec_type:'abandoned_s3_bucket',title:'Abandoned S3 Bucket: finance-S3-archive'})).toBe('Idle object storage bucket · finance-S3-archive')
+ expect(recommendationTitle(i18n.getFixedT('en'), {rec_type:'abandoned_s3_bucket',title:'Abandoned S3 Bucket: finance-S3-archive'})).toBe('Idle object storage bucket · finance-S3-archive')
 })

@@ -10,8 +10,16 @@ export const dimensionForCatalog = {
   applications: 'application',
   services: 'service',
 } as const
-export function perspectiveLink(by: Dimension, subject: string) {
-  return `/model-topology?${new URLSearchParams({ layer: 'perspective', by, subject })}`
+export function perspectiveLink(by: Dimension, subject: string, org?: string) {
+  const query = new URLSearchParams({ layer: 'perspective', by, subject })
+  if (org) query.set('org', org)
+  return '/model-topology?' + query
+}
+
+export function ciTopologyLink(id: string, org?: string | null) {
+  const query = new URLSearchParams({ view: 'graph', ci: id })
+  if (org) query.set('org', org)
+  return '/ci-topology?' + query
 }
 
 export interface Subject {

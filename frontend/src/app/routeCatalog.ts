@@ -11,7 +11,7 @@ export interface ProductRoute {
   help: string
   searchTerms?: string[]
   workspaceIndependent?: boolean
-  workspaceView?: 'home' | 'inventory' | 'relationships' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
+  workspaceView?: 'home' | 'inventory' | 'relationships' | 'ci-topology' | 'business' | 'accounts' | 'billing' | 'expenses' | 'storage' | 'data-flow' | 'rightsizing'
   navigation?: false
 }
 
@@ -33,11 +33,11 @@ export const productRoutes: ProductRoute[] = [
   { path: '/pools', labelKey: 'nav.pools', section: 'nav.section.resourceManagement', icon: Layers, component: lazy(() => import('../pages/Pools')), help: 'allocation' },
   { path: '/shared-environments', labelKey: 'nav.sharedEnvironments', section: 'nav.section.resourceManagement', icon: Globe, component: lazy(() => import('../pages/SharedEnvironments')), help: 'start' },
   { path: '/resource-lifecycle', labelKey: 'nav.resourceLifecycle', section: 'nav.section.resourceManagement', icon: RefreshCw, component: lazy(() => import('../pages/ResourceLifecycle')), help: 'start' },
-  { path: '/k8s-rightsizing', workspaceView: 'rightsizing', labelKey: 'nav.k8sRightsizing', section: 'nav.section.resourceManagement', icon: Container, component: lazy(() => import('../pages/K8sRightsizing')), help: 'start' },
+  { path: '/k8s-rightsizing', workspaceView: 'rightsizing', labelKey: 'nav.k8sRightsizing', section: 'nav.section.resourceManagement', icon: Container, component: lazy(() => import('../pages/K8sRightsizing')), help: 'rightsizing' },
   { path: '/archive', labelKey: 'nav.archive', section: 'nav.section.resourceManagement', icon: Archive, component: lazy(() => import('../pages/Archive')), help: 'start' },
   { path: '/cmdb', workspaceView:'inventory', labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },
   { path: '/cmdb/manage', navigation:false, labelKey: 'nav.cmdb', section: 'nav.section.assetInventory', icon: Server, component: lazy(() => import('../pages/CMDB')), help: 'cmdb' },
-  { path: '/services', workspaceView:'business', labelKey: 'nav.services', section: 'nav.section.assetInventory', icon: Puzzle, component: lazy(() => import('../pages/Services')), help: 'allocation' },
+  { path: '/services', workspaceView:'business', labelKey: 'nav.services', section: 'nav.section.assetInventory', icon: Puzzle, component: lazy(() => import('../pages/Services')), help: 'service-cost' },
   { path: '/dynamic-groups', labelKey: 'nav.dynamicGroups', section: 'nav.section.assetInventory', icon: Target, component: lazy(() => import('../pages/DynamicGroups')), help: 'cmdb' },
   { path: '/ci-types', labelKey: 'nav.ciTypes', section: 'nav.section.assetInventory', icon: Type, component: lazy(() => import('../pages/CITypes')), help: 'cmdb' },
   { path: '/ci-classifications', labelKey: 'nav.classifications', section: 'nav.section.assetInventory', icon: FolderTree, component: lazy(() => import('../pages/CIClassifications')), help: 'cmdb' },
@@ -45,7 +45,7 @@ export const productRoutes: ProductRoute[] = [
   { path: '/model-topology', workspaceView:'relationships', labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
   { path: '/model-topology/manage', navigation:false, labelKey: 'nav.modelTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/ModelTopology')), help: 'cmdb' },
   { path: '/service-templates', labelKey: 'nav.serviceTemplates', section: 'nav.section.assetInventory', icon: ClipboardList, component: lazy(() => import('../pages/ServiceTemplates')), help: 'cmdb' },
-  { path: '/ci-topology', workspaceView:'relationships', labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
+  { path: '/ci-topology', workspaceView:'ci-topology', labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
   { path: '/ci-topology/manage', navigation:false, labelKey: 'nav.ciTopology', section: 'nav.section.assetInventory', icon: Network, component: lazy(() => import('../pages/CITopology')), help: 'cmdb' },
   { path: '/field-templates', labelKey: 'nav.fieldTemplates', section: 'nav.section.assetInventory', icon: Layers, component: lazy(() => import('../pages/FieldTemplates')), help: 'cmdb' },
   { path: '/ci-import', labelKey: 'nav.ciImport', section: 'nav.section.assetInventory', icon: Download, component: lazy(() => import('../pages/CIImport')), help: 'cmdb' },

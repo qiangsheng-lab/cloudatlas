@@ -1,7 +1,7 @@
 # CloudAtlas User Guide
 
 > **CloudAtlas** — Unified FinOps + CMDB Platform  
-> Updated November 3, 2026 · CMDB / FinOps data flow and in-app help
+> Product baseline: PR #55 · Workspace access, service cost attribution and rightsizing
 
 ---
 
@@ -29,7 +29,7 @@
    - [Showback](#73-showback)
    - [Budgets & Quotas](#74-budgets--quotas)
    - [Cost Comparison](#75-cost-comparison)
-   - [S3 Duplicates](#76-s3-duplicates)
+   - [Object Storage](#76-object-storage)
    - [BI Export](#77-bi-export)
 8. [Resource Management](#8-resource-management)
    - [Resources](#81-resources)
@@ -44,7 +44,7 @@
    - [Dynamic Groups](#93-dynamic-groups)
    - [Classifications](#94-classifications)
    - [Associations](#95-associations)
-   - [Model Topology](#96-model-topology)
+   - [Relationship Overview and CI Topology](#96-relationship-overview-and-ci-topology)
    - [Service Templates](#97-service-templates)
    - [CI Import](#98-ci-import)
    - [Inventory Stats](#99-inventory-stats)
@@ -99,16 +99,16 @@ The CloudAtlas sidebar is organized into six groups:
 
 | Group | Pages |
 |---|---|
-| **Overview** | Dashboard, Recommendations, Checklist, AI Center |
-| **Cost Management** | Cost Explorer, Cost Map, Showback, Budgets & Quotas, Cost Comparison, S3 Duplicates, BI Export |
+| **Overview** | Dashboard, Data Flow, Recommendations, Checklist, AI Center |
+| **Cost Management** | Cost Explorer, Cost Map, Showback, Budgets & Quotas, Cost Comparison, Object Storage, BI Export |
 | **Resource Management** | Resources, Pools, Shared Environments, Resource Lifecycle, K8s Rightsizing, Archive |
-| **Asset Inventory** | Configuration Items, Services, Dynamic Groups, CI Types, Classifications, Associations, Model Topology, Service Templates, CI Topology, Field Templates, CI Import, Inventory Stats, External CMDB |
+| **Asset Inventory** | Configuration Items, Services, Dynamic Groups, CI Types, Classifications, Associations, Relationship Overview, Service Templates, CI Topology, Field Templates, CI Import, Host Pool, Inventory Stats, External CMDB, CMDB Audit Log |
 | **Governance** | Compliance, Tagging Coverage, Tagging Policies, Constraints, Drift Detection, Anomaly Detection, Power Schedules, Apply Rules |
-| **Administration** | Cloud Accounts, Billing Import, Cost Centers, Alerts, Alert Events, Events, Webhooks, Integrations, Rules, Settings |
+| **Administration** | Cloud Accounts, Billing Import, Cost Centers, Alerts, Alert Events, Events, Webhooks, Integrations, Rules, Settings, Help Center |
 
 Click a sidebar section heading to expand or collapse its pages. Overview and Cost Management start expanded; the section containing the current page also opens automatically. The active page is highlighted, and the header shows its section and page name. On smaller screens, use the **Menu** button to open the navigation drawer; choosing a page closes it.
 
-The workspace card beneath the CloudAtlas logo shows the current organization. If you belong to multiple organizations, click it to switch workspaces.
+The workspace selector shows the active workspace or standalone organization. Use it to switch between the workspaces and standalone organizations you can access. On management pages that show **Resource scope for this operation**, choose the organization that owns the data you want to manage.
 
 The top-right header contains **Search**, notifications, the language switch, and the sun/moon theme toggle. Open Copilot from the blue button in the bottom-right corner of any workspace page. See [System Keyboard Shortcuts](#system-keyboard-shortcuts) for keyboard access.
 
@@ -165,7 +165,7 @@ The seed data creates a demo organization **Acme Corp** with three pre-configure
 
 The seed also includes two mock cloud accounts with discovered resources, 30+ days of expenses, 13 cost pools, and recommendations — so every page has data to explore without connecting a real cloud.
 
-After logging in you will land on the **Dashboard**, titled **Workspace overview**, which shows:
+After signing in, open **Dashboard** for your active scope. A linked workspace shows the **Workspace overview** of visible businesses and inventory. If you have an organization membership, **Costs and operations** opens its operational dashboard. The standalone organization dashboard shows:
 
 - Month-to-date cloud spend and the number of resources billed this month (not total inventory)
 - Daily spending over the last 30 days and a separate forecast panel
@@ -178,39 +178,25 @@ After logging in you will land on the **Dashboard**, titled **Workspace overview
 
 ### 2.4 Joining an invited workspace
 
-Open the invitation link and sign in with the invited email address. CloudAtlas preserves the invitation destination across sign-in. Review the displayed account and click **Accept invitation** to join; opening the link alone does not accept it. The new workspace becomes active after acceptance. Expired, revoked, already used, or wrong-account invitations cannot be redeemed; ask the workspace administrator for a new invitation when needed.
+Open the invitation link and sign in with the invited email address. CloudAtlas preserves the invitation destination across sign-in. Review the displayed account and click **Accept invitation** to join; opening the link alone does not accept it. The new workspace becomes active after acceptance. Ask the workspace administrator for a new link if the invitation has expired or been used, or if it was issued to a different account.
 
 ## 3. Core Concepts
 
-Understanding these building blocks will help you navigate CloudAtlas effectively.
-
-```
-Organization
-  ├── Members (with Roles)
-  ├── Cloud Accounts  ──► Sync Resources ──► CMDB CIs
-  ├── Cost Pools      ◄── Expenses (daily aggregated)
-  ├── Recommendations ◄── Optimization engine
-  ├── Budgets         ──► Alerts
-  ├── Cost Centers    ──► Business unit allocation
-  ├── Power Schedules ──► Preview resource matches
-  ├── Shared Environments ──► Booking system
-  ├── Lifecycle Policies ──► TTL / idle shutdown
-  └── Webhooks        ──► External notifications
-```
-
-| Concept | Description |
+| Concept | What it controls |
 |---|---|
-| **Organization** | Top-level tenant. All data is scoped to an organization. |
-| **Cloud Account** | Credentials for a cloud provider (AWS, Alibaba, Mock). Resources are discovered and billing is imported from each account. |
-| **CI (Configuration Item)** | Any trackable asset — a VM, database, load balancer, Kubernetes cluster, etc. CIs live in the CMDB. |
-| **Expense** | A daily aggregated cost record for a cloud resource, linked to the cloud account and optionally to a CI. |
-| **Pool** | A hierarchical cost bucket used to allocate and track spending by team, project, or environment. |
-| **Recommendation** | An actionable cost-optimization finding (e.g., "idle instance — save $40/month"). |
-| **Budget** | A spending limit on a pool with configurable alert thresholds. |
-| **Cost Center** | A business unit in a hierarchical cost allocation tree. |
-| **Power Schedule** | A rule that previews which inventory resources match a planned start or stop. |
-| **Shared Environment** | A bookable cloud environment with conflict prevention. |
-| **Lifecycle Policy** | Automated TTL or idle-shutdown rule for cloud resources. |
+| **Workspace** | The scope selected in the console. It can span multiple organizations and cloud accounts, with a shared business directory and resource-specific access grants. |
+| **Organization** | The scope for memberships, operational settings such as currency and exchange rates, and organization-level operations such as pool budgets. A standalone organization can be used directly from the workspace selector. |
+| **Cloud account** | A provider connection associated with an organization. Discovery, billing import and account-level access are tracked for each connection. |
+| **CI (configuration item)** | A tracked asset such as a VM, database, load balancer, Kubernetes cluster or workload. |
+| **Expense** | A billed daily resource record. CloudAtlas matches provider resource IDs to CIs within the applicable organization and account scope. |
+| **Logical service and deployment** | A logical service belongs to the business catalog. A deployment is an environment-specific instance that can link to CIs. |
+| **Pool, budget and cost center** | Pools group resource spending and carry budgets. Cost centers report attributed costs for business units. |
+| **Recommendation** | A finding that identifies an optimization opportunity. K8s rightsizing estimates potential monthly savings from workload metrics. |
+| **Power schedule, shared environment and lifecycle policy** | Controls for scheduling inventory checks, booking shared environments, and defining TTL or idle behavior. |
+
+Workspace membership opens the directory. Business topology, read-only collection status, and expense reporting each use their applicable grants. For example, you can see a cloud connection and its discovery status on **Data Flow** while its cost fields show **Expense read access required**. Ask a workspace access administrator for the cloud account's expense read access when you need to report on it.
+
+Pages such as **Cost Explorer**, **Object Storage**, **Data Flow**, and **K8s Rightsizing** have workspace views. For organization-level settings and writes, choose the owning organization on pages that show **Resource scope for this operation**. For data with several currencies, first confirm the account, selected currency and date range on the report.
 
 ---
 
@@ -218,15 +204,15 @@ Organization
 
 ### 4.1 Roles & Permissions
 
-CloudAtlas uses a five-role RBAC model scoped to each organization.
+Organization-level operations use the roles below. Workspace visibility additionally follows the resource grants described in [Core Concepts](#3-core-concepts).
 
 | Role | Description |
 |---|---|
 | **Owner** | Full access. Can manage members, billing, CMDB, and platform settings. |
 | **Admin** | Like Owner but cannot delete the organization or transfer ownership. |
-| **FinOps** | View and manage expenses, pools, budgets, recommendations, and assignment rules. Cannot edit CMDB models. |
-| **CMDB Editor** | Create and edit CI types, CI instances, associations, services, and compliance policies. Cannot manage billing. |
-| **Viewer** | Read-only access to all data. |
+| **FinOps** | View and manage expenses, pools, budgets, recommendations, and assignment rules. |
+| **CMDB Editor** | Create and edit CI types, CI instances, associations, services, and compliance policies. |
+| **Viewer** | Read-only access within the authorized scope. |
 
 **Permission matrix summary:**
 
@@ -239,7 +225,7 @@ CloudAtlas uses a five-role RBAC model scoped to each organization.
 | View expenses & recommendations | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Manage CI types & instances | ✅ | ✅ | ❌ | ✅ | ❌ |
 | Manage compliance policies | ✅ | ✅ | ❌ | ✅ | ❌ |
-| View all data | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read data within the authorized scope | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ### 4.2 Inviting Members
 
@@ -254,7 +240,7 @@ CloudAtlas uses a five-role RBAC model scoped to each organization.
 
 ## 5. Cloud Accounts
 
-Cloud accounts are the source of both resource discovery (CMDB) and billing data (FinOps). CloudAtlas supports **AWS**, **Alibaba Cloud**, and a **Mock** provider for testing. See [Section 11.1](#111-cloud-accounts) for the full administration guide.
+Cloud accounts connect providers for resource discovery. Use **Billing Import** to ingest costs for supported connections such as AWS and Alibaba Cloud. Check the selected account and its latest discovery and billing jobs in [Data Flow](#in-app-help-center-and-data-flow). See [Cloud Accounts](#111-cloud-accounts) for setup.
 
 ---
 
@@ -262,7 +248,7 @@ Cloud accounts are the source of both resource discovery (CMDB) and billing data
 
 ### 6.1 Dashboard
 
-The **Dashboard** presents a **Workspace overview** of your costs, resources, and items needing attention. **Explore costs** opens the Cost Explorer.
+On **Dashboard**, a linked workspace opens **Workspace overview**. Use **Costs and operations** to open the organization-level dashboard where available. From the operational dashboard, **Explore costs** opens Cost Explorer.
 
 **Summary cards** (clickable — navigate to detail pages):
 
@@ -297,7 +283,7 @@ CloudAtlas automatically analyzes your cloud resources and generates actionable 
 | Obsolete IPs | Static/elastic IPs not attached to a resource | Release |
 | Abandoned load balancer | LB with no healthy targets for 7+ days | Delete |
 | Abandoned S3 buckets | Buckets with no GET/PUT activity in 30+ days | Lifecycle policy or delete |
-| Instances for shutdown | Non-production instances running after business hours | Use power schedules |
+| Instances for shutdown | Non-production instances running after business hours | Review the candidates before shutting down |
 
 **Rightsizing**
 
@@ -403,8 +389,8 @@ The **Cost Explorer** (sidebar: "Cost Explorer") is the primary tool for analyzi
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | MTD total, daily trend chart, top resources, spend by cloud |
-| **By Service** | Breakdown by cloud service (EC2, RDS, S3, etc.) |
+| **Overview** | Cost totals and expense rows for the selected period |
+| **By Service** | Breakdown of provider bill lines by cloud service, such as EC2, RDS or ECS |
 | **By Region** | Spend grouped by cloud region |
 | **By Cloud** | Spend per cloud provider (AWS, Alibaba, etc.) |
 | **By Pool** | Cost allocation across cost pools |
@@ -415,14 +401,14 @@ The **Cost Explorer** (sidebar: "Cost Explorer") is the primary tool for analyzi
 | **RI Coverage** | AWS shared Linux EC2 runtime covered by RI/SP at public On-Demand rates, plus separate utilization and unused-commitment measures from complete CUR evidence |
 | **By Tag** | Spend grouped by tag key-value pairs |
 
-**Using filters:**
+**Using filters**
 
-1. Use the date range picker to select a time period.
-2. Filter by cloud account, resource type, region, or tag.
-3. Click a resource row to open the **Resource History Panel**, which shows:
-   - Daily cost sparkline over time
-   - Period-over-period comparison cards
-   - Resource tags and metadata
+1. Select **7d**, **30d**, **90d**, or **MTD** and check the dates shown above the report.
+2. Set the cloud account, resource type and region filters. In a linked workspace, **All Cloud Accounts** covers the accounts you can read in the selected reporting currency. When several currencies are available, use **Reporting currency** to view each currency separately. Selecting one account uses that account's reporting currency.
+3. Read the totals, period comparison, charts and CSV export in that scope. Click a resource row to see cost history for its source account and resource ID.
+4. To review recognized costs for an application, open the [service Cost view](#92-services). Cost Explorer **By Service** groups provider bill rows by cloud product. The CMDB service view attributes costs to linked configuration items.
+
+A failed report shows an error. Check [Data Flow](#in-app-help-center-and-data-flow) for the selected account's latest import if the report has no rows.
 
 ### 7.2 Cost Map
 
@@ -452,11 +438,11 @@ Close a completed month to issue a numbered snapshot of the report, applied rule
 
 ### 7.4 Budgets & Quotas
 
+The **Budgets & Quotas** page consolidates pool budgets, alert rules, and spending quotas. In a workspace with several organizations, select the organization in **Resource scope for this operation** before reviewing or changing its budgets.
+
 The matrix and both alert editors use the selected budget ID, original budget currency and inclusive calendar period. Monthly, quarterly and annual budgets start on their calendar boundary. The actual amount stops at the evaluation date. Crossing a configured threshold opens an alert episode. Repeated manual or scheduled evaluations of that breach share one event. Recovery closes the episode and a subsequent breach can open another.
 
 A pool limit with a malformed legacy organization currency stays stored but has no budget total in the matrix. Set the organization currency to a three-letter code, then save the pool limit to activate it. Existing budgets with their own currency keep their original amounts and periods.
-
-The **Budgets & Quotas** page consolidates pool budgets, alert rules, and spending quotas in one place.
 
 **Summary cards:**
 
@@ -502,28 +488,11 @@ The **Cost Comparison** page lets you compare spending between two time periods.
    - **Comparison table** — detailed breakdown with dollar delta and percentage delta per group
    - Items with >50% change are flagged with an alert indicator
 
-### 7.6 S3 Duplicates
+### 7.6 Object Storage
 
-The **S3 Duplicates** page finds similar or duplicated S3 buckets across your accounts — a common source of silent storage waste after team migrations and experiment leftovers.
+Open **Cost Management → Object Storage** to browse supported buckets, their relationships, their billed costs, and duplication evidence. Set the account and date range first. For several visible account currencies, select **Reporting currency** to view that currency's cost rows.
 
-**Summary cards:**
-
-| Card | Shows |
-|---|---|
-| **Buckets** | Total object-storage buckets scanned |
-| **Similar Pairs** | Bucket pairs above the similarity threshold |
-| **Duplicate Groups** | Groups of 3+ mutually-similar buckets |
-| **Potential Savings** | Estimated monthly saving from consolidating duplicates |
-
-**Tabs:**
-
-| Tab | What it shows |
-|---|---|
-| **Groups** | Duplicate-group cards, each listing member buckets with region, object count, and monthly cost, plus the redundant count and cost |
-| **Matrix** | Pairwise similarity scores sorted descending — red ≥ 80%, yellow ≥ 50%, green below |
-| **Buckets** | Flat list of all scanned buckets |
-
-Click **Scan Now** to re-run the duplicate analysis after new billing data lands.
+Open a bucket to review **Asset and relationships**, **Cost and usage**, or **Opportunities**. Check the available evidence before acting on a duplicate finding. See the [Object Storage guide](object-storage.md) for inventory imports, billing reconciliation, and evidence levels.
 
 ### 7.7 BI Export
 
@@ -679,28 +648,14 @@ Click **Evaluate** on any policy to immediately scan matching resources and gene
 
 ### 8.5 K8s Rightsizing
 
-The **K8s Rightsizing** page provides CPU and memory rightsizing recommendations for Kubernetes workloads.
+Open **Resource Management → K8s Rightsizing** for CPU and memory recommendations based on collected Kubernetes metrics. The workspace view includes clusters covered by account expense read access and eligible clusters registered without a cloud account in an accessible organization.
 
-**KPI cards:**
+1. Filter by **cluster** and **namespace**. The workload card shows how many workloads have enough data for an assessment.
+2. Use **Summary** for cluster cards and the top namespaces by estimated potential savings. Use **Table** to inspect each workload's requests, recommendations, measured usage and estimated savings.
+3. Read each estimate in the cluster's owning organization currency. If the selection spans several currencies, the page shows a separate total for each currency.
+4. **Pending assessment** means more CPU and memory samples are needed. **Pending conversion** means a workload has a monetary estimate but needs the owning organization's rate from USD to its configured currency. Partial totals are labeled as converted amounts. A user with permission to edit rates can open **Administration → Settings → Exchange Rates** for that organization, select **Save Rates**, then refresh Rightsizing.
 
-| Card | Shows |
-|---|---|
-| **Clusters** | Number of Kubernetes clusters analyzed |
-| **Workloads** | Total workloads evaluated |
-| **Potential Savings** | Estimated monthly savings from rightsizing |
-| **Savings %** | Percentage of current spend that can be saved |
-
-**Views:**
-
-| View | What it shows |
-|---|---|
-| **Summary** | Horizontal bar chart of top namespaces by savings potential; cluster cards with aggregate metrics |
-| **Table** | Detailed workload table with CPU/Memory request → recommended values, P95 usage, and per-workload savings |
-
-**Using filters:**
-
-- Filter by **cluster** or **namespace** to focus the analysis.
-- Toggle between Summary and Table views.
+Use Rightsizing to assess potential savings. Use the [service Cost view](#92-services) to inspect allocations from imported ACK management and ECS worker charges.
 
 ### 8.6 Archive
 
@@ -805,30 +760,23 @@ Lifecycle transitions are recorded in the CI audit log with timestamp, actor, an
 
 ### 9.2 Services
 
-Services group related CIs into logical application units (e.g., "E-commerce Platform" = web servers + databases + CDN + message queues).
+In a linked workspace, open **Asset Inventory → Services** to find a business, application, or logical service. Select a service to inspect its deployments and CI dependencies. **Manage catalog** opens the organization-backed catalog and **Manage deployments** opens its topology for users with operation access. Select the owning organization when the console asks for an operation scope.
 
-**Creating a service:**
+Open a service or deployment in the management topology and choose **Cost**. The deployment detail panel also shows its cost summary. For a standalone organization, open **New Service** on the Services list, enter the details, then click **Create Service**. Open the service and use **Add CI** to link an asset. For either operating mode, check the service or deployment's CI list before interpreting its cost.
 
-1. Go to **Services** in the sidebar.
-2. Click **New Service**.
-3. Enter a name and description.
-4. Add CIs to the service by searching and selecting.
-5. Save.
+#### Reading the service cost panel
 
-**Managing services:**
+Check the date range and currency shown on the panel. **Attributed service cost** combines three components for the bound CIs:
 
-- View all member CIs and their current lifecycle state
-- View attributed service cost and directly billed charges in the **Cost** tab
-- Delete services that are no longer needed
-- Map CIs to services from either the Services page or the CI detail drawer
+| Component | What contributes |
+|---|---|
+| **Direct charges** | Recognized daily expense rows matched by resource identity within the owning organization and account. |
+| **Amortized prepaid cost** | Alibaba Cloud subscription cost recognized over the relevant service period. The official monthly instance amortization report takes precedence. A verified paid order can supply the service period when it matches the billing receipt's amount and currency. |
+| **Allocated ACK cost** | A share of matched daily Alibaba Cloud ACK management and ECS worker charges. CPU and memory requests receive equal weight. The allocator uses the workload's measured usage for the same day when usable requests are unavailable. Idle capacity and ambiguous or unsupported allocations stay unassigned. A workload's already billed charge takes precedence over a duplicate allocation. |
 
-**Service cost calculation**
+Use **Directly billed amount for this period** to reconcile charges against the provider bill. Compare it with the attributed total to see the effect of recognizing prepaid cost over time or allocating shared ACK charges. **No entries** means the report found no matching contribution for that line.
 
-- Direct expenses match bound CIs by cloud account and resource ID. The directly billed amount remains available for reconciliation.
-- Alibaba Cloud subscription costs use the official monthly amortization report when available. A paid order can supply a service period when the amount and currency match the billing receipt. Unverified periods remain visible as a coverage gap.
-- ACK allocation uses matched cluster management and ECS worker costs for each day. It weights CPU and memory requests equally and uses same-day measured usage when requests are unavailable. Idle and unsupported allocations remain unassigned. Already attributed charges are excluded from the shared pool.
-
-Bill import refreshes the amortization data. The optional RAM actions are \`bssapi:DescribeCostBill\` for instance amortization, \`bssapi:QueryOrders\` for order lists, and \`bss:DescribeOrderDetail\` for order details. [Instance amortization](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2017-12-14-describeinstanceamortizedcostbyamortizationperiod) · [Order lists](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2023-09-30-getorders) · [Order details](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2023-09-30-getorderdetail)
+If the **Cost** tab reports incomplete coverage, check the CI bindings and source accounts first. Run [Billing Import](#112-billing-import) for the affected Alibaba Cloud account to refresh available amortization evidence. **Prepaid resources need verified amortization data** points to missing service-period evidence. **ACK workloads have no allocated cluster charges** points to a gap in eligible bills, workload requests or same-day usage, CI linkage, or matching cluster and ECS identities. Check the source account's discovery and billing jobs in [Data Flow](#in-app-help-center-and-data-flow). The [Alibaba Cloud permissions guide](aliyun-account-permissions.md) covers the actions used to collect this evidence.
 
 ### 9.3 Dynamic Groups
 
@@ -911,19 +859,11 @@ Association Kind  (vocabulary: "depends_on", "runs_on")
 
 From any CI, click **Impact Analysis** to see all CIs that depend on it (downstream) or that it depends on (upstream), using BFS traversal with configurable depth. This is invaluable for change impact assessment.
 
-### 9.6 Model Topology
+### 9.6 Relationship Overview and CI Topology
 
-The **Model Topology** page provides a visual graph map of all CI types and their relationships in the CMDB.
+In a linked workspace, **Relationship Overview** and **CI Topology** start with the shared relationship overview. Filter recorded connections by business, logical service, environment, or source account. Where available, **Model and instance tools** opens the organization-scoped tools for the sidebar entry you selected.
 
-**Features:**
-
-- **Interactive SVG canvas** with circular node layout
-- **Color-coded by classification** (hardware, network, software, etc.)
-- **Hover** a node to preview its relationships
-- **Click** a node to highlight its connections and view details in the side panel (name, classification, CI count, connection list)
-- **Color legend** showing classification-to-color mapping
-
-This page is useful for understanding the overall schema of your CMDB at a glance and identifying missing relationships.
+In an organization scope, use **Relationship Overview** to inspect CI models and their relationships, or **CI Topology** for instance-level links and the CI tree. For application-oriented relationships, start from **Services** and select the deployment or open **Manage deployments**.
 
 ### 9.7 Service Templates
 
@@ -1145,9 +1085,10 @@ Click **Evaluate Now** to trigger on-demand evaluation of all active policies. N
 
 Power schedules preview active inventory for a planned start or stop. The preview records a count. Cloud resources retain their power state.
 
-Create a schedule, choose its timezone and enter a filter such as `tag:env=dev` or `{"resource_type":"instance","tags":{"env":"dev"}}`. A blank filter includes all active resources in the selected organization. Expand the triggers to preview immediately, or add a five-field cron expression. For example, `0 20 * * 1-5` previews weekday inventory at 20:00 in the selected timezone.
-
-Each trigger shows its last preview and next due time. A successful preview reports the number of matches, including zero. Invalid filters and inventory query failures show a failed result. Older timestamps without a recorded count show an unknown outcome.
+1. Open **Power Schedules** and select **New Schedule**.
+2. Enter a name and timezone. You can filter by a tag such as `tag:env=dev` or a JSON filter such as `{"resource_type":"instance","tags":{"env":"dev"}}`. A blank filter includes all active resources in the selected organization.
+3. Expand **Triggers** and select **Preview matches** for an existing trigger, or enter a five-field cron expression and select **Add Trigger**. For example, `0 20 * * 1-5` previews weekday inventory at 20:00 in the selected timezone.
+4. Check **Last preview** for the match count or failure reason and **Next preview** for the next due time. Older timestamps without a recorded result show an unknown outcome.
 
 ### 10.8 Apply Rules
 
@@ -1186,7 +1127,7 @@ Each trigger shows its last preview and next due time. A successful preview repo
 
 ### 11.1 Cloud Accounts
 
-Cloud accounts are the source of both resource discovery (CMDB) and billing data (FinOps). CloudAtlas supports **AWS**, **Alibaba Cloud**, and a **Mock** provider for testing.
+Manage provider connections in **Cloud Accounts**. The connection supplies inventory to discovery. Eligible AWS and Alibaba Cloud connections also appear in **Billing Import**.
 
 #### Connecting a Cloud Account
 
@@ -1197,12 +1138,12 @@ Cloud accounts are the source of both resource discovery (CMDB) and billing data
    | Field | Description |
    |---|---|
    | **Name** | A friendly label, e.g. `Production AWS` |
-   | **Provider** | `aws`, `alibaba`, or `mock` |
+   | **Provider** | Select the provider, such as AWS or Alibaba Cloud |
    | **Config** | Provider-specific config (account ID, region, etc.) |
    | **Credentials** | Access key / secret key (stored AES-256-GCM encrypted at rest) |
 
-4. Click **Test Connection** to verify credentials before saving.
-5. Click **Save**.
+4. Use **Test Connection** where available to check that the provider accepts the credentials and responds to the configured probe.
+5. Click **Save**. For Alibaba Cloud, check the separate discovery, billing, and ACK requirements in the [Alibaba Cloud permissions guide](aliyun-account-permissions.md).
 
 **AWS example config:**
 ```json
@@ -1214,7 +1155,7 @@ Cloud accounts are the source of both resource discovery (CMDB) and billing data
 }
 ```
 
-**Mock provider** (no real credentials needed, useful for development):
+**Mock provider configuration** (for testing through the API or a demo deployment):
 ```json
 {
   "account_id": "000000000000",
@@ -1224,30 +1165,16 @@ Cloud accounts are the source of both resource discovery (CMDB) and billing data
 
 #### Syncing Resources
 
-After connecting an account, CloudAtlas automatically schedules a sync every hour. You can also trigger a manual sync:
-
-1. Open the cloud account detail page.
-2. Click **Sync Now**.
-3. The sync job status (`pending → running → completed`) is shown in real time.
-
-Sync does two things:
-- **Resource discovery** → creates or updates CIs in the CMDB
-- **Billing import** → ingests cost data into the expenses pipeline
+To run discovery manually, open **Cloud Accounts**, select the account, and click **Sync**. Check the job status and any incomplete sources. Discovery updates resources and CIs. For cost data, run the separate billing import and check its job independently. **Data Flow** shows the latest outcome for each job type.
 
 ### 11.2 Billing Import
 
-The **Billing Import** page triggers billing ingestion on demand instead of waiting for the scheduled run.
+Open **Administration → Billing Import** to ingest billing for an eligible cloud connection.
 
-**Running an import:**
-
-1. Select the **cloud account** from the dropdown.
-2. Set the number of **days** to import (1–90).
-3. Click **Run Import**.
-4. The result banner reports status, raw rows inserted, days imported, and provider.
-
-**Import history:**
-
-The table at the bottom shows per-account import state: account, provider, raw rows, expense rows created, and last import time. Use it to verify that billing data is flowing before digging into cost pages.
+1. Select the account and the number of days to import, from 1 to 90.
+2. Click **Run Import** and inspect the job progress.
+3. Check the result and the account's import history. **Data Flow** shows the latest billing job and expense date. For Alibaba Cloud prepaid costs, also check the amortized line and coverage messages in the service **Cost** panel after import.
+4. Open **Cost Explorer** with the same account, currency and dates to inspect the billed rows. To refresh a service cost panel with Alibaba Cloud prepaid figures, run an import covering the relevant period with the necessary [account permissions](aliyun-account-permissions.md).
 
 ### 11.3 Cost Centers
 
@@ -1423,7 +1350,8 @@ The **Settings** page provides organization management, member administration, a
 
 | Section | Purpose |
 |---|---|
-| **Organization** | Edit organization name, description, currency, and settings |
+| **Organization** | Edit organization name, description, currency, and settings in the selected organization |
+| **Exchange Rates** | Maintain static currency rates used by billing import and K8s rightsizing estimates for that organization |
 | **AI Provider** | Configure the org's LLM endpoint: base URL (any OpenAI-compatible API — relay / vLLM / Ollama), API key (encrypted at rest, write-only), chat & embedding models, with a test-connection button. Falls back to server environment settings when not configured |
 | **Members** | Invite, edit roles, and remove members |
 | **Webhooks** | Configure webhook endpoints for event notifications (see [Webhooks](#117-webhooks)) |
@@ -1605,18 +1533,16 @@ For the full interactive reference, open the **Swagger UI** at `http://localhost
 
 ### Cloud account sync fails
 
-- Click **Test Connection** on the cloud account to verify credentials.
-- Ensure the IAM user/role has the required read permissions:
-  - AWS: `ec2:Describe*`, `rds:Describe*`, `s3:List*`, `ce:GetCostAndUsage`
-  - Alibaba: `AliyunECSReadOnlyAccess`, `AliyunBSSReadOnlyAccess`
-- Check the sync job status in the cloud account detail page.
+- Click **Test Connection** to see whether the provider accepts the credentials for the connection probe.
+- Inspect the discovery job details to see which source is incomplete or denied. Verify the read permissions for that source. For Alibaba Cloud, see [account permissions and validation](aliyun-account-permissions.md).
+- If K8s metrics are missing, inspect the cluster's discovery result and Kubernetes access separately.
 
 ### No expenses showing
 
-- Billing import requires a completed sync. Run **Sync Now** on the cloud account.
-- For AWS, ensure the CUR (Cost & Usage Report) bucket name and prefix are correct in the account config.
-- Check that the date range filter on the Cost Explorer page covers the sync period.
-- Set `CLOUD_MOCK_ENABLED=true` and re-sync to test with mock data.
+- Open **Billing Import** to confirm the selected account has an import covering the date range. Use **Data Flow** to compare the latest import and discovery jobs.
+- Check account expense read access, the reporting currency, and the date range in **Cost Explorer**.
+- For an AWS CUR import, verify the configured bucket and prefix. For a missing rate, update **Administration → Settings → Exchange Rates** for the owning organization and retry the import.
+- If billed rows exist but the service **Cost** panel has incomplete coverage, check [service attribution and evidence](#92-services).
 
 ### Recommendations page is empty
 
@@ -1681,9 +1607,7 @@ docker compose run --rm cloudatlas-migrate
 
 ---
 
-*For architecture internals and database schema details, see the [Technical Design Document](./design.md).*  
-*For CI/CD setup, see [ci-cd.md](./ci-cd.md).*  
-*For API examples, see [api-examples.md](./api-examples.md).*
+See the [Technical Design Document](design.md) for architecture and schema details, the [CI workflow](../.github/workflows/ci.yml) for automated checks, and the [API Reference](#13-api-reference) for examples.
 
 ## In-app Help Center and Data Flow
 
@@ -1704,7 +1628,7 @@ flowchart LR
 - **Unmatched expense rows**: daily expenses with no matching non-deleted CI. The complete identity prevents resources in different accounts from sharing costs.
 - **Pool-unallocated cost**: expenses without a valid, non-deleted pool. This is independent of CI linkage.
 - **Latest failed jobs**: failures among each account's most recent discovery and billing jobs. Timestamps and errors appear in the account table. A successful job can return zero records.
-- **Period and currency**: billing metrics include today and the preceding 29 days. Other-currency expenses are counted in a warning and excluded from monetary totals. The page refreshes every 15 seconds while visible.
+- **Period and currency**: billing metrics include today and the preceding 29 days. Monetary totals follow the account or organization reporting currency. The currency warning counts stored rows outside that currency. Workspace monetary fields require expense read access for the account, and the unallocated totals are shown separately by currency. The page refreshes every 15 seconds while visible.
 
 ### Import and retry behavior
 

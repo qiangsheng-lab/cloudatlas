@@ -1,7 +1,7 @@
 import { Table } from '@cloudflare/kumo/components/table'
 import { InputGroup } from '@cloudflare/kumo/components/input-group'
 import { Button } from '@cloudflare/kumo/components/button'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -44,11 +44,13 @@ function assetContext(ci: CI) {
   return [...new Set(values.filter((value): value is string => typeof value === 'string' && !!value))].join(' · ')
 }
 
-interface SpatialView { spatial: boolean; onUnavailable: () => void; types: Map<string, ModelType> }
-
-function DirectRelations({ ci, orgId, definitions, spatial, onUnavailable, types }: SpatialView & { ci: CI; orgId: string; definitions: ModelEdge[] }) {
+function DirectRelations({ ci, orgId, definitions, types }: {
+  ci: CI; orgId: string; definitions: ModelEdge[]; types: Map<string, ModelType>
+}) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
+  const [mapUnavailable, setMapUnavailable] = useState(false)
+  const onUnavailable = useCallback(() => setMapUnavailable(true), [])
   const location = useLocation()
   const navigate = useNavigate()
   const links = useQuery({
@@ -86,7 +88,12 @@ function DirectRelations({ ci, orgId, definitions, spatial, onUnavailable, types
     add(ci.id, ci.display_name || ci.name, ci.ci_type_id)
     return { nodes: [...nodes.values()], edges: rows, focus: ci.id, layout: 'neighbors' }
   }, [rows, ci, types, t])
-  const target = (id: string) => ({ search: new URLSearchParams(spatial ? { ci: id, view: '3d' } : { ci: id }).toString() })
+  const targetOrg = new URLSearchParams(location.search).get('org')
+  function target(id: string) {
+    const params = new URLSearchParams({ ci: id })
+    if (targetOrg) params.set('org', targetOrg)
+    return { search: params.toString() }
+  }
   const navigation = { preventScrollReset: true, state: { topologyScope: orgId } }
   function endpoint(id: string, name: string) {
     return id === ci.id ? <span>{name}</span> : <Link to={target(id)} {...navigation} aria-label={t('modelTopology.follow', { name })}>{name}</Link>
@@ -96,7 +103,7 @@ function DirectRelations({ ci, orgId, definitions, spatial, onUnavailable, types
       <div><h3 id="direct-heading">{t('modelTopology.directRelations')}</h3>
         <p className="model-asset-title" aria-live="polite">{ci.display_name || ci.name}</p></div>
       <Link className="text-link text-sm"
-        to={{ pathname: '/ci-topology', search: new URLSearchParams({ ci: ci.id }).toString() }}>
+        to={{ pathname: '/ci-topology', ...target(ci.id) }}>
         {t('ciTopology.openGraph')}
       </Link>
       {location.state?.topologyScope === orgId && <Button size="sm" onClick={() => navigate(-1)}><ArrowLeft size={14} />{t('modelTopology.back')}</Button>}
@@ -105,8 +112,11 @@ function DirectRelations({ ci, orgId, definitions, spatial, onUnavailable, types
       : links.isError ? <div role="alert" className="model-notice">{t('modelTopology.linksFailed')} <button onClick={() => links.refetch()}>{t('modelTopology.retry')}</button></div>
       : links.data.data.length === 0 ? <p className="model-notice">{t('modelTopology.noInstanceLinks')}</p>
       : <>
-        {spatial ? <RelationshipGraph diagram={diagram} label={t('modelTopology.directRelations')} onUnavailable={onUnavailable}
-          onSelect={id => { if (id !== ci.id) navigate(target(id), navigation) }} /> : <Table className="model-relations-table">
+        {!mapUnavailable && <div className="mb-3">
+          <RelationshipGraph diagram={diagram} label={t('modelTopology.directRelations')} onUnavailable={onUnavailable}
+            onSelect={id => { if (id !== ci.id) navigate(target(id), navigation) }} />
+        </div>}
+        <Table className="model-relations-table">
           <caption className="sr-only">{t('modelTopology.directRelations')} · {ci.name}</caption>
           <Table.Header variant="compact"><Table.Row><th scope="col">{t('modelTopology.sourceInstance')}</th><th scope="col">{t('modelTopology.relation')}</th><th scope="col">{t('modelTopology.targetInstance')}</th></Table.Row></Table.Header>
           <Table.Body>{rows.map(edge => {
@@ -118,15 +128,15 @@ function DirectRelations({ ci, orgId, definitions, spatial, onUnavailable, types
               <Table.Cell>{endpoint(edge.target, edge.targetName)}</Table.Cell>
             </Table.Row>
           })}</Table.Body>
-        </Table>}
+        </Table>
         <div className="model-relation-footer"><p>{t('modelTopology.linkTotal', { count: links.data.meta.total })}</p>
           <Pager meta={links.data.meta} change={setPage} /></div>
       </>}
   </section>
 }
 
-export function ModelInstances({ org, model, definitions, requested, spatial, onUnavailable, types }: SpatialView & {
-  org: Organization; model: ModelType; definitions: ModelEdge[]; requested?: CI
+export function ModelInstances({ org, model, definitions, requested, types }: {
+  org: Organization; model: ModelType; definitions: ModelEdge[]; requested?: CI; types: Map<string, ModelType>
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -144,7 +154,9 @@ export function ModelInstances({ org, model, definitions, requested, spatial, on
   const selected = requested ?? items[0]
   function listParams(q: string, n: number) {
     const result = new URLSearchParams({ type: model.id })
-    if (spatial) result.set('view', '3d')
+    const targetOrg = params.get('org')
+    if (targetOrg) result.set('org', targetOrg)
+    if (params.get('view') === 'all') result.set('view', 'all')
     if (q) result.set('q', q)
     if (n > 1) result.set('page', String(n))
     return result
@@ -196,7 +208,7 @@ export function ModelInstances({ org, model, definitions, requested, spatial, on
           </>}
       </section>
       {selected ? <DirectRelations key={org.id + '/' + selected.id} ci={selected} orgId={org.id} definitions={definitions}
-        spatial={spatial} onUnavailable={onUnavailable} types={types} />
+        types={types} />
         : <div className="model-no-selection">{t('modelTopology.selectInstanceHint')}</div>}
     </div>
   </section>
