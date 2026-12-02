@@ -289,6 +289,8 @@ pub(crate) async fn list_clusters(
 
     let rows = sqlx::query(
         r#"SELECT c.id, c.name, c.region, c.provider, c.node_count, a.name AS account_name,
+                  c.meta #>> '{pod_metrics,status}' AS pod_metrics_status,
+                  c.meta #>> '{pod_metrics,checked_at}' AS pod_metrics_checked_at,
                   c.total_vcpu::float8, c.total_memory_gb::float8, c.monthly_cost::float8, c.last_synced_at,
                   COUNT(w.id)                       AS workload_count,
                   COALESCE(SUM(w.potential_savings), 0)::float8 AS total_savings,
@@ -314,6 +316,8 @@ pub(crate) async fn list_clusters(
         "id":             r.try_get::<Uuid, _>("id").ok(),
         "name":           r.try_get::<String, _>("name").unwrap_or_default(),
         "account_name":   r.try_get::<Option<String>, _>("account_name")?,
+        "pod_metrics_status": r.try_get::<Option<String>, _>("pod_metrics_status")?,
+        "pod_metrics_checked_at": r.try_get::<Option<String>, _>("pod_metrics_checked_at")?,
         "region":         r.try_get::<Option<String>, _>("region").unwrap_or(None),
         "provider":       r.try_get::<Option<String>, _>("provider").unwrap_or(None),
         "node_count":     r.try_get::<Option<i32>, _>("node_count").unwrap_or(None),

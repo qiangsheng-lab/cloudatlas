@@ -176,13 +176,17 @@ impl KubernetesAdapter {
         self.get_url(&format!("{}{}", self.server, path)).await
     }
 
-    async fn get_url(&self, url: &str) -> AppResult<Value> {
+    async fn send_get(&self, url: &str) -> Result<reqwest::Response, reqwest::Error> {
         let mut req = self.http.get(url);
         if let Some(tok) = &self.token {
             req = req.bearer_auth(tok);
         }
-        let resp = req
-            .send()
+        req.send().await
+    }
+
+    async fn get_url(&self, url: &str) -> AppResult<Value> {
+        let resp = self
+            .send_get(url)
             .await
             .map_err(|e| AppError::Cloud(format!("Kubernetes API request failed: {e}")))?;
 
@@ -223,7 +227,7 @@ impl KubernetesAdapter {
                 _ => {
                     return Err(AppError::Cloud(format!(
                         "Kubernetes list {path} has an invalid continuation token"
-                    )))
+                    )));
                 }
             };
             if next.is_empty() {
@@ -347,7 +351,48 @@ impl KubernetesAdapter {
         self.namespace.as_deref()
     }
 
-    pub(crate) async fn discover_workloads(&self) -> AppResult<K8sWorkloadInventory> {
+    pub(crate) async fn pod_metrics(&self) -> (PodMetricsStatus, PodUsage) {
+        let ns = self
+            .namespace
+            .as_ref()
+            .map(|s| format!("/namespaces/{s}"))
+            .unwrap_or_default();
+        let url = format!("{}/apis/metrics.k8s.io/v1beta1{ns}/pods", self.server);
+        let response = match self.send_get(&url).await {
+            Ok(response) => response,
+            Err(_) => return (PodMetricsStatus::Unavailable, PodUsage::new()),
+        };
+        if !response.status().is_success() {
+            let status = match response.status() {
+                reqwest::StatusCode::FORBIDDEN => PodMetricsStatus::Forbidden,
+                reqwest::StatusCode::UNAUTHORIZED => PodMetricsStatus::Unauthorized,
+                reqwest::StatusCode::NOT_FOUND => PodMetricsStatus::NotFound,
+                _ => PodMetricsStatus::Unavailable,
+            };
+            return (status, PodUsage::new());
+        }
+        let body = match response.json::<Value>().await {
+            Ok(body) if body["items"].is_array() => body,
+            _ => return (PodMetricsStatus::Unavailable, PodUsage::new()),
+        };
+        let readings: PodUsage = parse_pod_usage(&body)
+            .into_iter()
+            .map(|(ns, name, cpu, mem)| ((ns, name), (cpu, mem)))
+            .collect();
+        let status = if !readings.is_empty() {
+            PodMetricsStatus::Available
+        } else if body["items"].as_array().is_some_and(Vec::is_empty) {
+            PodMetricsStatus::Empty
+        } else {
+            PodMetricsStatus::Unavailable
+        };
+        (status, readings)
+    }
+
+    pub(crate) async fn discover_workloads(
+        &self,
+        usage: &PodUsage,
+    ) -> AppResult<K8sWorkloadInventory> {
         let ns = self
             .namespace
             .as_deref()
@@ -398,24 +443,6 @@ impl KubernetesAdapter {
             }
         }
 
-        // Current usage (metrics-server); degrade to None on 404/403.
-        let usage = match self
-            .get(&format!("/apis/metrics.k8s.io/v1beta1{ns}/pods"))
-            .await
-        {
-            Ok(body) => Some(parse_pod_usage(&body)),
-            Err(AppError::Cloud(msg)) => {
-                tracing::warn!(error = %msg, "metrics-server unavailable — k8s P95/rightsizing disabled");
-                None
-            }
-            Err(e) => return Err(e),
-        };
-        let usage_map: HashMap<(String, String), (f64, f64)> = usage
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(namespace, name, cpu, memory)| ((namespace, name), (cpu, memory)))
-            .collect();
-
         // Fetch + parse all five kinds.
         let mut workloads = Vec::new();
         for (path, kind) in [
@@ -445,11 +472,7 @@ impl KubernetesAdapter {
             wl.usage = wl
                 .pod_names
                 .iter()
-                .filter_map(|name| {
-                    usage_map
-                        .get(&(wl.namespace.clone(), name.clone()))
-                        .copied()
-                })
+                .filter_map(|name| usage.get(&(wl.namespace.clone(), name.clone())).copied())
                 .reduce(|left, right| (left.0 + right.0, left.1 + right.1));
         }
 
@@ -608,6 +631,19 @@ fn parse_network_identity(row: &Value, pod: bool) -> Option<NetworkIdentity> {
             .and_then(|value| value.parse().ok()),
         active,
     })
+}
+
+pub(crate) type PodUsage = HashMap<(String, String), (f64, f64)>;
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PodMetricsStatus {
+    Available,
+    Empty,
+    Forbidden,
+    Unauthorized,
+    NotFound,
+    Unavailable,
 }
 
 pub(crate) struct K8sWorkloadInventory {
@@ -824,15 +860,13 @@ fn parse_pod_usage(body: &Value) -> Vec<(String, String, f64, f64)> {
             let name = p["metadata"]["name"].as_str()?.to_string();
             let mut cpu_m = 0.0f64;
             let mut mem_mi = 0.0f64;
-            if let Some(containers) = p["containers"].as_array() {
-                for c in containers {
-                    if let Some(v) = c["usage"]["cpu"].as_str().and_then(parse_cpu_millicores) {
-                        cpu_m += v as f64;
-                    }
-                    if let Some(v) = c["usage"]["memory"].as_str().and_then(parse_memory_mib) {
-                        mem_mi += v as f64;
-                    }
-                }
+            let containers = p["containers"].as_array()?;
+            if containers.is_empty() {
+                return None;
+            }
+            for c in containers {
+                cpu_m += parse_cpu_millicores(c["usage"]["cpu"].as_str()?)? as f64;
+                mem_mi += parse_memory_mib(c["usage"]["memory"].as_str()?)? as f64;
             }
             Some((namespace_of(p).to_string(), name, cpu_m, mem_mi))
         })

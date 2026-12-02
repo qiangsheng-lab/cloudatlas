@@ -124,7 +124,11 @@ pub async fn upsert_cluster(
             total_vcpu = EXCLUDED.total_vcpu,
             total_memory_gb = EXCLUDED.total_memory_gb,
             monthly_cost = EXCLUDED.monthly_cost,
-            meta = EXCLUDED.meta,
+            meta = CASE
+                WHEN k8s_clusters.cloud_account_id IS DISTINCT FROM EXCLUDED.cloud_account_id
+                    OR jsonb_typeof(k8s_clusters.meta) <> 'object' THEN EXCLUDED.meta
+                ELSE k8s_clusters.meta || EXCLUDED.meta
+            END,
             last_synced_at = NOW(),
             updated_at = NOW()
         RETURNING id
@@ -396,6 +400,26 @@ struct TopologyRun<'a> {
     generation: i64,
 }
 
+async fn save_metrics_check(
+    db: &PgPool,
+    scope: ClusterSyncScope<'_>,
+    check: &Value,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE k8s_clusters SET meta=jsonb_set(meta, '{pod_metrics}', $4::jsonb)
+         WHERE organization_id=$1 AND cloud_account_id=$2 AND name=$3
+           AND (meta #>> '{pod_metrics,checked_at}' IS NULL OR
+                (meta #>> '{pod_metrics,checked_at}')::timestamptz <= ($4->>'checked_at')::timestamptz)",
+    )
+    .bind(scope.org_id)
+    .bind(scope.account_id)
+    .bind(scope.cluster_name)
+    .bind(check)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn sync_cluster_with_network(
     db: &PgPool,
     k: &KubernetesAdapter,
@@ -426,16 +450,22 @@ pub(crate) async fn sync_cluster_with_network(
         "k8s/{account_id}/{}",
         serde_json::json!([cluster_name, k.namespace_scope()])
     );
+    let (metrics_status, usage) = k.pod_metrics().await;
+    let metrics_check = serde_json::json!({"status": metrics_status, "checked_at": Utc::now()});
     let ((nodes, node_network), inventory) = match async {
         Ok::<_, AppError>((
             k.discover_nodes_and_network().await?,
-            k.discover_workloads().await?,
+            k.discover_workloads(&usage).await?,
         ))
     }
     .await
     {
         Ok(result) => result,
         Err(error) => {
+            // Record the metrics check for an existing cluster even if inventory failed.
+            if let Err(metrics_error) = save_metrics_check(db, scope, &metrics_check).await {
+                tracing::warn!(%account_id, %metrics_error, "Kubernetes metrics status could not be saved");
+            }
             sqlx::query(
                 "SELECT ci_reconcile_relations($1,$2,$3,'k8s_topology',NULL,$4,$5,false,'[]')",
             )
@@ -461,6 +491,7 @@ pub(crate) async fn sync_cluster_with_network(
     )
     .await?;
 
+    save_metrics_check(db, scope, &metrics_check).await?;
     let workload_ids = upsert_workloads(db, org_id, cluster_id, workloads).await?;
     let inserted = record_samples(db, org_id, cluster_id, workloads, &workload_ids).await?;
     let updated = recompute_recommendations(
@@ -519,6 +550,7 @@ pub(crate) async fn sync_cluster_with_network(
         pods = inventory.pods.len(),
         samples = inserted,
         recomputed = updated,
+        pod_metrics = ?metrics_status,
         cis_created = cis_created,
         "Kubernetes pipeline sync complete"
     );
