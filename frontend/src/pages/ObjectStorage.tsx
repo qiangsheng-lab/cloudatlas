@@ -3,7 +3,7 @@ import { Table } from '@cloudflare/kumo/components/table'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -20,6 +20,9 @@ import { ResourceTeam } from '../features/resources/attribution'
 import { failure, type Envelope, type Overview, type Period } from '../features/object-storage/types'
 import { reportingCurrency, useFinancialAccounts, useFinancialContext, type FinancialAccount } from '../features/workspace/financialAccounts'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
+import { UpdatingResults } from '../components/shared/UpdatingResults'
+import { visibilityOptions } from '../features/cmdb/useVisibilityRevision'
+import { retainQueryData } from '../lib/retainQueryData'
 import type { Workspace } from '../features/workspace/directory'
 import '../features/object-storage/storage.css'
 
@@ -29,7 +32,12 @@ function initialPeriod(): Period {
   start.setUTCDate(start.getUTCDate() - 29)
   return { start_date: start.toISOString().slice(0, 10), end_date: end.toISOString().slice(0, 10) }
 }
-function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; workspace?: Workspace; accounts?: FinancialAccount[] }) {
+function StorageWorkspace({ org, workspace, accounts, visibilityRevision }: {
+  org?: Organization
+  workspace?: Workspace
+  accounts?: FinancialAccount[]
+  visibilityRevision?: string
+}) {
   const { t } = useTranslation()
   const scopeId = (workspace?.id ?? org?.id)!
   const base = workspace ? `/workspaces/${scopeId}` : `/orgs/${scopeId}`
@@ -40,6 +48,8 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
   const [account, setAccount] = useState('')
   const [chosenCurrency, chooseCurrency] = useState('')
   const { currency, currencies } = reportingCurrency(accounts ?? [], account, chosenCurrency, preferred)
+  const [searchInput, setSearchInput] = useState('')
+  const [composing, setComposing] = useState(false)
   const [search, setSearch] = useState('')
   const [ownership, setOwnership] = useState('')
   const [billed, setBilled] = useState(false)
@@ -47,11 +57,26 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
   const [openedBill, setOpenedBill] = useState<{ account: string; kind: string } | null>(null)
   const service = params.get('service') || ''
   const selected = params.get('bucket')
-  const scope = [workspace ? 'ws-storage-overview' : 'storage-overview', scopeId, period.start_date, period.end_date, currency, account, ownership, billed, service]
+  useEffect(() => {
+    const term = searchInput.trim()
+    if (composing || term === search) return
+    const apply = () => {
+      setSearch(term)
+      setPage(1)
+    }
+    if (!term) {
+      apply()
+      return
+    }
+    const timer = window.setTimeout(apply, 200)
+    return () => window.clearTimeout(timer)
+  }, [composing, searchInput, search])
+
+  const scope = [workspace ? 'ws-storage-overview' : 'storage-overview', scopeId, visibilityRevision,
+    currency, account, period.start_date, period.end_date, service]
   const overview = useQuery<Envelope<Overview>>({
-    queryKey: [...scope, search, page],
-    // Keep the summary and filter bar in place while refreshing this scope's list.
-    placeholderData: (previous, query) => scope.every((part, i) => query?.queryKey[i] === part) ? previous : undefined,
+    queryKey: [...scope, ownership, billed, search, page],
+    placeholderData: retainQueryData(scope),
     queryFn: async ({ signal }) =>
       (
         await api.get<Envelope<Overview>>(base + '/object-storage', {
@@ -70,7 +95,7 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
         })
       ).data,
   })
-  const data = overview.data?.data
+  const data = overview.isError ? undefined : overview.data?.data
   const money = (n: number | null) => (n === null ? t('storage.noBillingShort') : bucketBillAmount(n, data?.currency))
   function setParam(key: string, value: string | null) {
     const next = new URLSearchParams(params)
@@ -146,41 +171,24 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
         </label>
         <Button type="submit">{t('storage.applyPeriod')}</Button>
       </form>
-      {overview.isPending ? (
-        <p role="status">{t('common.loading')}</p>
-      ) : overview.isError || !data ? (
-        <p role="alert">
-          {failure(overview.error, t('storage.failed'))}{' '}
-          <button className="storage-link" onClick={() => overview.refetch()}>
-            {t('storage.retry')}
-          </button>
-        </p>
-      ) : (
-        <>
-          <div className="storage-cards">
-            <div>
-              <span>{t('storage.buckets')}</span>
-              <strong>{data.bucket_count}</strong>
-            </div>
-            <div>
-              <span>{t('storage.teamCoverage')}</span>
-              <strong>{data.team_count == null ? '—' : `${data.team_count} / ${data.bucket_count}`}</strong>
-            </div>
-            <div>
-              <span>
-                {t('storage.periodCost')} · {data.currency}
-              </span>
-              <strong>{money(data.period_cost)}</strong>
-            </div>
-            <div>
-              <span>{t('storage.billed')}</span>
-              <strong>
-                {data.billed_count} / {data.bucket_count}
-              </strong>
-            </div>
-          </div>
-        </>
-      )}
+      <div className="storage-cards" aria-busy={overview.isPending || overview.isPlaceholderData}>
+        <div>
+          <span>{t('storage.buckets')}</span>
+          <strong>{data?.bucket_count ?? '—'}</strong>
+        </div>
+        <div>
+          <span>{t('storage.teamCoverage')}</span>
+          <strong>{data?.team_count == null ? '—' : `${data.team_count} / ${data.bucket_count}`}</strong>
+        </div>
+        <div>
+          <span>{t('storage.periodCost')} · {data?.currency ?? currency}</span>
+          <strong>{data ? money(data.period_cost) : '—'}</strong>
+        </div>
+        <div>
+          <span>{t('storage.billed')}</span>
+          <strong>{data ? `${data.billed_count} / ${data.bucket_count}` : '—'}</strong>
+        </div>
+      </div>
       <section className="storage-panel">
         <div className="storage-section-head">
           <h2>
@@ -207,11 +215,13 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
                 aria-label={t('storage.find')}
                 type="search"
                 name="search"
-                value={search}
+                value={searchInput}
                 placeholder={t('storage.findPlaceholder')}
-                onChange={(e) => {
-                  setSearch(e.target.value)
-                  setPage(1)
+                onChange={event => setSearchInput(event.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={event => {
+                  setSearchInput(event.currentTarget.value)
+                  setComposing(false)
                 }}
               />
             </InputGroup>
@@ -240,58 +250,66 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
             {t('storage.billedOnly')}
           </label>
         </div>
-        {overview.isPlaceholderData && <p role="status" className="px-5 pt-2 text-sm text-muted">{t('common.loading')}</p>}
+        {overview.isPending && <p className="storage-padding" role="status">{t('common.loading')}</p>}
+        {overview.isError && (
+          <p className="storage-padding" role="alert">
+            {failure(overview.error, t('storage.failed'))}{' '}
+            <button className="storage-link" onClick={() => overview.refetch()}>{t('storage.retry')}</button>
+          </p>
+        )}
         {data && overview.data && (
-          <div aria-busy={overview.isPlaceholderData}>
-            {data.buckets.length === 0 ? (
-              <p className="storage-empty">
-                {t(data.bucket_count ? 'storage.noMatches' : 'storage.noBuckets')}
-              </p>
-            ) : (
-              <div className="storage-table-wrap" role="region" tabIndex={0} aria-label={t('storage.ledger')}>
-                <Table>
-                  <Table.Header variant="compact">
-                    <Table.Row>
-                      {['bucket', 'accountRegion', 'serviceSystem', 'team', 'periodCost'].map((k) => (
-                        <th scope="col" key={k}>
-                          {t('storage.' + k)}
-                        </th>
-                      ))}
-                    </Table.Row>
-                  </Table.Header>
-                  <Table.Body>
-                    {data.buckets.map((b) => (
-                      <Table.Row key={b.id}>
-                        <th scope="row">
-                          <button className="storage-link" onClick={() => setParam('bucket', b.id)}>
-                            {b.name}
-                          </button>
-                        </th>
-                        <Table.Cell>
-                          {b.account_name}
-                          <small>
-                            {providerLabel(b.provider)} · {b.region || '—'}
-                          </small>
-                        </Table.Cell>
-                        <Table.Cell>
-                          {[...new Set(b.owners.map((o) => o.service_name))].join(' / ') ||
-                            t('storage.alloc.unclaimed')}
-                          <small>
-                            {[...new Set(b.owners.map((o) => o.system_name).filter(Boolean))].join(' / ')}
-                          </small>
-                        </Table.Cell>
-                        <Table.Cell>
-                          <ResourceTeam asset={b} bucket />
-                        </Table.Cell>
-                        <Table.Cell>{money(b.cost)}</Table.Cell>
+          <>
+            <UpdatingResults updating={overview.isPlaceholderData}>
+              {data.buckets.length === 0 ? (
+                <p className="storage-empty">
+                  {t(data.bucket_count ? 'storage.noMatches' : 'storage.noBuckets')}
+                </p>
+              ) : (
+                <div className="storage-table-wrap" role="region" tabIndex={0} aria-label={t('storage.ledger')}>
+                  <Table>
+                    <Table.Header variant="compact">
+                      <Table.Row>
+                        {['bucket', 'accountRegion', 'serviceSystem', 'team', 'periodCost'].map((k) => (
+                          <th scope="col" key={k}>
+                            {t('storage.' + k)}
+                          </th>
+                        ))}
                       </Table.Row>
-                    ))}
-                  </Table.Body>
-                </Table>
-              </div>
-            )}
-            <Pager meta={overview.data.meta} change={setPage} />
-          </div>
+                    </Table.Header>
+                    <Table.Body>
+                      {data.buckets.map((b) => (
+                        <Table.Row key={b.id}>
+                          <th scope="row">
+                            <button className="storage-link" onClick={() => setParam('bucket', b.id)}>
+                              {b.name}
+                            </button>
+                          </th>
+                          <Table.Cell>
+                            {b.account_name}
+                            <small>
+                              {providerLabel(b.provider)} · {b.region || '—'}
+                            </small>
+                          </Table.Cell>
+                          <Table.Cell>
+                            {[...new Set(b.owners.map((o) => o.service_name))].join(' / ') ||
+                              t('storage.noServiceBinding')}
+                            <small>
+                              {[...new Set(b.owners.map((o) => o.system_name).filter(Boolean))].join(' / ')}
+                            </small>
+                          </Table.Cell>
+                          <Table.Cell>
+                            <ResourceTeam asset={b} bucket />
+                          </Table.Cell>
+                          <Table.Cell>{money(b.cost)}</Table.Cell>
+                        </Table.Row>
+                      ))}
+                    </Table.Body>
+                  </Table>
+                </div>
+              )}
+            </UpdatingResults>
+            <Pager meta={overview.data.meta} busy={overview.isPlaceholderData} change={setPage} />
+          </>
         )}
       </section>
       {data && (
@@ -299,7 +317,7 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
           <div className="storage-section-head">
             <h2>{t('storage.reconcile')}</h2>
             <span>
-              {period.start_date} – {period.end_date} · {data.currency}
+              {data.start_date ?? period.start_date} – {data.end_date ?? period.end_date} · {data.currency}
             </span>
           </div>
           <div className="storage-padding">
@@ -330,6 +348,7 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
                     key={openedBill.account + openedBill.kind + period.start_date + period.end_date}
                     scopeId={scopeId}
                     workspace={!!workspace}
+                    visibilityRevision={visibilityRevision}
                     currency={data.currency}
                     period={period}
                     account={openedBill.account}
@@ -349,6 +368,7 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
           key={scopeId + selected}
           org={org}
           workspace={workspace?.id}
+          visibilityRevision={visibilityRevision}
           account={account}
           id={selected}
           period={period}
@@ -362,17 +382,23 @@ function StorageWorkspace({ org, workspace, accounts }: { org?: Organization; wo
     </div>
   )
 }
-function WorkspaceStorage({ workspace }: { workspace: Workspace }) {
-  const accounts = useFinancialAccounts(workspace.id)
+function WorkspaceStorage({ workspace }: { workspace: Workspace & { visibilityRevision?: string } }) {
   const { t } = useTranslation()
+  const revision = workspace.visibilityRevision
+  const accounts = useFinancialAccounts(workspace.id, undefined, revision)
   return <ReportQueryState query={accounts}>
-    {accounts.data?.length ? <StorageWorkspace workspace={workspace} accounts={accounts.data} /> : <p className="empty-state">{t('ws.noExpenses')}</p>}
+    {accounts.data?.length
+      ? <StorageWorkspace workspace={workspace} accounts={accounts.data} visibilityRevision={revision} />
+      : <p className="empty-state">{t('ws.noExpenses')}</p>}
   </ReportQueryState>
 }
 export default function ObjectStorage() {
   const workspace = useFinancialContext()
   const org = useOrgStore((s) => s.currentOrg)
   const { t } = useTranslation()
+  const visibility = useQuery({ ...visibilityOptions(org?.id), enabled: false })
   if (workspace) return <WorkspaceStorage key={workspace.id} workspace={workspace} />
-  return org ? <StorageWorkspace key={org.id} org={org} /> : <p>{t('dashboard.selectWorkspace')}</p>
+  return org
+    ? <StorageWorkspace key={org.id} org={org} visibilityRevision={visibility.data?.meta?.access_revision} />
+    : <p>{t('dashboard.selectWorkspace')}</p>
 }

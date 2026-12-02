@@ -2174,6 +2174,7 @@ export const workspace = {
   "storage.ownership": "业务归属",
   "storage.all": "全部",
   "storage.alloc.unclaimed": "待认领",
+  "storage.noServiceBinding": "未绑定服务",
   "storage.alloc.shared": "共享 · 待分摊",
   "storage.alloc.owned": "单一服务",
   "storage.alloc.allocated": "已归属服务",

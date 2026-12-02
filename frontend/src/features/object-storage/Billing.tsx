@@ -1,7 +1,7 @@
 import { Table } from '@cloudflare/kumo/components/table'
 import { Button } from '@cloudflare/kumo/components/button'
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { UpdatingResults } from '../../components/shared/UpdatingResults'
+import { usePagination } from '../../lib/hooks/usePagination'
 import { useTranslation } from 'react-i18next'
 import api from '../../lib/api'
 import { bucketBillAmount } from '../../lib/objectStorage'
@@ -9,12 +9,14 @@ import type { Bill, Envelope, Period } from './types'
 import { failure } from './types'
 import type { PageMeta } from '../../types'
 
-export function Pager({ meta, change }: { meta: PageMeta; change: (n: number) => void }) {
+export function Pager({ meta, busy = false, change }: { meta: PageMeta; busy?: boolean; change: (n: number) => void }) {
   const { t } = useTranslation()
   if (meta.total_pages <= 1) return null
   return (
     <div className="storage-pager">
-      <Button disabled={meta.page <= 1} onClick={() => change(meta.page - 1)}>
+      <Button disabled={meta.page <= 1} aria-disabled={busy || undefined} onClick={() => {
+        if (!busy) change(meta.page - 1)
+      }}>
         {t('storage.previous')}
       </Button>
       <span>
@@ -22,7 +24,10 @@ export function Pager({ meta, change }: { meta: PageMeta; change: (n: number) =>
       </span>
       <Button
         disabled={meta.page >= meta.total_pages}
-        onClick={() => change(meta.page + 1)}
+        aria-disabled={busy || undefined}
+        onClick={() => {
+          if (!busy) change(meta.page + 1)
+        }}
       >
         {t('storage.next')}
       </Button>
@@ -32,6 +37,7 @@ export function Pager({ meta, change }: { meta: PageMeta; change: (n: number) =>
 export function Bills({
   scopeId,
   workspace,
+  visibilityRevision,
   currency,
   period,
   bucket,
@@ -40,6 +46,7 @@ export function Bills({
 }: {
   scopeId: string
   workspace?: boolean
+  visibilityRevision?: string
   currency?: string
   period: Period
   bucket?: string
@@ -47,10 +54,11 @@ export function Bills({
   allocation?: string
 }) {
   const { t } = useTranslation()
-  const [page, setPage] = useState(1)
-  const result = useQuery({
-    queryKey: [workspace ? 'ws-storage-bills' : 'storage-bills', scopeId, currency, period, bucket, account, allocation, page],
-    queryFn: async ({ signal }) =>
+  const scope = [workspace ? 'ws-storage-bills' : 'storage-bills', scopeId, visibilityRevision,
+    currency, period.start_date, period.end_date, bucket, account, allocation]
+  const { query: result, setPage } = usePagination<Bill>(
+    scope,
+    async (page, perPage, signal) =>
       (
         await api.get<Envelope<Bill[]>>(`/${workspace ? 'workspaces' : 'orgs'}/${scopeId}/object-storage/bills`, {
           params: {
@@ -60,21 +68,22 @@ export function Bills({
             account_id: account || undefined,
             allocation,
             page,
-            per_page: 10,
+            per_page: perPage,
           },
           signal,
         })
       ).data,
-  })
+    { defaultPerPage: 10, retainWithin: scope },
+  )
   if (result.isPending) return <p role="status">{t('common.loading')}</p>
   if (result.isError) return <p role="alert">{failure(result.error, t('storage.failed'))}</p>
   return (
     <section>
       <h4>{t('storage.billEvidence')}</h4>
-      {result.data.data.length === 0 ? (
-        <p className="storage-muted">{t('storage.noBilling')}</p>
-      ) : (
-        <>
+      <UpdatingResults updating={result.isPlaceholderData}>
+        {result.data.data.length === 0 ? (
+          <p className="storage-muted">{t('storage.noBilling')}</p>
+        ) : (
           <div
             className="storage-table-wrap"
             role="region"
@@ -140,9 +149,9 @@ export function Bills({
               </Table.Body>
             </Table>
           </div>
-          <Pager meta={result.data.meta} change={setPage} />
-        </>
-      )}
+        )}
+      </UpdatingResults>
+      <Pager meta={result.data.meta} busy={result.isPlaceholderData} change={setPage} />
     </section>
   )
 }

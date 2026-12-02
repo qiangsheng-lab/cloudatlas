@@ -2175,6 +2175,7 @@ export const workspace = {
   "storage.ownership": "Business ownership",
   "storage.all": "All",
   "storage.alloc.unclaimed": "Unclaimed",
+  "storage.noServiceBinding": "No linked service",
   "storage.alloc.shared": "Shared · pending split",
   "storage.alloc.owned": "Single service",
   "storage.alloc.allocated": "Attributed to a service",
