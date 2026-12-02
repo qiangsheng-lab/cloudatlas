@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import api, { paginatedGet } from '../lib/api'
+import { budgetAlertMessage } from '../lib/systemMessages'
 import { usePagination } from '../lib/hooks/usePagination'
 import PaginationBar from '../components/PaginationBar'
 import { useOrgStore } from '../store/orgStore'
@@ -164,7 +165,7 @@ export default function Alerts() {
                 <div key={event.event_id} className="rounded-lg bg-canvas/60 border border-edge px-3 py-2">
                   <div className="flex items-start justify-between gap-4">
                     <div>
-                      <p className="text-sm text-primary">{event.message}</p>
+                      <p className="text-sm text-primary">{budgetAlertMessage(t, event.message)}</p>
                       <p className="text-xs text-muted mt-0.5">
                         {t('alerts.thresholdActual', {
                           threshold: fmt(event.threshold, event.currency),

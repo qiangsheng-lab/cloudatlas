@@ -7,6 +7,7 @@ import { fmtMoney, useOrgCurrency } from '../lib/format'
 import { useState, type FormEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../lib/api'
+import { constraintViolationMessage } from '../lib/systemMessages'
 import { useOrgStore } from '../store/orgStore'
 import { useTranslation } from 'react-i18next'
 
@@ -216,7 +217,7 @@ export default function Constraints() {
             <ul className="mt-2 space-y-1 list-disc list-inside">
               {evalResult.violations.map((v) => (
                 <li key={v.constraint_id} className="text-xs">
-                  <span className="font-medium">{v.constraint_name}</span>: {v.message}
+                  <span className="font-medium">{v.constraint_name}</span>: {constraintViolationMessage(t, v.constraint_type, v.message)}
                 </li>
               ))}
             </ul>
