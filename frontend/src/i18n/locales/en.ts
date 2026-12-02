@@ -20,6 +20,13 @@ import directory from './enWorkspaceDirectory'
 import recommendationCopy from './enRecommendationCopy'
 
 export const workspace = {
+  'costCenters.capabilityExample': 'Platform Services',
+  'ciTopology.expandChildren': 'Expand children of {{name}}',
+  'ciTopology.collapseChildren': 'Collapse children of {{name}}',
+  'ciTypes.typeDisplayExample': 'Custom Device',
+  'ciTypes.attributeDisplayExample': 'Serial Number',
+  'fieldTemplates.displayNameExample': 'Standard Host Fields',
+  'drift.baselineLabelExample': 'e.g. prod-2026-08-13',
   'alerts.budgetProgress': 'Budget alert: {{spent}} spent out of a {{budget}} budget',
   'alerts.budgetThreshold': 'Spend {{spent}} exceeded the {{type}} alert threshold of {{threshold}} on a {{budget}} budget',
   'notifications.copy.budgetAlert': 'Budget alert triggered',

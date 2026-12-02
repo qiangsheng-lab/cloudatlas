@@ -49,7 +49,6 @@ interface CheckSummary {
   checked: number
   compliant: number
   non_compliant: number
-  message?: string
 }
 
 const RULE_OPS: Array<{ value: string; needsValue: boolean }> = [
@@ -373,7 +372,7 @@ export default function Compliance() {
               {t(`status.${checkResult.status}`)}
             </p>
             <p className="text-sm text-secondary">
-              {checkResult.message ?? t('compliance.checkSummary', { checked: checkResult.checked, compliant: checkResult.compliant, nonCompliant: checkResult.non_compliant })}
+              {t('compliance.checkSummary', { checked: checkResult.checked, compliant: checkResult.compliant, nonCompliant: checkResult.non_compliant })}
             </p>
           </div>
           <button onClick={() => setCheckResult(null)} className="ml-auto text-muted hover:text-secondary text-sm">

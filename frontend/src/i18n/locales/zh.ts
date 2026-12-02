@@ -20,6 +20,13 @@ import directory from './zhWorkspaceDirectory'
 import recommendationCopy from './zhRecommendationCopy'
 
 export const workspace = {
+  'costCenters.capabilityExample': '平台服务',
+  'ciTopology.expandChildren': '展开 {{name}} 的子节点',
+  'ciTopology.collapseChildren': '收起 {{name}} 的子节点',
+  'ciTypes.typeDisplayExample': '自定义设备',
+  'ciTypes.attributeDisplayExample': '序列号',
+  'fieldTemplates.displayNameExample': '主机标准字段',
+  'drift.baselineLabelExample': '例如 prod-2026-08-13',
   'alerts.budgetProgress': '预算告警：实际支出 {{spent}}，预算 {{budget}}',
   'alerts.budgetThreshold': '实际支出 {{spent}} 超过预算 {{budget}} 的{{type}}告警阈值 {{threshold}}',
   'notifications.copy.budgetAlert': '预算告警已触发',

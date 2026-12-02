@@ -6,6 +6,7 @@ import { useMoneyFormatter } from '../lib/format'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../lib/api'
+import { budgetAlertMessage } from '../lib/systemMessages'
 import { useOrgStore } from '../store/orgStore'
 import { useTranslation } from 'react-i18next'
 
@@ -138,7 +139,7 @@ export default function Archive() {
                   <Table.Cell className="px-4 py-3 font-medium text-primary">{e.alert_name ?? t('archive.alert')}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary">{e.triggered_at?.slice(0, 16)}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-danger font-semibold">{fmt(e.cost ?? 0)}</Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{e.message ?? '—'}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{e.message ? budgetAlertMessage(t, e.message) : '—'}</Table.Cell>
                 </Table.Row>
               ))}
             </Table.Body>

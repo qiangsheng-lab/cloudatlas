@@ -225,7 +225,7 @@ export default function ResourceLifecycle() {
                     </span>
                   </Table.Cell>
                   <Table.Cell className="px-4 py-3 font-mono text-xs text-secondary">{e.cloud_resource_id?.slice(0, 30) ?? '—'}</Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{e.resource_type ?? '—'}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-secondary text-xs">{e.resource_type ? t(`resType.${e.resource_type}`, { defaultValue: e.resource_type }) : '—'}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary text-xs">{e.policy_name ?? '—'}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary text-xs max-w-xs truncate">{e.reason ?? '—'}</Table.Cell>
                   <Table.Cell className="px-4 py-3 text-secondary text-xs">{e.created_at?.slice(0, 16)}</Table.Cell>

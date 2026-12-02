@@ -77,6 +77,7 @@ function CostCenterRow({
   isDeleting: boolean
 }) {
   const { t } = useTranslation()
+  const fmt = useMoneyFormatter()
   return (
     <>
       <div
@@ -103,7 +104,7 @@ function CostCenterRow({
         <div className="flex items-center gap-4 flex-shrink-0 ml-4">
           {node.current_cost !== undefined && (
             <span className="text-sm font-semibold text-accent">
-              ${node.current_cost.toLocaleString(undefined, { maximumFractionDigits: 0 })} MTD
+              {t('costCenters.mtdAmount', { amount: fmt(node.current_cost) })}
             </span>
           )}
           <div className="flex items-center gap-2">
@@ -502,7 +503,7 @@ export default function CostCenters() {
                   value={capForm.name}
                   onChange={(e) => setCapForm({ ...capForm, name: e.target.value })}
                   className="w-full"
-                  placeholder="Platform Services"
+                  placeholder={t('costCenters.capabilityExample')}
                 />
               </div>
               <div>

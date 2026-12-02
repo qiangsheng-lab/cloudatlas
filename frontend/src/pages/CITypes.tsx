@@ -614,7 +614,7 @@ export default function CITypes() {
                     value={typeForm.display_name}
                     onChange={(e) => setTypeForm({ ...typeForm, display_name: e.target.value })}
                     className="w-full"
-                    placeholder="Custom Device"
+                    placeholder={t('ciTypes.typeDisplayExample')}
                   />
                 </div>
               </div>
@@ -733,7 +733,7 @@ export default function CITypes() {
                     value={attrForm.display_name}
                     onChange={(e) => setAttrForm({ ...attrForm, display_name: e.target.value })}
                     className="w-full"
-                    placeholder="Serial Number"
+                    placeholder={t('ciTypes.attributeDisplayExample')}
                   />
                 </div>
               </div>
