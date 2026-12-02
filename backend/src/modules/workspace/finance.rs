@@ -117,6 +117,28 @@ impl Scope {
         })
     }
 }
+/// A route on a standalone organization uses the same reporting ledger.
+#[derive(Clone, Copy)]
+pub struct StandaloneLedger;
+
+pub fn standalone_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/orgs/{org_id}/expenses/explorer", get(list))
+        .route(
+            "/api/v1/orgs/{org_id}/expenses/explorer/export",
+            get(export),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/expenses/explorer/resources/{resource_id}/history",
+            get(history),
+        )
+        .route(
+            "/api/v1/orgs/{org_id}/expenses/explorer/{report}",
+            get(report),
+        )
+        .layer(Extension(StandaloneLedger))
+}
+
 #[derive(Default, serde::Deserialize)]
 pub struct Filter {
     pub cloud_account_id: Option<Uuid>,
@@ -125,6 +147,8 @@ pub struct Filter {
     pub end_date: Option<NaiveDate>,
     pub resource_type: Option<String>,
     pub cloud_region: Option<String>,
+    pub service_name: Option<String>,
+    pub q: Option<String>,
     pub pool_id: Option<Uuid>,
     pub days: Option<i64>,
     pub basis: Option<String>,
@@ -133,6 +157,18 @@ pub struct Filter {
     pub page: PageQuery,
 }
 impl Filter {
+    fn resource_search(&self) -> Option<&str> {
+        self.q.as_deref().map(str::trim).filter(|q| !q.is_empty())
+    }
+
+    fn dimension_filtered(&self) -> bool {
+        self.resource_type.is_some()
+            || self.cloud_region.is_some()
+            || self.pool_id.is_some()
+            || self.service_name.is_some()
+            || self.resource_search().is_some()
+    }
+
     fn period(&self) -> AppResult<(NaiveDate, NaiveDate)> {
         let end = self.end_date.unwrap_or_else(|| Utc::now().date_naive());
         let start = self
@@ -154,6 +190,9 @@ const LEDGER:&str="WITH ledger AS NOT MATERIALIZED (
     WHERE a.id=ANY($1) AND e.currency=$2 AND e.date BETWEEN $3 AND $4
       AND ($5::text IS NULL OR e.resource_type::text=$5) AND ($6::text IS NULL OR coalesce(e.cloud_region,'global')=$6)
       AND ($7::uuid IS NULL OR e.pool_id=$7)
+      AND ($8::text IS NULL OR coalesce(e.service_name,'Unknown')=$8)
+      AND ($9::text IS NULL OR strpos(lower(e.cloud_resource_id),lower($9))>0
+           OR strpos(lower(e.resource_name),lower($9))>0)
 )";
 struct Ledger<'a> {
     scope: Scope,
@@ -162,27 +201,65 @@ struct Ledger<'a> {
     end: NaiveDate,
 }
 impl<'a> Ledger<'a> {
-    async fn new(
-        db: &mut PgConnection,
-        w: Uuid,
+    async fn open(
+        state: &AppState,
+        id: Uuid,
         user: Uuid,
         filter: &'a Filter,
-    ) -> AppResult<Self> {
+        standalone: bool,
+    ) -> AppResult<(Self, Transaction<'static, Postgres>)> {
         let (start, end) = filter.period()?;
-        let scope = Scope::load(
-            db,
-            w,
-            user,
-            filter.cloud_account_id,
-            filter.currency.as_deref(),
-        )
-        .await?;
-        Ok(Self {
-            scope,
-            filter,
-            start,
-            end,
-        })
+        let (scope, tx) = if standalone {
+            let mut tx = state.db.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+            // Linked accounts use their individual workspace financial grants.
+            let currency: String = sqlx::query_scalar(
+                "SELECT coalesce(o.settings->>'currency','USD') FROM organizations o
+                 JOIN organization_members m ON m.organization_id=o.id AND m.user_id=$2
+                 WHERE o.id=$1 AND o.deleted_at IS NULL AND NOT EXISTS
+                 (SELECT FROM workspace_organizations w WHERE w.organization_id=o.id)",
+            )
+            .bind(id)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::Forbidden("Standalone financial scope required".into()))?;
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM cloud_accounts WHERE organization_id=$1 AND ($2::uuid IS NULL OR id=$2)",
+            )
+            .bind(id)
+            .bind(filter.cloud_account_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            if filter.cloud_account_id.is_some() && ids.is_empty() {
+                return Err(AppError::Forbidden(
+                    "Financial read access required for this account".into(),
+                ));
+            }
+            (Scope { ids, currency }, tx)
+        } else {
+            let mut tx = transaction(state, id, user, false).await?;
+            let scope = Scope::load(
+                &mut tx,
+                id,
+                user,
+                filter.cloud_account_id,
+                filter.currency.as_deref(),
+            )
+            .await?;
+            (scope, tx)
+        };
+        Ok((
+            Self {
+                scope,
+                filter,
+                start,
+                end,
+            },
+            tx,
+        ))
     }
     fn query<'q>(&'q self, sql: &'q str) -> QueryScalar<'q, Postgres, Value, PgArguments> {
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
@@ -193,6 +270,8 @@ impl<'a> Ledger<'a> {
             .bind(&self.filter.resource_type)
             .bind(&self.filter.cloud_region)
             .bind(self.filter.pool_id)
+            .bind(&self.filter.service_name)
+            .bind(self.filter.resource_search())
     }
 }
 
@@ -200,14 +279,14 @@ impl<'a> Ledger<'a> {
 pub async fn list(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    standalone: Option<Extension<StandaloneLedger>>,
     Path(w): Path<Uuid>,
     Query(f): Query<Filter>,
 ) -> AppResult<Json<Value>> {
     let user = c.user_id()?;
-    let mut tx = transaction(&s, w, user, false).await?;
-    let l = Ledger::new(&mut tx, w, user, &f).await?;
+    let (l, mut tx) = Ledger::open(&s, w, user, &f, standalone.is_some()).await?;
     let page = f.page.resolve(50, 200);
-    let sql=format!("{LEDGER}, page AS (SELECT * FROM ledger ORDER BY date DESC,cost DESC,id LIMIT $8 OFFSET $9)
+    let sql=format!("{LEDGER}, page AS (SELECT * FROM ledger ORDER BY date DESC,cost DESC,id LIMIT $10 OFFSET $11)
        SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(to_jsonb(p) ORDER BY date DESC,cost DESC,id) FROM page p),'[]'),
                                  'total',(SELECT count(*) FROM ledger))");
     let mut v = l
@@ -225,12 +304,13 @@ pub async fn list(
 pub async fn report(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    standalone: Option<Extension<StandaloneLedger>>,
     Path((w, report)): Path<(Uuid, String)>,
     Query(f): Query<Filter>,
 ) -> AppResult<Json<Value>> {
     let user = c.user_id()?;
-    let mut tx = transaction(&s, w, user, false).await?;
-    if report == "cur-invoices" {
+    if report == "cur-invoices" && standalone.is_none() {
+        let mut tx = transaction(&s, w, user, false).await?;
         let account_id = f
             .cloud_account_id
             .ok_or_else(|| AppError::Validation("Select the source AWS account".into()))?;
@@ -247,17 +327,15 @@ pub async fn report(
         let result = invoice_evidence(&mut tx, account.org_id, account.id, month).await?;
         return Ok(Json(json!({"data":result})));
     }
-    let mut l = Ledger::new(&mut tx, w, user, &f).await?;
+    let (mut l, mut tx) = Ledger::open(&s, w, user, &f, standalone.is_some()).await?;
     if report == "ri-coverage" {
-        let dimension_filtered =
-            f.resource_type.is_some() || f.cloud_region.is_some() || f.pool_id.is_some();
         return Ok(Json(
             commitments::report(
                 &mut tx,
                 &l.scope.ids,
                 l.start,
                 l.end,
-                dimension_filtered,
+                f.dimension_filtered(),
                 f.basis.as_deref(),
             )
             .await?,
@@ -280,6 +358,10 @@ pub async fn report(
         return Ok(Json(json!({"anomalies":anomalies})));
     }
     let statement = match report.as_str() {
+        "facets" => "SELECT jsonb_build_object(
+           'services',coalesce(array_agg(DISTINCT coalesce(service_name,'Unknown') ORDER BY coalesce(service_name,'Unknown')),ARRAY[]::text[]),
+           'regions',coalesce(array_agg(DISTINCT coalesce(cloud_region,'global') ORDER BY coalesce(cloud_region,'global')),ARRAY[]::text[]),
+           'types',coalesce(array_agg(DISTINCT resource_type::text ORDER BY resource_type::text),ARRAY[]::text[])) FROM ledger",
         "summary"=>"SELECT jsonb_build_object('total_cost',coalesce(sum(cost),0),'resource_count',count(DISTINCT (cloud_account_id,cloud_resource_id)),'currency',$2::text) FROM ledger",
         "trend"|"forecast"=>"SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY date),'[]') FROM (SELECT date,sum(cost) cost FROM ledger GROUP BY date) s",
         "by-service"=>"SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY cost DESC,service_name),'[]') FROM (SELECT coalesce(service_name,'Unknown') service_name,sum(cost) cost FROM ledger GROUP BY 1) s",
@@ -309,6 +391,7 @@ pub async fn report(
 pub async fn history(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    standalone: Option<Extension<StandaloneLedger>>,
     Path((w, r)): Path<(Uuid, String)>,
     Query(f): Query<Filter>,
 ) -> AppResult<Json<Value>> {
@@ -318,19 +401,18 @@ pub async fn history(
         ));
     }
     let user = c.user_id()?;
-    let mut tx = transaction(&s, w, user, false).await?;
-    let mut l = Ledger::new(&mut tx, w, user, &f).await?;
+    let (mut l, mut tx) = Ledger::open(&s, w, user, &f, standalone.is_some()).await?;
     let current = l.start;
     let days = (l.end - current).num_days() + 1;
     l.start = current
         .checked_sub_days(Days::new(days as u64))
         .ok_or_else(|| AppError::Validation("Invalid comparison period".into()))?;
-    let sql=format!("{LEDGER}, lines AS (SELECT * FROM ledger WHERE cloud_resource_id=$8), daily AS
-     (SELECT date,sum(cost) cost FROM lines WHERE date >= $9 GROUP BY date), totals AS (SELECT coalesce(sum(cost) FILTER(WHERE date >= $9),0) cur,
-     coalesce(sum(cost) FILTER(WHERE date < $9),0) prev FROM lines)
+    let sql=format!("{LEDGER}, lines AS (SELECT * FROM ledger WHERE cloud_resource_id=$10), daily AS
+     (SELECT date,sum(cost) cost FROM lines WHERE date >= $11 GROUP BY date), totals AS (SELECT coalesce(sum(cost) FILTER(WHERE date >= $11),0) cur,
+     coalesce(sum(cost) FILTER(WHERE date < $11),0) prev FROM lines)
      SELECT jsonb_build_object('resource',(SELECT jsonb_build_object('resource_name',e.resource_name,'resource_type',e.resource_type,'cloud_region',e.cloud_region,'service_name',e.service_name,'tags',e.tags,'pool_name',p.name)
        FROM lines e LEFT JOIN pools p ON (p.id,p.organization_id)=(e.pool_id,e.organization_id) ORDER BY e.date DESC,e.id LIMIT 1),
-     'daily',coalesce((SELECT jsonb_agg(to_jsonb(d) ORDER BY date) FROM daily d),'[]'),'summary',jsonb_build_object('current_cost',cur,'prev_cost',prev,'delta_pct',coalesce((cur-prev)*100/nullif(prev,0),0),'period_days',$10::bigint)) FROM totals");
+     'daily',coalesce((SELECT jsonb_agg(to_jsonb(d) ORDER BY date) FROM daily d),'[]'),'summary',jsonb_build_object('current_cost',cur,'prev_cost',prev,'delta_pct',coalesce((cur-prev)*100/nullif(prev,0),0),'period_days',$12::bigint)) FROM totals");
     Ok(Json(
         l.query(&sql)
             .bind(r)
@@ -345,12 +427,12 @@ pub async fn history(
 pub async fn export(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    standalone: Option<Extension<StandaloneLedger>>,
     Path(w): Path<Uuid>,
     Query(f): Query<Filter>,
 ) -> AppResult<Response> {
     let user = c.user_id()?;
-    let mut tx = transaction(&s, w, user, false).await?;
-    let l = Ledger::new(&mut tx, w, user, &f).await?;
+    let (l, mut tx) = Ledger::open(&s, w, user, &f, standalone.is_some()).await?;
     let sql=format!("{LEDGER} SELECT date::text,cloud_resource_id,coalesce(resource_name,''),resource_type::text,coalesce(service_name,''),coalesce(cloud_region,''),cost::text,currency,coalesce(pool_id::text,''),cloud_account_id::text,account_name FROM ledger ORDER BY date DESC,cost DESC,id");
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(&*sql))
         .bind(&l.scope.ids)
@@ -360,6 +442,8 @@ pub async fn export(
         .bind(&f.resource_type)
         .bind(&f.cloud_region)
         .bind(f.pool_id)
+        .bind(&f.service_name)
+        .bind(f.resource_search())
         .fetch(&mut *tx);
     let mut csv = csv::Writer::from_writer(Vec::new());
     csv.write_record([

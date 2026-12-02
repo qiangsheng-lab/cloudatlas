@@ -11,6 +11,7 @@ use axum::{
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
+        .merge(crate::modules::workspace::finance::standalone_routes())
         .route(
             "/api/v1/orgs/{org_id}/expenses",
             get(expense::handlers::list_expenses),
