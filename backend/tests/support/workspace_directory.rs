@@ -1140,11 +1140,23 @@ async fn workspace_collection_uses_account_visibility_and_preserves_local_mainte
         .await["meta"]["total"],
         2
     );
-    let cancelled:Uuid=sqlx::query_scalar("INSERT INTO sync_jobs(organization_id,cloud_account_id,job_kind,status,triggered_by,params,result) VALUES($1,$2,'billing_import','pending','scheduler',$3,$3) RETURNING id")
-        .bind(prod).bind(visible[1]).bind(json!({"opaque":"fixture-secret-value"})).fetch_one(&db).await.unwrap();
+    let cancelled: Uuid = sqlx::query_scalar(
+        "INSERT INTO sync_jobs(organization_id,cloud_account_id,job_kind,status,triggered_by,params,result) VALUES($1,$2,'billing_import','pending','scheduler',$3,$4) RETURNING id",
+    )
+    .bind(prod)
+    .bind(visible[1])
+    .bind(json!({"opaque":"fixture-secret-value"}))
+    .bind(json!({"opaque":"fixture-secret-value", "oss_split_days":2, "oss_split_rows":11, "oss_split_incomplete":true}))
+    .fetch_one(&db)
+    .await
+    .unwrap();
     let job = format!("{activity}/{cancelled}");
     let masked = api(&app, &reader, Method::GET, &job, None, ok).await;
     assert_eq!(masked["data"]["can_cancel"], false);
+    assert_eq!(
+        masked["data"]["result"],
+        json!({"oss_split_days": 2, "oss_split_rows": 11, "oss_split_incomplete": true})
+    );
     assert!(!masked.to_string().contains("fixture-secret-value"));
     api(
         &app,
