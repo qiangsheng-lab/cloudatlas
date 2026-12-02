@@ -149,6 +149,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/workspaces/{ws}/topology", get(topology::tree))
         .route(
+            "/api/v1/workspaces/{ws}/topology/services/{id}/gateway-paths",
+            get(topology::gateway_paths),
+        )
+        .route(
             "/api/v1/workspaces/{ws}/topology/deployments/{id}",
             get(topology::deployment),
         )

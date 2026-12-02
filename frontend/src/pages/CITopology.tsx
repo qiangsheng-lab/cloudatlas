@@ -69,7 +69,8 @@ function TreeNode({
           <button
             onClick={() => setExpanded((e) => !e)}
             className="text-muted hover:text-secondary text-xs w-4"
-            aria-label={expanded ? 'collapse' : 'expand'}
+            aria-expanded={expanded}
+            aria-label={t(expanded ? 'ciTopology.collapseChildren' : 'ciTopology.expandChildren', { name: node.display_name || node.name })}
           >
             {expanded ? '▼' : '▶'}
           </button>

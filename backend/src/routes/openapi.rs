@@ -20,7 +20,7 @@ use utoipa::OpenApi;
         workspace::list,workspace::context,workspace::access::visibility,workspace::access::directory,workspace::access::grant,workspace::access::revoke,workspace::access::add_member,
         workspace::accounts::list,workspace::accounts::create,workspace::accounts::detail,workspace::accounts::update,workspace::accounts::remove,
         workspace::accounts::test,workspace::accounts::sync,workspace::accounts::profile,workspace::accounts::save_profile,
-        workspace::topology::tree,workspace::topology::deployment,workspace::topology::dependencies,workspace::topology::assign_set,
+        workspace::topology::tree,workspace::topology::gateway_paths,workspace::topology::deployment,workspace::topology::dependencies,workspace::topology::assign_set,
         workspace::topology::unassign_set,workspace::topology::asset_options,workspace::topology::bind_asset,workspace::topology::unbind_asset,
         crate::modules::power_schedule::handlers::preview_schedule,
         expense::settlement::report,

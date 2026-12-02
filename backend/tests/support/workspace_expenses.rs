@@ -731,6 +731,52 @@ async fn financial_read_spans_granted_accounts_and_revokes_independently() {
         get(&app, &token, &prod_summary, ok).await["data"]["total_cost"],
         35.0
     );
+    for report in ["region-expenses", "cost-map", "unit-economics"] {
+        let url = format!("{expenses}/{report}?{period}");
+        let all = get(&app, &token, &url, ok).await;
+        assert_eq!(all["total_cost"], 47.0, "{report}");
+        assert_eq!(all["currency"], "CNY", "{report}");
+        let prod = get(&app, &token, &format!("{url}&cloud_account_id={b}"), ok).await;
+        assert_eq!(prod["total_cost"], 35.0, "{report}");
+        get(
+            &app,
+            &token,
+            &format!("{url}&cloud_account_id={hidden}"),
+            forbidden,
+        )
+        .await;
+        get(&app, &outsider, &url, StatusCode::NOT_FOUND).await;
+    }
+    let treemap = get(
+        &app,
+        &token,
+        &format!("{expenses}/cost-map?{period}&primary_dim=service&secondary_dim=region"),
+        ok,
+    )
+    .await;
+    let service = &treemap["nodes"][0];
+    assert_eq!(service["key"], "OSS");
+    assert_eq!(service["resource_count"], 2);
+    assert_eq!(service["children"][0]["key"], "Prod");
+    assert_eq!(service["children"][0]["pct"], 74.5);
+    assert_eq!(service["children"][1]["pct"], 25.5);
+    let drill = get(
+        &app,
+        &token,
+        &format!(
+            "{expenses}/cost-map?{period}&primary_dim=region&filter_dim=region&filter_val=Pre"
+        ),
+        ok,
+    )
+    .await;
+    assert_eq!(drill["total_cost"], 12.0);
+    get(
+        &app,
+        &token,
+        &format!("{expenses}/cost-map?{period}&primary_dim=not_a_dimension"),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     assert_eq!(
         get(
             &app,
@@ -857,6 +903,21 @@ async fn financial_read_spans_granted_accounts_and_revokes_independently() {
         get(&app, &token, &format!("{expenses}/summary?{period}"), ok).await["data"]["total_cost"],
         12.0
     );
+    for report in ["region-expenses", "cost-map", "unit-economics"] {
+        let url = format!("{expenses}/{report}?{period}");
+        let cny = get(&app, &token, &url, ok).await;
+        assert_eq!(cny["total_cost"], 12.0, "{report}");
+        let usd = get(&app, &token, &url.replace("CNY", "USD"), ok).await;
+        assert_eq!(usd["total_cost"], 0.0, "{report}");
+        assert_eq!(usd["currency"], "USD", "{report}");
+        get(
+            &app,
+            &token,
+            &format!("{url}&cloud_account_id={b}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
     get(
         &app,
         &token,

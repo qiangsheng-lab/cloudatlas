@@ -13,6 +13,8 @@ use chrono::{Days, NaiveDate, Utc};
 use futures_util::TryStreamExt;
 use sqlx::{postgres::PgArguments, query::QueryScalar, Row};
 
+mod cost_map;
+
 #[derive(sqlx::FromRow, serde::Serialize)]
 pub(super) struct ExpenseAccount {
     id: Uuid,
@@ -153,6 +155,10 @@ pub struct Filter {
     pub days: Option<i64>,
     pub basis: Option<String>,
     pub month: Option<String>,
+    pub primary_dim: Option<String>,
+    pub secondary_dim: Option<String>,
+    pub filter_dim: Option<String>,
+    pub filter_val: Option<String>,
     #[serde(flatten)]
     pub page: PageQuery,
 }
@@ -328,6 +334,12 @@ pub async fn report(
         return Ok(Json(json!({"data":result})));
     }
     let (mut l, mut tx) = Ledger::open(&s, w, user, &f, standalone.is_some()).await?;
+    match report.as_str() {
+        "region-expenses" => return Ok(Json(cost_map::regions(&l, &mut tx).await?)),
+        "cost-map" => return Ok(Json(cost_map::treemap(&l, &mut tx).await?)),
+        "unit-economics" => return Ok(Json(cost_map::unit_economics(&l, &mut tx).await?)),
+        _ => {}
+    }
     if report == "ri-coverage" {
         return Ok(Json(
             commitments::report(

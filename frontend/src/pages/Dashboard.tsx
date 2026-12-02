@@ -416,7 +416,7 @@ export default function Dashboard() {
                         {resource.resource_name || resource.cloud_resource_id}
                       </p>
                       <p className="mt-1 truncate text-[10px] text-muted">
-                        {resource.resource_type}
+                        {t(`resType.${resource.resource_type}`, { defaultValue: resource.resource_type })}
                         {resource.pool_name ? ` · ${resource.pool_name}` : ''}
                       </p>
                     </div>

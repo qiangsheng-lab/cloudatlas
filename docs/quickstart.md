@@ -192,11 +192,11 @@ TOTAL: <N> passed, 0 failed
 
    ![Recommendations](screenshots/recommendations-en.png)
 
-3. **Cost Explorer** — slice the seeded spend by service, region, cloud account, or tag; click any bar or row to drill into resources.
+3. **Cost Explorer** — choose a preset or custom date range, filter spend by account, cloud service, region or resource type, and review the trend and breakdown in Overview. Open a resource row for its cost history.
 
    ![Cost Explorer](screenshots/cost-explorer-en.png)
 
-4. **Cost Map** — treemap and world-map views of spend distribution, plus unit economics and the pool budget matrix.
+4. **Cost Map** — narrow authorized workspace spend by account, reporting currency and date. Select a provider and region on the 2D map, then open details from a marker or breakdown row. The page also includes Treemap, Unit Economics and the organization-level Budget Matrix.
 
    ![Cost Map](screenshots/cost-map-en.png)
 
@@ -243,6 +243,6 @@ Then repeat the setup steps above.
 - **User Guide** — every page explained: [user-guide.md](user-guide.md)
 - **API recipes** — copy-paste `curl` workflows: [api-examples.md](api-examples.md)
 - **Connect a real cloud** — Cloud Accounts → Add Account (AWS or Alibaba Cloud; mock accounts work everywhere else). Real providers (AWS / Alibaba / Azure / GCP) require their credential fields (Access Key + Secret, etc.) in the form; demo/"Other" accounts need only an External ID. Credentials are encrypted at rest and can be rotated or cleared later from the account's Edit dialog. Alibaba discovery now covers ECS instances/disks/snapshots, RDS, SLB/ALB/NLB, EIPs and OSS buckets — the RAM user needs read access for all of those plus BSS (`ecs:DescribeSnapshots`, `vpc:DescribeEipAddresses`, `oss:ListBuckets`, `alb`/`nlb:DescribeLoadBalancers`, `bss:DescribeInstanceBill`); see the design spec §7 for the exact policy.
-- **Kubernetes accounts** — Cloud Accounts → Add Account → Kubernetes takes a `server` URL (https) + service-account bearer `token` (ClusterRole `view` is enough for reads). Discovery fetches nodes, pods and workloads (Deployment/StatefulSet/DaemonSet/Job/CronJob); optional `config.namespace` scopes it. **metrics-server is optional but required for P95 rightsizing** — without it the K8s Rightsizing page shows workloads without usage/P95/recommendations. Cost assumptions come from `config.cpu_hourly_cost` / `config.memory_hourly_cost` (defaults 0.04 / 0.005 USD per vCPU-hour / GiB-hour); sync is triggered by the hourly scheduler or the per-account "Sync now" button, and usage samples accumulate in `k8s_usage_samples` for a rolling 14-day P95 window.
+- **Kubernetes accounts** — open Cloud Accounts → Add Account → Kubernetes and provide the HTTPS `server` URL and a service-account bearer `token`. Grant the specific `list` permissions used for inventory and Pod metrics. A configured namespace limits workload and Pod metrics queries. Rightsizing needs usable Pod metrics from metrics-server or a compatible Metrics API. Check the latest cluster metrics status and samples after syncing. For example roles and checks, see the [Alibaba Cloud permissions guide](aliyun-account-permissions.md#ack-的授权与指标).
 - **AI features** (optional) — set `AI_ENABLED=true` + `OPENAI_API_KEY`, or configure an OpenAI-compatible provider in **Settings → AI**
 - **Go to production** — [production-checklist.md](production-checklist.md)

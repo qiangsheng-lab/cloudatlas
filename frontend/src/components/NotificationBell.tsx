@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck } from 'lucide-react'
 import api from '../lib/api'
+import { notificationCopy } from '../lib/systemMessages'
 import { useOrgStore } from '../store/orgStore'
 
 interface Notification {
@@ -34,7 +35,7 @@ function kindLabel(t: ReturnType<typeof useTranslation>['t'], kind: string): str
 }
 
 export default function NotificationBell() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
@@ -126,33 +127,36 @@ export default function NotificationBell() {
                 {t('notifications.empty')}
               </div>
             ) : (
-              notifications.map((n) => (
-                <button
-                  key={n.id}
-                  aria-expanded={expanded === n.id}
-                  onClick={() => {
-                    setExpanded(current => current === n.id ? null : n.id)
-                    if (!n.read_at) void markRead(n.id)
-                  }}
-                  className={`w-full text-left px-4 py-3 border-b border-edge last:border-0 hover:bg-subtle/50 transition-colors ${
-                    n.read_at ? 'opacity-60' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${KIND_COLORS[n.kind] ?? KIND_COLORS.system}`}>
-                      {kindLabel(t, n.kind)}
-                    </span>
-                    {n.job_status && <span className={`text-xs ${n.job_status === 'failed' ? 'text-danger' : n.job_status === 'partial' ? 'text-warning' : 'text-secondary'}`}>
-                      {t(`jobs.status.${n.job_status}`, { defaultValue: n.job_status })}
-                    </span>}
-                    {n.occurrences != null && n.occurrences > 1 && <span className="text-xs text-muted">{t('notifications.occurrences', { count: n.occurrences })}</span>}
-                    {!n.read_at && <span className="w-2 h-2 rounded-full bg-accent" />}
-                  </div>
-                  <p className="text-sm text-primary mt-1">{n.title}</p>
-                  <p className={`text-xs text-secondary mt-0.5 break-words ${expanded === n.id ? 'whitespace-pre-line' : 'line-clamp-2'}`}>{n.body}</p>
-                  <p className="text-xs text-muted mt-1">{new Date(n.last_seen_at ?? n.created_at).toLocaleString()}</p>
-                </button>
-              ))
+              notifications.map((n) => {
+                const copy = notificationCopy(t, n)
+                return (
+                  <button
+                    key={n.id}
+                    aria-expanded={expanded === n.id}
+                    onClick={() => {
+                      setExpanded(current => current === n.id ? null : n.id)
+                      if (!n.read_at) void markRead(n.id)
+                    }}
+                    className={`w-full text-left px-4 py-3 border-b border-edge last:border-0 hover:bg-subtle/50 transition-colors ${
+                      n.read_at ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${KIND_COLORS[n.kind] ?? KIND_COLORS.system}`}>
+                        {kindLabel(t, n.kind)}
+                      </span>
+                      {n.job_status && <span className={`text-xs ${n.job_status === 'failed' ? 'text-danger' : n.job_status === 'partial' ? 'text-warning' : 'text-secondary'}`}>
+                        {t(`jobs.status.${n.job_status}`, { defaultValue: n.job_status })}
+                      </span>}
+                      {n.occurrences != null && n.occurrences > 1 && <span className="text-xs text-muted">{t('notifications.occurrences', { count: n.occurrences })}</span>}
+                      {!n.read_at && <span className="w-2 h-2 rounded-full bg-accent" />}
+                    </div>
+                    <p className="text-sm text-primary mt-1">{copy.title}</p>
+                    <p className={`text-xs text-secondary mt-0.5 break-words ${expanded === n.id ? 'whitespace-pre-line' : 'line-clamp-2'}`}>{copy.body}</p>
+                    <p className="text-xs text-muted mt-1">{new Date(n.last_seen_at ?? n.created_at).toLocaleString(i18n.language)}</p>
+                  </button>
+                )
+              })
             )}
           </div>
         </div>

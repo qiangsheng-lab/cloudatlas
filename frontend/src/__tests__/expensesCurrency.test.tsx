@@ -148,4 +148,87 @@ describe('Expenses currency', () => {
     expect(screen.queryByText('Original line')).not.toBeInTheDocument()
   })
 
+  it('applies custom dates only after a valid confirmation and resets the active filters', async () => {
+    useOrgStore.getState().setCurrentOrg({ id: 'org-001', name: 'Acme', slug: 'acme' })
+    vi.mocked(api.get).mockImplementation(async (url: string) => ({
+      data: { data: url.includes('/summary?') ? { total_cost: 0 } : [] },
+    }))
+    vi.mocked(paginatedGet).mockResolvedValue({
+      data: [], meta: { total: 0, page: 1, per_page: 50, total_pages: 0 },
+    })
+    function CurrentUrl() {
+      return <output aria-label="Current query">{useLocation().search}</output>
+    }
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/expenses?start_date=2026-10-01&end_date=2026-10-07&service_name=oss']}>
+        <Expenses /><CurrentUrl />
+      </MemoryRouter>
+    </QueryClientProvider>)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Custom dates/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Custom dates' }) as HTMLDialogElement
+    fireEvent.change(within(dialog).getByLabelText(/end date/i), { target: { value: '2026-09-30' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apply dates' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter a valid date range')
+    expect(screen.getByLabelText('Current query')).toHaveTextContent('end_date=2026-10-07')
+
+    act(() => dialog.close())
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /Custom dates/ }))
+    const reopened = screen.getByRole('dialog', { name: 'Custom dates' })
+    const endDate = within(reopened).getByLabelText(/end date/i)
+    expect(endDate).toHaveValue('2026-10-07')
+    fireEvent.change(endDate, { target: { value: '2026-10-14' } })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Apply dates' }))
+    await waitFor(() => expect(paginatedGet).toHaveBeenLastCalledWith('/orgs/org-001/expenses/explorer',
+      expect.objectContaining({ start_date: '2026-10-01', end_date: '2026-10-14', service_name: 'oss' }), expect.any(AbortSignal)))
+    expect(screen.getByRole('button', { name: 'Remove custom dates' })).toHaveTextContent('2026-10-14')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }))
+    await waitFor(() => expect(screen.getByLabelText('Current query')).toBeEmptyDOMElement())
+    expect(screen.queryByRole('button', { name: 'Remove custom dates' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '30d' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('restores the previous-period chart and filters the charge list by a ranked account', async () => {
+    const workspace = { id: 'workspace', name: 'Business', visibilityRevision: 'v1' }
+    const base = '/workspaces/workspace/expenses'
+    vi.mocked(api.get).mockImplementation(async url => {
+      if (url.endsWith('/expense-accounts')) {
+        return { data: { data: [{ id: 'prod', name: 'Production', currency: 'CNY' }] } }
+      }
+      if (url.includes('/by-service?')) return { data: { data: [{ service_name: 'oss', cost: 22 }] } }
+      if (url.includes('/by-cloud?')) return { data: { data: [{ cloud_account_id: 'prod', account_name: 'Production', cost: 22 }] } }
+      if (url.includes('/summary?')) return { data: { data: { total_cost: 22 } } }
+      if (url.includes('/trend?')) {
+        return { data: { data: [{ date: url.includes('2026-09-24') ? '2026-09-24' : '2026-10-01', cost: 22 }] } }
+      }
+      return { data: { data: { services: ['oss'], types: [], regions: [] } } }
+    })
+    vi.mocked(paginatedGet).mockResolvedValue({ data: [], meta: { total: 0, page: 1, per_page: 50, total_pages: 0 } })
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <FinancialWorkspaceContext.Provider value={workspace}>
+        <MemoryRouter initialEntries={['/expenses?start_date=2026-10-01&end_date=2026-10-07']}><Expenses /></MemoryRouter>
+      </FinancialWorkspaceContext.Provider>
+    </QueryClientProvider>)
+
+    const comparison = await screen.findByRole('button', { name: 'Previous period' })
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(
+      base + '/trend?start_date=2026-09-24&end_date=2026-09-30',
+      expect.objectContaining({ params: expect.objectContaining({ currency: 'CNY' }) }),
+    ))
+    expect(comparison).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(comparison)
+    expect(comparison).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Week' }))
+    expect(screen.getByRole('button', { name: 'Week' })).toHaveAttribute('aria-pressed', 'true')
+
+    const breakdown = screen.getByRole('region', { name: 'Spend breakdown' })
+    await chooseOption(within(breakdown).getByRole('combobox', { name: 'Breakdown dimension' }), 'Cloud account')
+    fireEvent.click(await within(breakdown).findByRole('button', { name: 'Filter by Production' }))
+    await waitFor(() => expect(paginatedGet).toHaveBeenLastCalledWith(base, expect.objectContaining({
+      cloud_account_id: 'prod', currency: 'CNY', page: 1, start_date: '2026-10-01', end_date: '2026-10-07',
+    }), expect.any(AbortSignal)))
+  })
+
 })

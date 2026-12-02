@@ -411,7 +411,7 @@ export default function FieldTemplates() {
                   <Input label={t('common.name')} value={name} onChange={(e) => setName(e.target.value)} className="w-full" placeholder="standard-host-fields" />
                 </div>
                 <div>
-                  <Input label={t('ciTypes.displayName')} value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="w-full" placeholder="Standard Host Fields" />
+                  <Input label={t('ciTypes.displayName')} value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="w-full" placeholder={t('fieldTemplates.displayNameExample')} />
                 </div>
               </div>
               <div>

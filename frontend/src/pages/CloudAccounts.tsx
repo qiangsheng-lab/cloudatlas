@@ -84,7 +84,7 @@ const CREDENTIAL_FIELDS: Record<string, { key: string; label: string; secret?: b
 // Optional per-provider `config` fields shown next to the credential fields.
 // `type: 'number'` values are sent as JSON numbers (e.g. k8s cost rates).
 // `regions` is sent as an array split on commas.
-const CONFIG_FIELDS: Record<string, { key: string; label: string; placeholder?: string; type?: string }[]> = {
+const CONFIG_FIELDS: Record<string, { key: string; label: string; placeholder?: string; placeholderKey?: string; type?: string }[]> = {
   alibaba: [
     { key: 'region_id', label: 'cloudAccounts.cfgAliyunRegionId', placeholder: 'cn-hangzhou' },
     { key: 'regions', label: 'cloudAccounts.cfgAliyunRegions', placeholder: 'cn-hangzhou,cn-hongkong' },
@@ -92,8 +92,8 @@ const CONFIG_FIELDS: Record<string, { key: string; label: string; placeholder?: 
     { key: 'extended_inventory', label: 'cloudAccounts.cfgAliyunExtendedInventory', type: 'checkbox' },
   ],
   kubernetes: [
-    { key: 'namespace', label: 'cloudAccounts.cfgK8sNamespace', placeholder: 'all namespaces' },
-    { key: 'cluster_name', label: 'cloudAccounts.cfgK8sClusterName', placeholder: 'API server host' },
+    { key: 'namespace', label: 'cloudAccounts.cfgK8sNamespace', placeholderKey: 'cloudAccounts.cfgK8sAllNamespaces' },
+    { key: 'cluster_name', label: 'cloudAccounts.cfgK8sClusterName', placeholderKey: 'cloudAccounts.cfgK8sClusterExample' },
     { key: 'cpu_hourly_cost', label: 'cloudAccounts.cfgK8sCpuCost', placeholder: '0.04', type: 'number' },
     { key: 'memory_hourly_cost', label: 'cloudAccounts.cfgK8sMemCost', placeholder: '0.005', type: 'number' },
   ],
@@ -143,7 +143,8 @@ function AccountConfigFields({ provider, prefix, values, onChange }: {
     </label>
   ) : (
     <Input key={field.key} label={t(field.label)} id={prefix + field.key}
-      type={field.type ?? 'text'} value={values[field.key] ?? ''} placeholder={field.placeholder}
+      type={field.type ?? 'text'} value={values[field.key] ?? ''}
+      placeholder={field.placeholderKey ? t(field.placeholderKey) : field.placeholder}
       onChange={e => onChange({ ...values, [field.key]: e.target.value })} className="w-full" />
   ))
 }

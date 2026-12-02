@@ -3,6 +3,7 @@ import { useMoneyFormatter } from '../lib/format'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '../lib/api'
+import { budgetAlertMessage } from '../lib/systemMessages'
 import { useOrgStore } from '../store/orgStore'
 import { useTranslation } from 'react-i18next'
 
@@ -112,7 +113,7 @@ export default function AlertEvents() {
                   <Table.Cell className="px-4 py-3 text-sm font-mono text-danger">
                     {ev.currency ? formatMoney(ev.actual_value, ev.currency) : ev.actual_value}
                   </Table.Cell>
-                  <Table.Cell className="px-4 py-3 text-sm text-secondary max-w-[360px]">{ev.message}</Table.Cell>
+                  <Table.Cell className="px-4 py-3 text-sm text-secondary max-w-[360px]">{budgetAlertMessage(t, ev.message)}</Table.Cell>
                   <Table.Cell className="px-4 py-3">
                     {ev.resolved_at ? <span className="text-success">{t('budgetFix.recovered')}</span> : ev.acknowledged_at ? (
                       <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-subtle text-secondary">

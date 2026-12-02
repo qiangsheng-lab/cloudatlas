@@ -3,10 +3,15 @@ import { Input } from '@cloudflare/kumo/components/input'
 import { PageTabs } from '../components/shared/PageTabs'
 import { Table } from '@cloudflare/kumo/components/table'
 import { Button } from '@cloudflare/kumo/components/button'
-import { SelectField } from '../components/shared/SelectField'
 import { useSearchParams } from 'react-router-dom'
+import { Download, ListFilter, ReceiptText } from 'lucide-react'
 import { UpdatingResults } from '../components/shared/UpdatingResults'
-import { ExpensePeriodPicker, isValidExpensePeriod } from '../features/expenses/ExpensePeriodPicker'
+import { isValidExpensePeriod } from '../features/expenses/ExpensePeriodPicker'
+import { ExpenseFilters, type ExpenseFacets, type FilterKey } from '../features/expenses/ExpenseFilters'
+import { ExpenseBreakdown, type BreakdownDimension } from '../features/expenses/ExpenseBreakdown'
+import { ExpenseTrend } from '../features/expenses/ExpenseTrend'
+import { precedingPeriod, type Grain, type Period, type TrendPoint } from '../features/expenses/period'
+import '../features/expenses/expenses.css'
 import { retainQueryData } from '../lib/retainQueryData'
 import { cloudServiceLabel } from '../lib/objectStorage'
 import { NativeDialog } from '../components/shared/NativeDialog'
@@ -32,7 +37,6 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Legend,
   ComposedChart,
   Line,
   ReferenceLine,
@@ -43,9 +47,7 @@ import type { Expense } from '../types'
 import { reportingCurrency, useFinancialAccounts, useFinancialContext, type FinancialAccount } from '../features/workspace/financialAccounts'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
 
-interface ExpenseFacets { services: string[]; regions: string[]; types: string[] }
-
-type ExpenseFilters = {
+type ExpenseRequestFilters = {
   cloud_account_id?: string
   currency: string
   service_name?: string
@@ -68,8 +70,12 @@ const ANALYSIS_TABS = [
 
 const PIE_COLORS = chartPalette
 
-interface AggItem { name: string; total_cost: number }
-interface TrendPoint { date: string; cost: number }
+const dimensionTabs: Record<BreakdownDimension, string> = {
+  service_name: 'By Service', cloud_region: 'By Region', cloud_account_id: 'By Cloud',
+}
+const tabSlug = (tab: string) => tab.toLowerCase().replace(/ /g, '-')
+
+interface AggItem { name: string; total_cost: number; account_id?: string }
 interface TopResource {
   cloud_account_id?: string
   cloud_resource_id: string
@@ -92,41 +98,17 @@ interface AnomalyEntry {
 interface TagKey { tag_key: string; total_cost: number; values: { tag_value: string; cost: number; pct: number }[] }
 interface ResourceHistoryPoint { date: string; cost: number }
 
-function aggregateByGranularity(points: Array<{ date: string; cost: number }>, granularity: 'daily' | 'weekly' | 'monthly') {
-  const map = new Map<string, number>()
-  for (const e of points) {
-    const d = new Date(e.date)
-    const year = d.getUTCFullYear()
-    const month = String(d.getUTCMonth() + 1).padStart(2, '0')
-    const day = String(d.getUTCDate()).padStart(2, '0')
-    let key = `${year}-${month}-${day}`
-    if (granularity === 'monthly') key = `${year}-${month}`
-    else if (granularity === 'weekly') {
-      const jan1 = new Date(Date.UTC(year, 0, 1))
-      const week = Math.ceil((((d.getTime() - jan1.getTime()) / 86400000) + jan1.getUTCDay() + 1) / 7)
-      key = `${year}-W${String(week).padStart(2, '0')}`
-    }
-    map.set(key, (map.get(key) ?? 0) + e.cost)
-  }
-  return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, cost]) => ({ date, cost: +cost.toFixed(2) }))
+function parseExpenseSummary(summary: { total_cost: number } | undefined) {
+  if (!summary || !Number.isFinite(summary.total_cost)) throw new Error('Missing or invalid expense summary')
+  return summary
 }
 
 function normalizeAgg(item: Record<string, unknown>): AggItem {
   const name = String(item.name ?? item.service_name ?? item.region ?? item.account_name ?? item.pool_name ?? 'Unknown')
   const total = Number(item.total_cost ?? item.cost ?? 0)
-  return { name, total_cost: Number.isFinite(total) ? total : 0 }
-}
-
-function previousPeriod(startDate: string, endDate: string) {
-  const start = new Date(`${startDate}T00:00:00Z`)
-  const end = new Date(`${endDate}T00:00:00Z`)
-  const spanDays = Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000) + 1)
-  const prevEnd = new Date(start.getTime() - 86400000)
-  const prevStart = new Date(prevEnd.getTime() - (spanDays - 1) * 86400000)
   return {
-    prevStartDate: prevStart.toISOString().slice(0, 10),
-    prevEndDate: prevEnd.toISOString().slice(0, 10),
+    name, total_cost: Number.isFinite(total) ? total : 0,
+    account_id: typeof item.cloud_account_id === 'string' ? item.cloud_account_id : undefined,
   }
 }
 
@@ -163,7 +145,7 @@ function ResourceHistoryPanel({
   endDate,
   onClose,
 }: {
-  base: string; reportScope: readonly unknown[]; accountId?: string; currency: string; filters: ExpenseFilters
+  base: string; reportScope: readonly unknown[]; accountId?: string; currency: string; filters: ExpenseRequestFilters
   resourceId: string
   startDate: string
   endDate: string
@@ -308,9 +290,11 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const base = workspace ? `/workspaces/${workspace}/expenses` : `/orgs/${orgId}/expenses/explorer`
   const [params, setParams] = useSearchParams()
   const pendingParams = useRef(params)
-  const [activeTab, setActiveTab] = useState('Overview')
+  const activeTab = ANALYSIS_TABS.find(tab => tabSlug(tab) === params.get('tab')) ?? 'Overview'
   const [billingMonth, setBillingMonth] = useState('')
-  const [granularity, setGranularity] = useState<'daily' | 'weekly' | 'monthly'>('daily')
+  const grain: Grain = params.get('grain') === 'weekly' ? 'weekly' : params.get('grain') === 'monthly' ? 'monthly' : 'daily'
+  const comparing = params.get('compare') !== 'off'
+  const [breakdownDimension, setBreakdownDimension] = useState<BreakdownDimension>('service_name')
   const [selectedResource, setSelectedResource] = useState<{ id: string; account?: string } | null>(null)
   const [expandedTagKey, setExpandedTagKey] = useState<string | null>(null)
   const accountFilter = params.get('cloud_account_id') || ''
@@ -318,13 +302,11 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const regionFilter = params.get('cloud_region') || ''
   const serviceFilter = params.get('service_name') || ''
   const searchFilter = params.get('q')?.trim() || ''
-  const [search, setSearch] = useState(searchFilter)
 
   useLayoutEffect(() => {
     pendingParams.current = params
     setSelectedResource(null)
   }, [params])
-  useLayoutEffect(() => setSearch(searchFilter), [searchFilter])
 
   function update(changes: Record<string, string>) {
     const next = new URLSearchParams(pendingParams.current)
@@ -347,12 +329,25 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const activeRange = DATE_RANGES.find(r => (r.days?.toString() ?? 'mtd') === rangeSlug) ?? DATE_RANGES[1]
   const { startDate, endDate } = monthEnd ? billingDateRange(null, monthEnd)
     : customRange ? { startDate: inputStart, endDate: inputEnd } : billingDateRange(activeRange.days)
-  const { prevStartDate, prevEndDate } = previousPeriod(startDate, endDate)
+  const period = { startDate, endDate }
+  const { startDate: prevStartDate, endDate: prevEndDate } = precedingPeriod(period)
+  const showTrend = activeTab === 'Overview' || activeTab === 'Trend'
+
+  function setPeriod(next: Period) {
+    setBillingMonth('')
+    update({ start_date: next.startDate, end_date: next.endDate, range: '' })
+  }
+
+  function drillInto(dimension: BreakdownDimension, value: string) {
+    update({ [dimension]: value, ...(dimension === 'cloud_account_id' ? { cloud_region: '' } : {}), tab: '' })
+  }
+
+  const setActiveTab = (tab: string) => update({ tab: tab === 'Overview' ? '' : tabSlug(tab) })
 
   const { currency, currencies } = reportingCurrency(workspace ? cloudAccounts : [], accountFilter, params.get('currency') || '', preferred)
   const fmtMoney = (value: number, unit = currency) => formatMoney(value, unit)
   const fmtMoneyShort = (value: number) => formatMoneyShort(value, currency)
-  const filterParams: ExpenseFilters = {
+  const filterParams: ExpenseRequestFilters = {
     currency,
     cloud_account_id: accountFilter || undefined,
     resource_type: typeFilter || undefined,
@@ -399,13 +394,13 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
       const { data: res } = await api.get<{ data: { total_cost: number } }>(
         `${base}/summary?start_date=${startDate}&end_date=${endDate}`, { signal, params: filterParams },
       )
-      return res.data ?? { total_cost: 0 }
+      return parseExpenseSummary(res.data)
     },
   })
 
   const { data: serviceRows = [], isLoading: byServiceLoading, isError: serviceRowsFailed } = useQuery<AggItem[]>({
     queryKey: key('by-service', startDate, endDate),
-    enabled: !!scopeId && activeTab === 'By Service',
+    enabled: !!scopeId && (activeTab === 'By Service' || (activeTab === 'Overview' && breakdownDimension === 'service_name')),
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
         `${base}/by-service?start_date=${startDate}&end_date=${endDate}`, { signal, params: filterParams },
@@ -414,11 +409,9 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
     },
   })
 
-  const byService = serviceRows.map(row => ({ ...row, name: cloudServiceLabel(row.name) }))
-
   const { data: byRegion = [], isLoading: byRegionLoading, isError: byRegionFailed } = useQuery<AggItem[]>({
     queryKey: key('by-region', startDate, endDate),
-    enabled: !!scopeId && activeTab === 'By Region',
+    enabled: !!scopeId && (activeTab === 'By Region' || (activeTab === 'Overview' && breakdownDimension === 'cloud_region')),
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
         `${base}/by-region?start_date=${startDate}&end_date=${endDate}`, { signal, params: filterParams },
@@ -429,7 +422,7 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
 
   const { data: byCloud = [], isLoading: byCloudLoading, isError: byCloudFailed } = useQuery<AggItem[]>({
     queryKey: key('by-cloud', startDate, endDate),
-    enabled: !!scopeId && activeTab === 'By Cloud',
+    enabled: !!scopeId && (activeTab === 'By Cloud' || (activeTab === 'Overview' && breakdownDimension === 'cloud_account_id')),
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: AggItem[] }>(
         `${base}/by-cloud?start_date=${startDate}&end_date=${endDate}`, { signal, params: filterParams },
@@ -452,12 +445,12 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const { data: previousSummary, isError: previousSummaryFailed, isPlaceholderData: previousSummaryStale } = useQuery<{ total_cost: number }>({
     queryKey: key('summary-previous', prevStartDate, prevEndDate),
     placeholderData: retainQueryData([...reportScope, 'summary-previous']),
-    enabled: !!scopeId,
+    enabled: !!scopeId && (!showTrend || comparing),
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: { total_cost: number } }>(
         `${base}/summary?start_date=${prevStartDate}&end_date=${prevEndDate}`, { signal, params: filterParams },
       )
-      return res.data ?? { total_cost: 0 }
+      return parseExpenseSummary(res.data)
     },
   })
 
@@ -466,12 +459,23 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   const { data: trendData = [], isLoading: trendLoading, isError: trendDataFailed, isPlaceholderData: trendStale } = useQuery<TrendPoint[]>({
     queryKey: key('trend', startDate, endDate),
     placeholderData: retainQueryData([...reportScope, 'trend']),
-    enabled: !!scopeId,
+    enabled: !!scopeId && showTrend,
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: TrendPoint[] }>(
         `${base}/trend?start_date=${startDate}&end_date=${endDate}`, { signal, params: filterParams },
       )
       return res.data ?? []
+    },
+  })
+
+  const priorTrend = useQuery<TrendPoint[]>({
+    queryKey: key('trend', prevStartDate, prevEndDate),
+    enabled: !!scopeId && showTrend && comparing,
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<{ data: TrendPoint[] }>(
+        `${base}/trend?start_date=${prevStartDate}&end_date=${prevEndDate}`, { signal, params: filterParams },
+      )
+      return data.data ?? []
     },
   })
 
@@ -536,20 +540,40 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
   })
 
   const tabErrors: Record<string, boolean> = {
-    Overview: false, 'By Service': serviceRowsFailed, 'By Region': byRegionFailed,
-    'By Cloud': byCloudFailed, 'By Pool': byPoolFailed, Trend: trendDataFailed, 'Top Resources': topResourcesFailed,
-    Forecast: forecastDataFailed, Anomalies: anomaliesDataFailed, 'RI Coverage': riDataFailed, 'By Tag': tagBreakdownFailed,
+    'By Pool': byPoolFailed, 'Top Resources': topResourcesFailed, Forecast: forecastDataFailed,
+    Anomalies: anomaliesDataFailed, 'RI Coverage': riDataFailed, 'By Tag': tagBreakdownFailed,
   }
-  const reportFailed = currentSummaryFailed || previousSummaryFailed || tabErrors[activeTab]
-  const chartData = aggregateByGranularity(trendData, granularity)
-  function facetOptions(values: string[] | undefined, selected: string, label: (value: string) => string) {
-    return [...new Set([...(values ?? []), ...(selected ? [selected] : [])])].map(value => ({ value, label: label(value) }))
+  const reportFailed = tabErrors[activeTab] === true
+  const totalCost = currentSummary?.total_cost
+  const previousTotal = previousSummary?.total_cost
+  const delta = (totalCost ?? 0) - (previousTotal ?? 0)
+  const deltaPct = previousTotal ? (delta / Math.abs(previousTotal)) * 100 : 0
+  const ranking = {
+    service_name: { rows: serviceRows, loading: byServiceLoading, failed: serviceRowsFailed },
+    cloud_region: { rows: byRegion, loading: byRegionLoading, failed: byRegionFailed },
+    cloud_account_id: { rows: byCloud, loading: byCloudLoading, failed: byCloudFailed },
   }
-  const totalCost = currentSummary?.total_cost ?? 0
-  const previousTotal = previousSummary?.total_cost ?? 0
-  const delta = totalCost - previousTotal
-  const deltaPct = previousTotal > 0 ? (delta / previousTotal) * 100 : 0
-  const hasFilters = accountFilter || typeFilter || regionFilter || serviceFilter || searchFilter
+  function breakdown(dimension: BreakdownDimension, compact = false) {
+    const { rows, loading, failed } = ranking[dimension]
+    const items = rows.map(row => ({
+      value: dimension === 'cloud_account_id' ? row.account_id ?? '' : row.name,
+      name: dimension === 'service_name' ? cloudServiceLabel(row.name) : row.name,
+      cost: row.total_cost,
+    }))
+    return <ExpenseBreakdown rows={items} dimension={dimension} currency={currency} loading={loading} failed={failed}
+      onPick={value => drillInto(dimension, value)} onDimension={compact ? setBreakdownDimension : undefined}
+      onExpand={compact ? () => setActiveTab(dimensionTabs[dimension]) : undefined} />
+  }
+  const trend = <UpdatingResults updating={trendStale}>
+    <ExpenseTrend period={period} currency={currency} grain={grain} current={trendStale ? [] : trendData}
+      previous={priorTrend.data ?? []} total={currentSummaryFailed || currentSummaryStale ? undefined : totalCost}
+      priorTotal={comparing && !previousSummaryFailed && !previousSummaryStale ? previousTotal : undefined}
+      loading={trendLoading || trendStale} failed={trendDataFailed}
+      setGrain={next => update({ grain: next === 'daily' ? '' : next })}
+      comparing={comparing} toggleComparison={() => update({ compare: comparing ? 'off' : '' })}
+      comparisonPending={priorTrend.isFetching} comparisonFailed={priorTrend.isError || previousSummaryFailed}
+      onPeriod={setPeriod} />
+  </UpdatingResults>
 
   const exportCsv = useMutation({ mutationFn: async () => {
     const params = { ...filterParams, start_date: startDate, end_date: endDate }
@@ -561,18 +585,30 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
     window.URL.revokeObjectURL(url)
   } })
 
-  const clearFilters = () => update({ cloud_account_id: '', resource_type: '', cloud_region: '', service_name: '', q: '' })
+  const preset = monthSelected ? undefined : customRange ? 'custom' : activeRange.days?.toString() ?? 'mtd'
+  function selectPreset(range: string) {
+    setBillingMonth('')
+    update({ range: range === '30' ? '' : range, start_date: '', end_date: '' })
+  }
+  function selectFilter(name: FilterKey, value: string) {
+    update({ [name]: value, ...(name === 'cloud_account_id' ? { cloud_region: '' } : {}) })
+  }
+  function clearFilters() {
+    setBillingMonth('')
+    update({ cloud_account_id: '', resource_type: '', cloud_region: '', service_name: '', q: '',
+      start_date: '', end_date: '', range: '', currency: '' })
+  }
 
   // Forecast chart: merge history + forecast
   const forecastChartData = useMemo(() => {
     if (!forecastData) return []
-    const hist = forecastData.history.map((h) => ({ date: h.date, cost: h.cost, predicted_cost: null as number | null, lower: null as number | null, upper: null as number | null }))
-    const fc = forecastData.forecast.map((f) => ({ date: f.date, cost: null as number | null, predicted_cost: f.predicted_cost, lower: f.lower, upper: f.upper }))
+    const hist = forecastData.history.map(h => ({ date: h.date, cost: h.cost, predicted_cost: null, band: null }))
+    const fc = forecastData.forecast.map(f => ({ date: f.date, cost: null, predicted_cost: f.predicted_cost, band: [f.lower, f.upper] }))
     return [...hist.slice(-30), ...fc]
   }, [forecastData])
 
   return (
-    <div>
+    <div className="expense-explorer">
       {selectedResource && (
         <ResourceHistoryPanel
           base={base} reportScope={reportScope} accountId={selectedResource.account} currency={currency}
@@ -584,48 +620,44 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
         />
       )}
 
-      {/* Header */}
-      <div className="page-header">
-        <h1 className="page-title">{t('expenses.title')}</h1>
-        <Button
-          onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending}
-        >
-          {t('expenses.exportCsv')}
+      <header className="page-header expense-page-head">
+        <h1 className="page-title">{t('expenseView.title')}</h1>
+        <Button type="button" onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending}>
+          <Download size={15} aria-hidden="true" />
+          {t('expenseView.export')}
         </Button>
-      </div>
+      </header>
+      {exportCsv.isError && <p role="alert" className="mb-3 text-warning">{t('ws.expenseExportFailed')}</p>}
 
-      {exportCsv.isError && <p role="alert" className="text-warning">{t('ws.expenseExportFailed')}</p>}
+      <ExpenseFilters
+        accounts={cloudAccounts}
+        values={{ cloud_account_id: accountFilter, service_name: serviceFilter, cloud_region: regionFilter, resource_type: typeFilter, q: searchFilter }}
+        facets={facets.data}
+        facetError={facets.isError}
+        facetsFetching={facets.isFetching}
+        retry={() => void facets.refetch()}
+        period={period}
+        preset={preset}
+        periodControl={activeTab === 'RI Coverage' && <Input type="month" label={t('curInvoices.month')}
+          value={billingMonth} onChange={event => setBillingMonth(event.target.value)} />}
+        currency={currency}
+        currencies={workspace ? currencies : []}
+        setCurrency={value => update({ currency: value })}
+        onPreset={selectPreset}
+        onPeriod={setPeriod}
+        onFilter={selectFilter}
+        onReset={clearFilters}
+      />
       {reportFailed && (
         <div role="alert" className="mb-4 p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-sm">
           {t('expenses.loadFailed')}
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="segmented-control" role="group" aria-label={t('expenses.dateRange')}>
-          {DATE_RANGES.map(r => (
-            <button
-              key={r.label}
-              type="button"
-              aria-pressed={!monthSelected && !customRange && activeRange === r}
-              onClick={() => { setBillingMonth(''); update({ range: r.days?.toString() ?? 'mtd', start_date: '', end_date: '' }) }}
-              className="segment min-w-11"
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
-        <ExpensePeriodPicker period={{ startDate, endDate }} onApply={period => {
-          setBillingMonth('')
-          update({ start_date: period.startDate, end_date: period.endDate, range: '' })
-        }} />
-        {activeTab === 'RI Coverage' && <Input type="month" label={t('curInvoices.month')} value={billingMonth} onChange={e => setBillingMonth(e.target.value)} />}
-      </div>
-
-      {!reportFailed && currentSummary && previousSummary && !currentSummaryStale && !previousSummaryStale && <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
+      {!showTrend && !reportFailed && !currentSummaryFailed && !previousSummaryFailed && currentSummary && previousSummary && !currentSummaryStale && !previousSummaryStale && <div className="bg-surface border border-edge rounded-xl p-4 mb-5 flex items-center justify-between gap-3">
         <div>
           <p className="text-xs text-muted">{t('expenses.periodComparison')}</p>
-          <p className="text-sm text-secondary">{t('expenses.previousPeriod')} <span className="text-primary font-semibold">{fmtMoney(previousTotal)}</span></p>
+          <p className="text-sm text-secondary">{t('expenses.previousPeriod')} <span className="text-primary font-semibold">{fmtMoney(previousSummary.total_cost)}</span></p>
         </div>
         <div className="text-right">
           <p className={`text-sm font-semibold ${delta > 0 ? 'text-danger' : delta < 0 ? 'text-success' : 'text-secondary'}`}>
@@ -634,68 +666,6 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
           <p className="text-xs text-muted">{t('expenses.vsPreviousPeriod', { pct: Math.abs(deltaPct).toFixed(1) })}</p>
         </div>
       </div>}
-
-      {/* Filter bar */}
-      <div className="filter-bar">
-        {workspace && !accountFilter && currencies.length > 1 && <SelectField label={t('ws.reportingCurrency')} value={currency}
-          onValueChange={value => update({ currency: value })} items={currencies.map(c => ({ value: c, label: c }))} />}
-        <SelectField
-          aria-label={t('expenses.allCloudAccounts')}
-          value={accountFilter}
-          onValueChange={value => update({ cloud_account_id: value, cloud_region: '' })}
-          items={[
-            { value: "", label: t('expenses.allCloudAccounts') },
-            ...cloudAccounts.map((a) => ({ value: a.id, label: a.name })),
-          ]}
-        />
-        <SelectField
-          aria-label={t('expenses.allResourceTypes')}
-          value={typeFilter}
-          onValueChange={value => update({ resource_type: value })}
-          items={[
-            { value: "", label: t('expenses.allResourceTypes') },
-            ...facetOptions(facets.data?.types, typeFilter, value => t(`resType.${value}`, { defaultValue: value })),
-          ]}
-        />
-        <SelectField
-          aria-label={t('expenses.allRegions')}
-          value={regionFilter}
-          onValueChange={value => update({ cloud_region: value })}
-          items={[
-            { value: "", label: t('expenses.allRegions') },
-            ...facetOptions(facets.data?.regions, regionFilter, value => value),
-          ]}
-        />
-        <SelectField
-          aria-label={t('expenseView.service')}
-          value={serviceFilter}
-          onValueChange={value => update({ service_name: value })}
-          items={[
-            { value: '', label: t('expenseView.allServices') },
-            ...facetOptions(facets.data?.services, serviceFilter, cloudServiceLabel),
-          ]}
-        />
-        <form role="search" aria-label={t('expenseView.searchResource')} className="flex items-center gap-2"
-          onSubmit={event => {
-            event.preventDefault()
-            update({ q: search.trim() })
-          }}>
-          <Input type="search" aria-label={t('expenseView.searchResource')} placeholder={t('expenseView.searchResource')}
-            size="sm" value={search} onChange={event => setSearch(event.target.value)} />
-          <Button type="submit" size="sm">{t('common.search')}</Button>
-        </form>
-        {hasFilters && (
-          <Button variant="ghost" onClick={clearFilters}>{t('expenses.clearFilters')}</Button>
-        )}
-        <div className="ml-auto text-sm text-secondary">
-          {t('expenses.total')} <span className="text-primary font-semibold">{currentSummary && !currentSummaryFailed && !currentSummaryStale ? fmtMoney(totalCost) : '—'}</span>
-        </div>
-      </div>
-
-      {facets.isError && <p role="alert" className="mb-4 text-sm text-warning">
-        {t('expenseView.facetError')}{' '}
-        <Button size="sm" disabled={facets.isFetching} onClick={() => void facets.refetch()}>{t('dashboard.retry')}</Button>
-      </p>}
 
       {/* Analysis tabs */}
       <PageTabs
@@ -710,47 +680,16 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
         <>
           {cloudAccounts.some(a => a.id === accountFilter && a.provider === 'aws') &&
             <CurInvoices key={scopeId + accountFilter} scopeId={scopeId} workspace={!!workspace} accountId={accountFilter} initialMonth={endDate.slice(0, 7)} revision={visibilityRevision} />}
-          <UpdatingResults updating={trendStale}>
-            <div className="bg-surface border border-edge rounded-xl p-5 mb-6">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-medium text-secondary">{t('expenses.costTrend')}</h3>
-                <SelectField
-                  value={granularity}
-                  onValueChange={value => setGranularity(value as 'daily' | 'weekly' | 'monthly')}
-                  aria-label={t('expenses.granularityDaily')}
-                  items={[
-                    { value: "daily", label: t('expenses.granularityDaily') },
-                    { value: "weekly", label: t('expenses.granularityWeekly') },
-                    { value: "monthly", label: t('expenses.granularityMonthly') },
-                  ]}
-                />
-              </div>
-              {trendDataFailed ? (
-                <div role="alert" className="py-8 text-sm text-warning">{t('expenses.loadFailed')}</div>
-              ) : chartData.length > 0 ? (
-                <ResponsiveContainer width="100%" height={220}>
-                  <AreaChart data={chartData}>
-                    <defs>
-                      <linearGradient id="costGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={chartColors.blue} stopOpacity={0.14} />
-                        <stop offset="95%" stopColor={chartColors.blue} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid {...chartGrid}  vertical={false} />
-                    <XAxis {...chartAxis} dataKey="date" tick={axisTickStyle} />
-                    <YAxis {...chartAxis} width={76} tick={axisTickStyle} tickFormatter={(v: unknown) => fmtMoneyShort(v as number)} />
-                    <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), t('expenses.chartCost')]} contentStyle={tooltipStyle} labelStyle={{ color: 'rgb(var(--text-secondary))' }} />
-                    <Area isAnimationActive={false} type="linear" dataKey="cost" stroke={chartColors.blue} fill="url(#costGradient)" strokeWidth={2} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-[220px] flex items-center justify-center text-muted text-sm">
-                  {isLoading ? t('common.loading') : t('expenses.noDataAvailable')}
-                </div>
-              )}
+          <div className="expense-overview-grid">
+            {trend}
+            {breakdown(breakdownDimension, true)}
+          </div>
+          <div className="expense-lines">
+            <div className="expense-lines-head">
+              <h2><ReceiptText size={17} aria-hidden="true" />{t('expenseView.lines')}</h2>
+              {expensesQuery.data && !expensesQuery.isPlaceholderData &&
+                <span>{t('expenseView.rowCount', { count: expensesQuery.data.meta.total })}</span>}
             </div>
-          </UpdatingResults>
-          <div className="bg-surface border border-edge rounded-xl overflow-hidden">
             <UpdatingResults updating={expensesQuery.isPlaceholderData}>
               <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
                 <Table.Header variant="compact">
@@ -779,24 +718,25 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
                         onClick={() => setSelectedResource({ id: e.cloud_resource_id, account: e.cloud_account_id })}>
                         <Table.Cell className="px-4 py-3 text-secondary">{e.date}</Table.Cell>
                         {workspace && !accountFilter && <Table.Cell className="px-4 py-3 text-secondary">{e.account_name}</Table.Cell>}
-                        <Table.Cell className="px-4 py-3 text-primary hover:text-accent"><button type="button" className="text-left">{e.resource_name ?? e.cloud_resource_id}</button></Table.Cell>
+                        <Table.Cell className="px-4 py-3 text-primary hover:text-accent"><button type="button" className="expense-resource-link"
+                          title={e.resource_name ?? e.cloud_resource_id}>{e.resource_name ?? e.cloud_resource_id}</button></Table.Cell>
                         <Table.Cell className="px-4 py-3 text-secondary">
-                          <button type="button" className="text-left hover:text-accent hover:underline"
+                          <button type="button" className="expense-table-filter"
                             aria-label={t('expenseView.useFilter', { value: cloudServiceLabel(e.service_name) })}
                             onClick={event => {
                               event.stopPropagation()
                               update({ service_name: e.service_name ?? 'Unknown' })
-                            }}>{cloudServiceLabel(e.service_name)}</button>
+                            }}>{cloudServiceLabel(e.service_name)}<ListFilter size={12} aria-hidden="true" /></button>
                         </Table.Cell>
                         <Table.Cell className="px-4 py-3 text-secondary">
-                          <button type="button" className="text-left hover:text-accent hover:underline"
+                          <button type="button" className="expense-table-filter"
                             aria-label={t('expenseView.useFilter', { value: e.cloud_region ?? 'global' })}
                             onClick={event => {
                               event.stopPropagation()
                               update({ cloud_region: e.cloud_region ?? 'global' })
-                            }}>{e.cloud_region ?? 'global'}</button>
+                            }}>{e.cloud_region ?? 'global'}<ListFilter size={12} aria-hidden="true" /></button>
                         </Table.Cell>
-                        <Table.Cell className="px-4 py-3 text-right font-mono text-success">{fmtMoney(e.cost, e.currency)}</Table.Cell>
+                        <Table.Cell className="px-4 py-3 text-right tabular-nums font-semibold text-primary">{fmtMoney(e.cost, e.currency)}</Table.Cell>
                       </Table.Row>
                     ))
                   )}
@@ -815,91 +755,9 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
         </>
       )}
 
-      {/* ── By Service ───────────────────────────────────────────────────── */}
-      {!reportFailed && activeTab === 'By Service' && (
-        <div className="bg-surface border border-edge rounded-xl p-5">
-          <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByService')}</h3>
-          {byServiceLoading ? (
-            <div className="h-[300px] animate-pulse bg-subtle rounded-lg" />
-          ) : byService.length === 0 ? (
-            <div className="h-[300px] flex items-center justify-center text-muted text-sm">{t('expenses.noData')}</div>
-          ) : (
-            <div className="flex gap-6">
-              <ResponsiveContainer width="50%" height={300}>
-                <PieChart>
-                  <Pie isAnimationActive={false} data={byService} dataKey="total_cost" nameKey="name" cx="50%" cy="50%" outerRadius={110}>
-                    {byService.map((_e, i) => <Cell key={`c-${i}`} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
-                  </Pie>
-                  <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), t('expenses.chartCost')]} contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ color: 'rgb(var(--text-muted))', fontSize: 12 }} />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="flex-1 overflow-auto">
-                <div role="region" aria-label={t('design.dataTable')} className="table-scroll" tabIndex={0}><Table>
-                  <Table.Header variant="compact"><Table.Row className="text-secondary text-left border-b border-edge"><Table.Head className="pb-2">{t('resources.metaService')}</Table.Head><Table.Head className="pb-2 text-right">{t('expenses.colCost')}</Table.Head></Table.Row></Table.Header>
-                  <Table.Body>
-                    {byService.map((s, i) => (
-                      <Table.Row key={s.name} className="border-b border-edge/50">
-                        <Table.Cell className="py-2">
-                          <span className="inline-flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />
-                            <span className="text-secondary">{s.name || t('status.unknown')}</span>
-                          </span>
-                        </Table.Cell>
-                        <Table.Cell className="py-2 text-right text-success font-mono">{fmtMoney(s.total_cost)}</Table.Cell>
-                      </Table.Row>
-                    ))}
-                  </Table.Body>
-                </Table></div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ── By Region ────────────────────────────────────────────────────── */}
-      {!reportFailed && activeTab === 'By Region' && (
-        <div className="bg-surface border border-edge rounded-xl p-5">
-          <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByRegion')}</h3>
-          {byRegionLoading ? (
-            <div className="h-[300px] animate-pulse bg-subtle rounded-lg" />
-          ) : byRegion.length === 0 ? (
-            <div className="h-[300px] flex items-center justify-center text-muted text-sm">{t('expenses.noData')}</div>
-          ) : (
-            <ResponsiveContainer width="100%" height={Math.max(300, byRegion.length * 45)}>
-              <BarChart data={regionFilter ? byRegion.filter(r => r.name === regionFilter) : byRegion} layout="vertical">
-                <CartesianGrid {...chartGrid} horizontal={false} />
-                <XAxis {...chartAxis} type="number" tick={axisTickStyle} tickFormatter={(v: unknown) => fmtMoney(v as number)} />
-                <YAxis {...chartAxis} type="category" dataKey="name" tick={axisTickStyle} width={130} />
-                <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), t('expenses.chartCost')]} contentStyle={tooltipStyle} />
-                <Bar isAnimationActive={false} maxBarSize={32} dataKey="total_cost" fill={chartColors.blue} radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          )}
-        </div>
-      )}
-
-      {/* ── By Cloud ─────────────────────────────────────────────────────── */}
-      {!reportFailed && activeTab === 'By Cloud' && (
-        <div className="bg-surface border border-edge rounded-xl p-5">
-          <h3 className="text-sm font-medium text-secondary mb-4">{t('expenses.costByCloudAccount')}</h3>
-          {byCloudLoading ? (
-            <div className="h-[300px] animate-pulse bg-subtle rounded-lg" />
-          ) : byCloud.length === 0 ? (
-            <div className="h-[300px] flex items-center justify-center text-muted text-sm">{t('expenses.noData')}</div>
-          ) : (
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={byCloud}>
-                <CartesianGrid {...chartGrid}  vertical={false} />
-                <XAxis {...chartAxis} dataKey="name" tick={axisTickStyle} />
-                <YAxis {...chartAxis} width={76} tick={axisTickStyle} tickFormatter={(v: unknown) => fmtMoneyShort(v as number)} />
-                <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), t('expenses.chartCost')]} contentStyle={tooltipStyle} />
-                <Bar isAnimationActive={false} maxBarSize={32} dataKey="total_cost" fill={chartColors.purple} radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          )}
-        </div>
-      )}
+      {activeTab === 'By Service' && breakdown('service_name')}
+      {activeTab === 'By Region' && breakdown('cloud_region')}
+      {activeTab === 'By Cloud' && breakdown('cloud_account_id')}
 
       {/* ── By Pool ──────────────────────────────────────────────────────── */}
       {!reportFailed && activeTab === 'By Pool' && (
@@ -923,45 +781,7 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
         </div>
       )}
 
-      {/* ── Trend ────────────────────────────────────────────────────────── */}
-      {!reportFailed && activeTab === 'Trend' && (
-        <div className="bg-surface border border-edge rounded-xl p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-medium text-secondary">Cost Trend</h3>
-            <SelectField
-              value={granularity}
-              onValueChange={value => setGranularity(value as 'daily' | 'weekly' | 'monthly')}
-              aria-label={"Daily"}
-              items={[
-                { value: "daily", label: "Daily" },
-                { value: "weekly", label: "Weekly" },
-                { value: "monthly", label: "Monthly" },
-              ]}
-            />
-          </div>
-          {trendLoading ? (
-            <div className="h-[300px] animate-pulse bg-subtle rounded-lg" />
-          ) : trendData.length === 0 ? (
-            <div className="h-[300px] flex items-center justify-center text-muted text-sm">{t('expenses.noTrendData')}</div>
-          ) : (
-            <ResponsiveContainer width="100%" height={300}>
-              <AreaChart data={trendData}>
-                <defs>
-                  <linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={chartColors.blue} stopOpacity={0.14} />
-                    <stop offset="95%" stopColor={chartColors.blue} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid {...chartGrid}  vertical={false} />
-                <XAxis {...chartAxis} dataKey="date" tick={axisTickStyle} tickFormatter={(v: string) => v.slice(5)} />
-                <YAxis {...chartAxis} width={76} tick={axisTickStyle} tickFormatter={(v: unknown) => fmtMoneyShort(v as number)} />
-                <Tooltip formatter={(v: unknown) => [fmtMoney(v as number), t('expenses.chartCost')]} contentStyle={tooltipStyle} />
-                <Area isAnimationActive={false} type="linear" dataKey="cost" stroke={chartColors.blue} fill="url(#trendGrad)" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
-          )}
-        </div>
-      )}
+      {activeTab === 'Trend' && trend}
 
       {/* ── Top Resources ────────────────────────────────────────────────── */}
       {!reportFailed && activeTab === 'Top Resources' && (
@@ -1068,7 +888,6 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
                     <ReferenceLine x={forecastData.history[forecastData.history.length - 1]?.date} stroke="rgb(var(--text-muted))" strokeDasharray="4 2" label={{ value: t('expenses.today'), fill: 'rgb(var(--text-muted))', fontSize: 10 }} />
                     <Area isAnimationActive={false} type="linear" dataKey="cost" stroke={chartColors.blue} fill="rgb(var(--chart-1) / 0.12)" strokeWidth={2} dot={false} connectNulls />
                     <Line isAnimationActive={false} type="linear" dataKey="predicted_cost" stroke={chartColors.orange} strokeWidth={2} strokeDasharray="5 3" dot={false} connectNulls />
-                    <Area isAnimationActive={false} type="linear" dataKey="upper" stroke="transparent" fill="rgb(var(--chart-2) / 0.06)" connectNulls />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>

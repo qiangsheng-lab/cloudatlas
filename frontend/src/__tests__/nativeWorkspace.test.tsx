@@ -126,7 +126,8 @@ it('keeps converted PRE savings visible and marks PROD estimates awaiting a rate
   expect(api.get).toHaveBeenCalledWith('/workspaces/one/k8s/summary', expect.objectContaining({
     params: expect.objectContaining({currency_mode:'organization',cluster_id:'west'}),
   }))
-  expect(paginatedGet).toHaveBeenCalledWith('/workspaces/one/k8s/workloads', expect.objectContaining({currency_mode:'organization',cluster_id:'west'}))
+  expect(paginatedGet).toHaveBeenCalledWith('/workspaces/one/k8s/workloads',
+    expect.objectContaining({currency_mode:'organization',cluster_id:'west'}), expect.any(AbortSignal))
 })
 it('displays separate rightsizing totals for different owner currencies',async()=>{
   const otherRequests = vi.mocked(api.get).getMockImplementation()!

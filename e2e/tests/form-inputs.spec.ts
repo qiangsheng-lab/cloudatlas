@@ -4,6 +4,36 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('cloudatlas-language', 'en'));
 });
 
+test('custom expense dates fit narrow screens and return focus on Escape', async ({ page }) => {
+  await page.goto('/expenses?tab=ri-coverage&range=mtd');
+  const picker = page.getByRole('button', { name: /^Custom dates/ });
+  const dialog = page.getByRole('dialog', { name: 'Custom dates' });
+  const startDate = dialog.getByLabel('Start date');
+  const endDate = dialog.getByLabel('End date');
+
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await picker.click();
+    await expect(dialog).toBeVisible();
+    await expect(startDate).toBeFocused();
+    const panel = (await dialog.locator('form').boundingBox())!;
+    const start = (await startDate.boundingBox())!;
+    const end = (await endDate.boundingBox())!;
+    const clientWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(Math.abs(panel.x + panel.width / 2 - clientWidth / 2)).toBeLessThan(2);
+    if (width === 320) {
+      expect(end.y).toBeGreaterThanOrEqual(start.y + start.height);
+      expect(end.x + end.width).toBeLessThanOrEqual(clientWidth);
+    } else {
+      expect(Math.abs(end.y - start.y)).toBeLessThan(2);
+      expect(end.x).toBeGreaterThanOrEqual(start.x + start.width);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(picker).toBeFocused();
+  }
+});
+
 test('help search preserves fast typing, article links and browser history', async ({ page }) => {
   await page.goto('/help?article=cmdb&q=cost');
   const search = page.getByRole('searchbox');

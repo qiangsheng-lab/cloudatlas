@@ -927,6 +927,27 @@ impl AliyunAdapter {
         Ok(endpoints)
     }
 
+    /// Include bill-observed RDS regions without treating them as full discovery scopes.
+    pub(crate) async fn discover_billed_rds(
+        &self,
+        regions: &[String],
+        assets: &mut Vec<DiscoveredResource>,
+        issues: &mut Vec<String>,
+    ) {
+        for region in regions
+            .iter()
+            .filter(|region| !self.regions.contains(region))
+        {
+            let (found, complete) = self
+                .relation_inventory(region, network_relations::Inventory::Rds)
+                .await;
+            assets.extend(found);
+            if !complete {
+                issues.push(format!("RDS ({region})"));
+            }
+        }
+    }
+
     pub(crate) async fn discover_with_issues(
         &self,
         region: Option<&str>,

@@ -43,10 +43,18 @@ pub(super) fn job_summary(job: &JobRow, can_cancel: bool) -> Value {
     // Older job messages and arbitrary provider payloads may contain signed URLs.
     // Expose operational counters without passing through raw parameters or errors.
     let mut result = serde_json::Map::new();
-    for key in ["raw_rows_inserted", "days_imported"] {
+    for key in [
+        "raw_rows_inserted",
+        "days_imported",
+        "oss_split_rows",
+        "oss_split_days",
+    ] {
         if let Some(n) = job.result[key].as_u64() {
             result.insert(key.into(), json!(n));
         }
+    }
+    if job.result["oss_split_incomplete"] == true {
+        result.insert("oss_split_incomplete".into(), json!(true));
     }
     if let Some(source) = job.result["subscription_costs"].as_object() {
         let mut subscription = serde_json::Map::new();

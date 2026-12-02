@@ -5,6 +5,7 @@ import zh, { workspace as zhWorkspace } from '../i18n/locales/zh'
 import enShell from '../i18n/locales/enShell'
 import zhShell from '../i18n/locales/zhShell'
 import { recommendationDescription, recommendationTitle, recommendationType } from '../lib/recommendations'
+import { budgetAlertMessage, notificationCopy } from '../lib/systemMessages'
 
 describe('i18n', () => {
   beforeEach(() => {
@@ -96,5 +97,19 @@ describe('i18n', () => {
     expect(recommendationDescription(t, record)).toBe('云盘 vol-123（200 GB）已卸载 14 天。')
     expect(recommendationTitle(t, { ...record, title: 'Custom review: prod' })).toBe('Custom review: prod')
     expect(recommendationDescription(t, { ...record, description: 'Review with the storage team.' })).toBe('Review with the storage team.')
+  })
+
+  it('localizes saved notification summaries and preserves provider diagnostic text', () => {
+    const english = i18n.getFixedT('en')
+    const chinese = i18n.getFixedT('zh')
+    expect(notificationCopy(english, {
+      kind: 'sync', title: '资源同步完成', body: 'prod: east: 发现 5 · 新建 2 · 更新 1',
+    })).toEqual({ title: 'Resource sync completed', body: 'prod: east: 5 discovered · 2 created · 1 updated' })
+    expect(notificationCopy(english, {
+      kind: 'sync', title: '资源同步失败', body: 'prod: provider error 403',
+    })).toEqual({ title: 'Resource sync failed', body: 'prod: provider error 403' })
+    expect(budgetAlertMessage(chinese, 'Spend $195.00 exceeded absolute alert threshold $180.00 on budget $200.00')).toBe(
+      '实际支出 $195.00 超过预算 $200.00 的绝对值告警阈值 $180.00',
+    )
   })
 })

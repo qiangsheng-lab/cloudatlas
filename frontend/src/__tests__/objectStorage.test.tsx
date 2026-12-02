@@ -1,11 +1,12 @@
 import i18n from '../i18n'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import api from '../lib/api'
 import ObjectStorage from '../pages/ObjectStorage'
+import { Bills } from '../features/object-storage/Billing'
 import { useOrgStore } from '../store/orgStore'
 import { cloudServiceLabel } from '../lib/objectStorage'
 import { recommendationTitle } from '../lib/recommendations'
@@ -95,6 +96,80 @@ it('shows tentative team evidence and the bucket split receipt separately from t
   expect(bill).toHaveTextContent('0.000014')
   await userEvent.click(within(bill).getByText('View source'))
   expect(within(bill).getByText('Alibaba Cloud split bill · ListSplitSummary')).toBeVisible()
+})
+
+it('debounces bucket search and keeps only inert results while the request is pending', async () => {
+  const meta = { page: 1, total_pages: 1, per_page: 20, total: 2 }
+  const searched = { ...overview, buckets: [bucket] }
+  let finishSearch!: () => void
+  get.mockResolvedValueOnce({ data: { data: overview, meta } })
+  get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finishSearch = resolve })
+    return { data: { data: searched, meta } }
+  })
+
+  show()
+  const oldResult = await screen.findByRole('button', { name: 'archive-reports' })
+  const search = screen.getByRole('searchbox')
+  fireEvent.change(search, { target: { value: 'f' } })
+  fireEvent.change(search, { target: { value: 'fin' } })
+  fireEvent.change(search, { target: { value: '  finance  ' } })
+  expect(get).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+  expect(get).toHaveBeenLastCalledWith('/orgs/pre/object-storage',
+    expect.objectContaining({ params: expect.objectContaining({ search: 'finance', page: 1 }) }))
+  expect(await screen.findByText('Updating results…')).toBeInTheDocument()
+  expect((oldResult.closest('[aria-busy="true"]') as HTMLElement).inert).toBe(true)
+  expect(search).toBeEnabled()
+  await act(async () => finishSearch())
+  await waitFor(() => expect(screen.queryByText('archive-reports')).not.toBeInTheDocument())
+  expect(screen.getByRole('button', { name: 'finance-reports' })).toBeEnabled()
+})
+
+it('keeps bill rows during pagination and resets them when access changes', async () => {
+  const period = { start_date: '2026-10-01', end_date: '2026-10-31' }
+  const bill = {
+    expense_id: 'row-1', seq: 1, account_name: 'First account',
+    cloud_resource_id: 'old-meter', date: '2026-10-01',
+    cost: 0, currency: 'CNY', category: 'requests', allocation: 'unclaimed',
+  }
+  let finishPage!: () => void
+  let finishRevision!: () => void
+  get.mockResolvedValueOnce({ data: { data: [bill], meta: { page: 1, total_pages: 2, per_page: 10, total: 11 } } })
+  get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finishPage = resolve })
+    return { data: { data: [bill], meta: { page: 2, total_pages: 2, per_page: 10, total: 11 } } }
+  })
+  get.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finishRevision = resolve })
+    return {
+      data: { data: [{ ...bill, cloud_resource_id: 'new-meter' }],
+        meta: { page: 1, total_pages: 1, per_page: 10, total: 1 } },
+    }
+  })
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = (revision: string) => (
+    <QueryClientProvider client={client}>
+      <Bills scopeId="shared" workspace visibilityRevision={revision} period={period} currency="CNY" />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view('old-revision'))
+  const oldBill = await screen.findByText('old-meter')
+  await userEvent.click(screen.getByRole('button', { name: 'Next' }))
+  expect(await screen.findByText('Updating results…')).toBeInTheDocument()
+  expect((oldBill.closest('[aria-busy="true"]') as HTMLElement).inert).toBe(true)
+  expect(get).toHaveBeenLastCalledWith('/workspaces/shared/object-storage/bills',
+    expect.objectContaining({ params: expect.objectContaining({ page: 2 }) }))
+
+  rerender(view('new-revision'))
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+  expect(get).toHaveBeenLastCalledWith('/workspaces/shared/object-storage/bills',
+    expect.objectContaining({ params: expect.objectContaining({ page: 1 }) }))
+  expect(screen.queryByText('old-meter')).not.toBeInTheDocument()
+  await act(async () => { finishPage(); finishRevision() })
+  expect(await screen.findByText('new-meter')).toBeVisible()
+  expect(screen.queryByText('old-meter')).not.toBeInTheDocument()
 })
 
 it('localizes provider product labels without editing identifiers inside a resource name',()=>{

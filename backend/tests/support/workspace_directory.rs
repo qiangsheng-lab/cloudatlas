@@ -46,6 +46,165 @@ fn find<'a>(r: &'a Value, name: &str) -> &'a Value {
         .find(|v| v["name"] == name)
         .unwrap()
 }
+
+#[tokio::test]
+async fn gateway_paths_require_visible_deployments_and_exact_ingress_bindings() {
+    let Some((app, db)) = setup().await else {
+        return;
+    };
+    let (_, owner) = identity(&app).await;
+    let (viewer_id, viewer) = identity(&app).await;
+    let org = organization(&app, &owner).await;
+    let ws: Uuid =
+        sqlx::query_scalar("INSERT INTO business_workspaces(name) VALUES($1) RETURNING id")
+            .bind(org.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO workspace_environments VALUES($1,$2,'pre')")
+        .bind(org)
+        .bind(ws)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO workspace_directory_members VALUES($1,$2,false)")
+        .bind(ws)
+        .bind(viewer_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (product, service): (Uuid, Uuid) = sqlx::query_as(
+        "WITH t AS (INSERT INTO workspace_teams(workspace_id,name) VALUES($1,'Platform') RETURNING id),
+         p AS (INSERT INTO workspace_products(workspace_id,team_id,code,name)
+            SELECT $1,id,'gateway','Gateway' FROM t RETURNING id),
+         a AS (INSERT INTO workspace_applications(workspace_id,product_id,code,name)
+            SELECT $1,id,'gateway','Gateway' FROM p RETURNING id,product_id),
+         s AS (INSERT INTO workspace_services(workspace_id,name,application_id)
+            SELECT $1,'Inner gateway',id FROM a RETURNING id)
+         SELECT a.product_id,s.id FROM a,s",
+    )
+    .bind(ws)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let hk = dep(&db, ws, org, service, "Hong Kong gateway").await;
+    let us = dep(&db, ws, org, service, "US gateway").await;
+    let mut endpoints = Vec::new();
+    for (deployment, label, region) in [(hk, "HK", "cn-hongkong"), (us, "US", "us-west-1")] {
+        let mut assets = Vec::new();
+        for (model, role) in [("k8s_workload", "workload"), ("cloud_lb", "ingress")] {
+            let id: Uuid = sqlx::query_scalar(
+                "WITH c AS (
+                    INSERT INTO cis(organization_id,ci_type_id,name,cloud_region)
+                    SELECT $1,id,$2,$3 FROM ci_types WHERE name=$4 AND is_builtin AND organization_id IS NULL
+                    RETURNING id
+                ) INSERT INTO service_cis(service_id,ci_id,role) SELECT $5,id,$6 FROM c RETURNING ci_id",
+            )
+            .bind(org)
+            .bind(format!("{label} {model}"))
+            .bind(region)
+            .bind(model)
+            .bind(deployment)
+            .bind(role)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assets.push(id);
+        }
+        endpoints.push((assets[0], assets[1]));
+    }
+    let association_model: Uuid = sqlx::query_scalar(
+        "WITH kind AS (
+            INSERT INTO ci_association_kinds(organization_id,name,display_name,is_directional)
+            VALUES($1,'forwards_to','Forwards to',true) RETURNING id
+         )
+         INSERT INTO ci_object_associations(organization_id,src_ci_type_id,association_kind_id,dst_ci_type_id)
+         SELECT $1,w.id,kind.id,w.id FROM kind,ci_types w
+         WHERE w.name='k8s_workload' AND w.is_builtin AND w.organization_id IS NULL RETURNING id",
+    )
+    .bind(org)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let evidence = "Confirmed in pre-release routing configuration";
+    let edge: Uuid = sqlx::query_scalar(
+        "INSERT INTO ci_instance_associations(organization_id,src_ci_id,object_association_id,dst_ci_id,meta)
+         VALUES($1,$2,$3,$4,$5) RETURNING id",
+    )
+    .bind(org)
+    .bind(endpoints[0].0)
+    .bind(association_model)
+    .bind(endpoints[1].0)
+    .bind(json!({"gateway_route":{
+        "source_ingress_id": endpoints[0].1, "target_ingress_id": endpoints[1].1,
+        "source_deployment_id": hk, "target_deployment_id": us, "evidence": evidence,
+    }}))
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let url = format!("/api/v1/workspaces/{ws}/topology/services/{service}/gateway-paths");
+    api(
+        &app,
+        &viewer,
+        Method::GET,
+        &url,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO workspace_product_readers(workspace_id,product_id,user_id) VALUES($1,$2,$3)",
+    )
+    .bind(ws)
+    .bind(product)
+    .bind(viewer_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    for token in [&owner, &viewer] {
+        let response = api(&app, token, Method::GET, &url, None, StatusCode::OK).await;
+        assert_eq!(
+            response["data"],
+            json!([{
+                "id": edge, "environment": 2, "evidence": evidence,
+                "source": {"deployment_id":hk,"name":"Hong Kong gateway","region":"cn-hongkong",
+                    "ingress":{"id":endpoints[0].1,"name":"HK cloud_lb"}},
+                "target": {"deployment_id":us,"name":"US gateway","region":"us-west-1",
+                    "ingress":{"id":endpoints[1].1,"name":"US cloud_lb"}},
+            }])
+        );
+    }
+    sqlx::query("UPDATE service_cis SET role='dependency' WHERE service_id=$1 AND ci_id=$2")
+        .bind(us)
+        .bind(endpoints[1].1)
+        .execute(&db)
+        .await
+        .unwrap();
+    let response = api(&app, &viewer, Method::GET, &url, None, StatusCode::OK).await;
+    assert_eq!(response["data"], json!([]));
+    sqlx::query("UPDATE service_cis SET role='ingress' WHERE service_id=$1 AND ci_id=$2")
+        .bind(us)
+        .bind(endpoints[1].1)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH selected_set AS (
+             INSERT INTO cmdb_cluster_instances(id,organization_id,name,product_id,bk_set_env)
+             VALUES(gen_random_uuid(),$1,'Production gateway',$2,3) RETURNING id
+         ) INSERT INTO cmdb_cluster_slots(organization_id,instance_id,module_key,deployment_id)
+         SELECT $1,id,'gateway',$3 FROM selected_set",
+    )
+    .bind(org)
+    .bind(product)
+    .bind(us)
+    .execute(&db)
+    .await
+    .unwrap();
+    let response = api(&app, &viewer, Method::GET, &url, None, StatusCode::OK).await;
+    assert_eq!(response["data"], json!([]));
+}
+
 #[tokio::test]
 async fn workspace_accounts_product_topology_and_independent_revocation() {
     let Some((app, db)) = setup().await else {
@@ -981,11 +1140,23 @@ async fn workspace_collection_uses_account_visibility_and_preserves_local_mainte
         .await["meta"]["total"],
         2
     );
-    let cancelled:Uuid=sqlx::query_scalar("INSERT INTO sync_jobs(organization_id,cloud_account_id,job_kind,status,triggered_by,params,result) VALUES($1,$2,'billing_import','pending','scheduler',$3,$3) RETURNING id")
-        .bind(prod).bind(visible[1]).bind(json!({"opaque":"fixture-secret-value"})).fetch_one(&db).await.unwrap();
+    let cancelled: Uuid = sqlx::query_scalar(
+        "INSERT INTO sync_jobs(organization_id,cloud_account_id,job_kind,status,triggered_by,params,result) VALUES($1,$2,'billing_import','pending','scheduler',$3,$4) RETURNING id",
+    )
+    .bind(prod)
+    .bind(visible[1])
+    .bind(json!({"opaque":"fixture-secret-value"}))
+    .bind(json!({"opaque":"fixture-secret-value", "oss_split_days":2, "oss_split_rows":11, "oss_split_incomplete":true}))
+    .fetch_one(&db)
+    .await
+    .unwrap();
     let job = format!("{activity}/{cancelled}");
     let masked = api(&app, &reader, Method::GET, &job, None, ok).await;
     assert_eq!(masked["data"]["can_cancel"], false);
+    assert_eq!(
+        masked["data"]["result"],
+        json!({"oss_split_days": 2, "oss_split_rows": 11, "oss_split_incomplete": true})
+    );
     assert!(!masked.to_string().contains("fixture-secret-value"));
     api(
         &app,

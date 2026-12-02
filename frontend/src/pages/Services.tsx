@@ -279,9 +279,10 @@ function BusinessServices({ org }: { org: Organization }) {
 export default function Services() {
   const scope=useDirectoryWorkspace(),[params]=useSearchParams(),ws=scope.workspace
   const visibility=useWorkspaceRevision(ws?.id),org=scope.org
+  const hasWorkspaceOrganization = useOrgStore(state => !!ws && state.organizations.some(item => item.workspace?.id === ws.id))
   if (org?.workspace && ws?.id===org.workspace.id && (params.has('service')||['catalog','topology'].includes(params.get('view')||'')) && (!params.get('org')||params.get('org')===org.id))
       return <BusinessServices key={org.id} org={org}/>
-  if(ws)return <><DirectoryQueryState query={visibility}><BusinessDirectory key={[ws.id,visibility.data?.revision].join('/')} workspace={ws} legacy={org?.workspace?.id===ws.id}/></DirectoryQueryState></>
+  if(ws)return <DirectoryQueryState query={visibility}><BusinessDirectory key={[ws.id,visibility.data?.revision].join('/')} workspace={ws} canOpenCatalog={hasWorkspaceOrganization || org?.workspace?.id===ws.id} visibilityRevision={visibility.data?.revision}/></DirectoryQueryState>
   if(!org)return <DirectoryQueryState query={scope.query}>{null}</DirectoryQueryState>
   return <><LegacyServices/></>
 }

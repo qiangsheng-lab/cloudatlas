@@ -159,6 +159,8 @@ describe('Cloud Accounts credentials', () => {
     await chooseOption(screen.getByLabelText(/provider/i), 'Kubernetes')
     expect(screen.getByLabelText(/api server url/i)).toBeInTheDocument()
     expect(screen.getByLabelText(/bearer token/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/namespace/i)).toHaveAttribute('placeholder', 'All namespaces')
+    expect(screen.getByLabelText(/cluster name/i)).toHaveAttribute('placeholder', 'API server host')
     await userEvent.type(screen.getByLabelText(/account name/i), 'k8s-prod')
     await userEvent.type(screen.getByLabelText(/api server url/i), 'https://cluster.example')
     await userEvent.type(screen.getByLabelText(/bearer token/i), 'tok-123')

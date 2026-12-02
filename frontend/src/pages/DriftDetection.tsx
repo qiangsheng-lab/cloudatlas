@@ -321,7 +321,7 @@ export default function DriftDetection() {
                   value={form.label}
                   onChange={(e) => setForm({ ...form, label: e.target.value })}
                   className="w-full"
-                  placeholder="e.g. prod-2026-08-13"
+                  placeholder={t('drift.baselineLabelExample')}
                 />
               </div>
               <div>

@@ -276,6 +276,7 @@ function Allocation({
 export function BucketDetails({
   org,
   workspace,
+  visibilityRevision,
   account,
   id,
   period,
@@ -287,6 +288,7 @@ export function BucketDetails({
 }: {
   org?: Organization
   workspace?: string
+  visibilityRevision?: string
   account?: string
   id: string
   period: Period
@@ -301,7 +303,7 @@ export function BucketDetails({
   const scopeId = (workspace ?? org?.id)!
   const organizations = useOrgStore(s => s.organizations)
   const query = useQuery({
-    queryKey: [workspace ? 'ws-storage-detail' : 'storage-detail', scopeId, id, period, currency, account],
+    queryKey: [workspace ? 'ws-storage-detail' : 'storage-detail', scopeId, visibilityRevision, id, period, currency, account],
     queryFn: async ({ signal }) =>
       (
         await api.get<{ data: Detail }>(`/${workspace ? 'workspaces' : 'orgs'}/${scopeId}/object-storage/buckets/${id}`, {
@@ -446,7 +448,8 @@ export function BucketDetails({
                       </ul>
                     </section>
                   )}
-                  <Bills scopeId={scopeId} workspace={!!workspace} currency={currency} account={b.cloud_account_id} period={period} bucket={id} />
+                  <Bills scopeId={scopeId} workspace={!!workspace} visibilityRevision={visibilityRevision}
+                    currency={currency} account={b.cloud_account_id} period={period} bucket={id} />
                 </div>
               )}
               {tab === 'opportunities' && localOrg && (

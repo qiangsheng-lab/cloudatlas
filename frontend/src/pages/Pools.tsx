@@ -249,7 +249,7 @@ function PoolDetailPanel({
                     {topRes.resources.slice(0, 5).map((r) => (
                       <Table.Row key={r.cloud_resource_id} className="border-b border-edge/30">
                         <Table.Cell className="py-1.5 text-secondary truncate max-w-[160px]">{r.resource_name ?? r.cloud_resource_id.slice(-16)}</Table.Cell>
-                        <Table.Cell className="py-1.5 text-muted">{r.resource_type}</Table.Cell>
+                        <Table.Cell className="py-1.5 text-muted">{t(`resType.${r.resource_type}`, { defaultValue: r.resource_type })}</Table.Cell>
                         <Table.Cell className="py-1.5 text-right text-warning font-mono">{fmt(r.total_cost)}</Table.Cell>
                       </Table.Row>
                     ))}

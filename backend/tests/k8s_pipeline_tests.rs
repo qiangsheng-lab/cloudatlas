@@ -156,7 +156,7 @@ async fn register_and_org(app: &axum::Router) -> (String, String) {
 }
 
 #[tokio::test]
-async fn k8s_sync_links_paginated_owners_and_refreshes_pod_placement() {
+async fn k8s_sync_links_paginated_owners_and_recovers_pod_metrics() {
     use axum::extract::{OriginalUri, Query, State};
     use axum::routing::get;
     use std::collections::HashMap;
@@ -169,6 +169,18 @@ async fn k8s_sync_links_paginated_owners_and_refreshes_pod_placement() {
         Query(query): Query<HashMap<String, String>>,
     ) -> (StatusCode, axum::Json<Value>) {
         let body = match uri.path() {
+            "/apis/metrics.k8s.io/v1beta1/pods" if !rescheduled.load(Ordering::Relaxed) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(json!({"reason":"Forbidden"})),
+                );
+            }
+            "/apis/metrics.k8s.io/v1beta1/pods" => json!({"items":[
+                {"metadata":{"namespace":"apps","name":"web-pod"},
+                 "containers":[{"usage":{"cpu":"50m","memory":"64Mi"}}]},
+                {"metadata":{"namespace":"apps","name":"agent-pod"},
+                 "containers":[{"usage":{"cpu":"25m"}}]}
+            ]}),
             "/api/v1/nodes" => json!({ "items": [
                 { "metadata": { "name": "node-a" }},
                 { "metadata": { "name": "node-b" }}
@@ -205,7 +217,9 @@ async fn k8s_sync_links_paginated_owners_and_refreshes_pod_placement() {
                 ] })
             }
             "/apis/apps/v1/deployments" => {
-                json!({ "items": [{ "metadata": { "namespace": "apps", "name": "web" }}] })
+                json!({ "items": [{ "metadata": { "namespace": "apps", "name": "web" },
+                  "spec":{"template":{"spec":{"containers":[{"name":"web",
+                    "resources":{"requests":{"cpu":"500m","memory":"512Mi"}}}]}}}}] })
             }
             "/apis/apps/v1/daemonsets" => {
                 json!({ "items": [{ "metadata": { "namespace": "apps", "name": "agent" }}] })
@@ -221,7 +235,7 @@ async fn k8s_sync_links_paginated_owners_and_refreshes_pod_placement() {
     let Some((app, pool)) = setup().await else {
         return;
     };
-    let (_, org) = register_and_org(&app).await;
+    let (token, org) = register_and_org(&app).await;
     let org: Uuid = org.parse().unwrap();
     let account: Uuid = sqlx::query_scalar(
         "INSERT INTO cloud_accounts (organization_id, name, provider, credentials_enc) VALUES ($1,'Topology','kubernetes','fixture') RETURNING id",
@@ -252,6 +266,45 @@ async fn k8s_sync_links_paginated_owners_and_refreshes_pod_placement() {
         sync_cluster(&pool, org, account, &adapter, "acceptance", &json!({}))
             .await
             .unwrap();
+        let recovered = rescheduled.load(Ordering::Relaxed);
+        let (code, clusters) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/orgs/{org}/k8s/clusters"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let cluster = &clusters["data"][0];
+        assert_eq!(
+            cluster["pod_metrics_status"],
+            if recovered { "available" } else { "forbidden" }
+        );
+        assert!(cluster["pod_metrics_checked_at"].is_string());
+        let (code, summary) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/orgs/{org}/k8s/summary"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(summary["workload_count"], 2);
+        assert_eq!(summary["evaluated_workload_count"], i64::from(recovered));
+        assert_eq!(
+            summary["cluster_totals"][cluster["id"].as_str().unwrap()]["evaluated_workload_count"],
+            summary["evaluated_workload_count"]
+        );
+        assert_eq!(
+            summary["top_namespaces"][0]["potential_savings"]
+                .as_f64()
+                .unwrap()
+                > 0.0,
+            recovered
+        );
+        assert_eq!(summary["total_savings"].as_f64().unwrap() > 0.0, recovered);
         let edges: Vec<(String, String, String)> = sqlx::query_as(relationships)
             .bind(org)
             .fetch_all(&pool)
@@ -367,6 +420,34 @@ async fn rightsizing_scope_uses_all_namespaces_and_matches_the_workload_filter()
     assert_eq!(empty["cluster_count"], 0);
     assert_eq!(empty["cluster_totals"], json!({}));
     assert_eq!(empty["top_namespaces"], json!([]));
+
+    sqlx::query(
+        "UPDATE organizations SET settings=jsonb_build_object('currency','CNY') WHERE id=$1",
+    )
+    .bind(org)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO exchange_rates(organization_id,from_currency,to_currency,rate) VALUES($1,'USD','CNY',7.25)",
+    )
+    .bind(org)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, converted) = send(
+        &app,
+        Method::GET,
+        &format!("{base}/summary?{scope}&reporting_currency=true"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{converted}");
+    assert_eq!(converted["currency"], "CNY");
+    assert!(converted["currency_fallback"].is_null());
+    assert_eq!(converted["total_cost"].as_f64(), Some(29.0));
+    assert_eq!(converted["total_savings"].as_f64(), Some(7.25));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

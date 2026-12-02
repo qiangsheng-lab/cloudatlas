@@ -23,7 +23,7 @@ export interface Bucket {
   name_teams?: NameTeam[]
   cost: number | null
 }
-export interface Overview {
+export interface Overview extends Partial<Period> {
   bucket_count: number
   team_count?: number
   unclaimed_count: number
