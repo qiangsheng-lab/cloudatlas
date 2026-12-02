@@ -192,7 +192,7 @@ Open the invitation link and sign in with the invited email address. CloudAtlas 
 | **Logical service and deployment** | A logical service belongs to the business catalog. A deployment is an environment-specific instance that can link to CIs. |
 | **Pool, budget and cost center** | Pools group resource spending and carry budgets. Cost centers report attributed costs for business units. |
 | **Recommendation** | A finding that identifies an optimization opportunity. K8s rightsizing estimates potential monthly savings from workload metrics. |
-| **Power schedule, shared environment and lifecycle policy** | Controls for scheduling resources, booking shared environments, and defining TTL or idle behavior. |
+| **Power schedule, shared environment and lifecycle policy** | Controls for scheduling inventory checks, booking shared environments, and defining TTL or idle behavior. |
 
 Workspace membership opens the directory. Business topology, read-only collection status, and expense reporting each use their applicable grants. For example, you can see a cloud connection and its discovery status on **Data Flow** while its cost fields show **Expense read access required**. Ask a workspace access administrator for the cloud account's expense read access when you need to report on it.
 
@@ -283,7 +283,7 @@ CloudAtlas automatically analyzes your cloud resources and generates actionable 
 | Obsolete IPs | Static/elastic IPs not attached to a resource | Release |
 | Abandoned load balancer | LB with no healthy targets for 7+ days | Delete |
 | Abandoned S3 buckets | Buckets with no GET/PUT activity in 30+ days | Lifecycle policy or delete |
-| Instances for shutdown | Non-production instances running after business hours | Use power schedules |
+| Instances for shutdown | Non-production instances running after business hours | Review the candidates before shutting down |
 
 **Rightsizing**
 
@@ -1093,27 +1093,12 @@ Click **Evaluate Now** to trigger on-demand evaluation of all active policies. N
 
 ### 10.7 Power Schedules
 
-Power schedules automatically start and stop resource groups on a defined schedule, significantly reducing costs for non-production environments.
+Power schedules evaluate inventory for planned start and stop actions. Cloud resources keep their current power state.
 
-**Example:** Stop all `dev` EC2 instances at 20:00 on weekdays and start them at 08:00, saving ~60% of their monthly cost.
-
-**Creating a power schedule:**
-
-1. Go to **Power Schedules** in the sidebar.
-2. Click **New Schedule**.
-3. Configure:
-   - **Name**: e.g., `Dev Env — Business Hours`
-   - **Timezone**: Your local timezone
-   - **Start time**: `08:00` (weekdays)
-   - **Stop time**: `20:00` (weekdays)
-   - **Days**: Mon–Fri
-4. Add **resources** to the schedule:
-   - Select CIs by CI type, tag, pool, or region
-5. Enable the schedule and save.
-
-CloudAtlas checks schedules every few minutes and triggers start/stop actions via the cloud provider API at the configured times.
-
-> **Note**: Power schedules act on cloud resources via the linked cloud account's credentials. The account must have sufficient IAM permissions to start/stop the targeted resource types.
+1. Open **Power Schedules** and select **New Schedule**.
+2. Enter a name and timezone, then save.
+3. Expand **Triggers**, enter a cron expression, choose **Start** or **Stop** as the planned action, and select **Add Trigger**.
+4. Check the trigger's **Last Run** and **Next Run** timestamps.
 
 ### 10.8 Apply Rules
 

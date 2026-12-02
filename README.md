@@ -63,7 +63,7 @@ The console offers **English / 中文**, responsive navigation, and coordinated 
 | 📈 **Forecasting** | 14-point linear regression 30-day spend projections |
 | 🏷️ **Tagging Policies** | Tag enforcement and cost allocation by tag |
 | 🧾 **Showback / Chargeback** | Cost allocation reports by pool and business capability |
-| 📅 **Power Schedules** | Automated start/stop schedules for idle resource savings |
+| 📅 **Power Schedules** | Scheduled inventory checks for planned start/stop actions |
 | 🎯 **Recommendations** | 25+ detection modules: idle, orphan, rightsizing, RI/savings-plan coverage, security — with savings estimates |
 | ⚠️ **Anomaly Detection** | Rolling-baseline spend anomaly alerts |
 | 🪣 **Object Storage** | Bucket inventory, CMDB ownership, cost reconciliation and evidence-based duplicate analysis. [Inventory formats and allocation](docs/object-storage.md) |
