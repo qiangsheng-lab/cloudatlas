@@ -76,6 +76,32 @@ describe('Expenses currency', () => {
       url.startsWith(base + '/summary?') && accountId(config?.params) === 'prod')).toHaveLength(2))
   })
 
+  it('loads a fresh financial account directory when permission visibility changes', async () => {
+    const workspace = { id: 'workspace', name: 'Business' }
+    let authorized = true
+    vi.mocked(api.get).mockImplementation(async (url: string) => ({
+      data: { data: url.endsWith('/expense-accounts') && authorized
+        ? [{ id: 'account', name: 'Account', currency: 'CNY' }]
+        : url.endsWith('/facets') ? { services: [], types: [], regions: [] } : [] },
+    }))
+    vi.mocked(paginatedGet).mockResolvedValue({
+      data: [{ id: '1', date: '2026-10-01', cloud_resource_id: 'resource-7', resource_name: 'Authorized charge', cost: 11, currency: 'CNY' }],
+      meta: { total: 1, page: 1, per_page: 50, total_pages: 1 },
+    })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const view = (visibilityRevision: string) => <QueryClientProvider client={queryClient}><MemoryRouter>
+      <FinancialWorkspaceContext.Provider value={{ ...workspace, visibilityRevision }}>
+        <Expenses />
+      </FinancialWorkspaceContext.Provider>
+    </MemoryRouter></QueryClientProvider>
+    const test = render(view('v1'))
+    await screen.findByText('Authorized charge')
+    authorized = false
+    test.rerender(view('v2'))
+    expect(screen.queryByText('Authorized charge')).not.toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([url]) => url.endsWith('/expense-accounts'))).toHaveLength(2))
+  })
+
   it('uses the deep-linked service and keeps rows in-place until a resource search resolves', async () => {
     const workspace = { id: 'workspace', name: 'Business', visibilityRevision: 'v1' }
     const base = '/workspaces/workspace/expenses'

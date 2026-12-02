@@ -290,7 +290,7 @@ function ResourceHistoryPanel({
 export default function Expenses() {
   const orgId = useOrgStore(s => s.currentOrg?.id)
   const workspace = useFinancialContext()
-  const directory = useFinancialAccounts(workspace?.id, orgId)
+  const directory = useFinancialAccounts(workspace?.id, orgId, workspace?.visibilityRevision)
   const { t } = useTranslation()
   if (!workspace && !orgId) return <p className="empty-state">{t('dashboard.selectWorkspace')}</p>
   return <ReportQueryState query={directory}>
@@ -709,7 +709,7 @@ function ExpenseExplorer({ workspace, visibilityRevision, orgId, cloudAccounts }
       {!reportFailed && activeTab === 'Overview' && (
         <>
           {cloudAccounts.some(a => a.id === accountFilter && a.provider === 'aws') &&
-            <CurInvoices key={scopeId + accountFilter} scopeId={scopeId} workspace={!!workspace} accountId={accountFilter} initialMonth={endDate.slice(0, 7)} />}
+            <CurInvoices key={scopeId + accountFilter} scopeId={scopeId} workspace={!!workspace} accountId={accountFilter} initialMonth={endDate.slice(0, 7)} revision={visibilityRevision} />}
           <UpdatingResults updating={trendStale}>
             <div className="bg-surface border border-edge rounded-xl p-5 mb-6">
               <div className="flex items-center justify-between mb-4">
