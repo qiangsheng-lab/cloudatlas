@@ -1044,7 +1044,36 @@ pub(crate) async fn run_sync(
         0
     };
     let inventory = if let Some(aliyun) = adapter.as_aliyun() {
-        Ok(aliyun.discover_with_issues(None).await)
+        let (mut assets, mut issues, coverage) = aliyun.discover_with_issues(None).await;
+        // Explicit account or collection-profile regions take precedence over billing hints.
+        if !config["regions"].is_array() && config["region_id"].as_str().is_none() {
+            let billed_regions = sqlx::query_scalar::<_, String>(
+                r#"SELECT cloud_region FROM (
+                    SELECT cloud_region FROM expenses WHERE organization_id=$1 AND cloud_account_id=$2
+                      AND service_name='rds' AND date BETWEEN CURRENT_DATE-89 AND CURRENT_DATE
+                    UNION
+                    SELECT cloud_region FROM resources WHERE organization_id=$1 AND cloud_account_id=$2
+                      AND active AND resource_type='rds_instance'
+                 ) regions WHERE length(cloud_region)<=50 AND cloud_region ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)+$'
+                 ORDER BY cloud_region"#,
+            )
+            .bind(org_id)
+            .bind(account_id)
+            .fetch_all(&db)
+            .await;
+            match billed_regions {
+                Ok(regions) => {
+                    aliyun
+                        .discover_billed_rds(&regions, &mut assets, &mut issues)
+                        .await
+                }
+                Err(error) => {
+                    tracing::warn!(%account_id, %error, "RDS billing regions unavailable");
+                    issues.push("RDS billing regions".to_string());
+                }
+            }
+        }
+        Ok((assets, issues, coverage))
     } else {
         adapter
             .discover_resources(None)
