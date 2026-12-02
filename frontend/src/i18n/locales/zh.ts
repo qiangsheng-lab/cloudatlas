@@ -11,9 +11,24 @@ import extensions from './zhCmdbExtensions'
 import ownership from './zhOwnership'
 
 import directory from './zhWorkspaceDirectory'
+import recommendationCopy from './zhRecommendationCopy'
 
 export const workspace = {
   ...directory,
+  ...recommendationCopy,
+  'recommendations.titleWithResource': '{{title}} · {{resource}}',
+  'recType.savings_plan': '节省计划',
+  'recType.abandoned_image': '闲置镜像',
+  'recType.abandoned_kinesis_stream': '闲置 Kinesis 流',
+  'recType.inactive_console_user': '非活跃控制台用户',
+  'recType.inactive_user': '非活跃用户',
+  'recType.insecure_security_group': '不安全安全组',
+  'recType.instance_generation_upgrade': '实例代际升级',
+  'recType.instance_in_stopped_state': '已停止状态实例',
+  'recType.instance_subscription': '实例订阅',
+  'recType.obsolete_snapshot_chain': '过时快照链',
+  'recType.short_living_instance': '短期实例',
+  'recType.snapshot_with_non_used_image': '含未使用镜像的快照',
   ...ownership,
   "relationEvidence.title_one": "1 份来源证据",
   "relationEvidence.title_other": "{{count}} 份来源证据",

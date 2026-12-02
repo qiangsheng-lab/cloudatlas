@@ -4,6 +4,7 @@ import en, { workspace as enWorkspace } from '../i18n/locales/en'
 import zh, { workspace as zhWorkspace } from '../i18n/locales/zh'
 import enShell from '../i18n/locales/enShell'
 import zhShell from '../i18n/locales/zhShell'
+import { recommendationDescription, recommendationTitle, recommendationType } from '../lib/recommendations'
 
 describe('i18n', () => {
   beforeEach(() => {
@@ -69,5 +70,31 @@ describe('i18n', () => {
     expect(document.documentElement.lang).toBe('zh')
     await i18n.changeLanguage('en')
     expect(document.documentElement.lang).toBe('en')
+  })
+
+  it('localizes generated recommendation copy and preserves the exact resource name', () => {
+    const record = {
+      rec_type: 'abandoned_instance',
+      title: 'Possibly idle instance: prod: API Server',
+      description: 'Instance cost is very low — may be stopped but still allocated',
+    }
+    const chinese = i18n.getFixedT('zh')
+    expect(recommendationTitle(chinese, record)).toBe('可能闲置的实例 · prod: API Server')
+    expect(recommendationDescription(chinese, record)).toBe('该实例的成本很低，可能已停止但仍占用资源。')
+    expect(recommendationTitle(i18n.getFixedT('en'), record)).toBe('Possibly idle instance · prod: API Server')
+    expect(recommendationType(chinese, 'abandoned_kinesis_stream')).toBe('闲置 Kinesis 流')
+  })
+
+  it('localizes saved demo evidence and preserves unrecognized recommendation text', () => {
+    const t = i18n.getFixedT('zh')
+    const record = {
+      rec_type: 'abandoned_volume',
+      title: 'Unattached volume: orphan-volume',
+      description: 'Volume vol-123 (200 GB) has been detached for 14 days.',
+    }
+    expect(recommendationTitle(t, record)).toBe('未挂载云盘 · orphan-volume')
+    expect(recommendationDescription(t, record)).toBe('云盘 vol-123（200 GB）已卸载 14 天。')
+    expect(recommendationTitle(t, { ...record, title: 'Custom review: prod' })).toBe('Custom review: prod')
+    expect(recommendationDescription(t, { ...record, description: 'Review with the storage team.' })).toBe('Review with the storage team.')
   })
 })

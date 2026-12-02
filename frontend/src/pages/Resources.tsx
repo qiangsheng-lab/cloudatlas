@@ -6,7 +6,8 @@ import { Input } from '@cloudflare/kumo/components/input'
 import { Button } from '@cloudflare/kumo/components/button'
 import { SelectField } from '../components/shared/SelectField'
 import { CLOUD_RESOURCE_TYPES } from '../lib/resourceTypes'
-import { cloudServiceLabel, recommendationTitle, storageRecommendationType } from '../lib/objectStorage'
+import { cloudServiceLabel } from '../lib/objectStorage'
+import { recommendationTitle, recommendationType } from '../lib/recommendations'
 import { chartColors, chartAxis, chartGrid } from '../lib/chartTheme'
 import { useMoneyFormatter } from '../lib/format'
 import { useId, useState } from 'react'
@@ -229,13 +230,13 @@ function ResourceDetailPanel({ resource, orgId, onClose }: { resource: Resource;
                 {recommendations.map((rec) => (
                   <div key={rec.id} className="bg-subtle rounded-lg p-3">
                     <div className="flex items-center justify-between">
-                      <p className="text-sm text-primary">{recommendationTitle(rec)}</p>
+                      <p className="text-sm text-primary">{recommendationTitle(t, rec)}</p>
                       <span className="text-xs font-medium text-success">
                         {fmt(rec.potential_savings)}/mo
                       </span>
                     </div>
                     <p className="text-xs text-muted mt-1">
-                      {storageRecommendationType(rec.rec_type)} · {rec.status} · {new Date(rec.created_at).toLocaleDateString()}
+                      {recommendationType(t, rec.rec_type)} · {t(`recStatus.${rec.status}`, { defaultValue: rec.status })} · {new Date(rec.created_at).toLocaleDateString()}
                     </p>
                   </div>
                 ))}

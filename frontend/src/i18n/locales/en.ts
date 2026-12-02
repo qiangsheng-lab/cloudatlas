@@ -11,9 +11,24 @@ import extensions from './enCmdbExtensions'
 import ownership from './enOwnership'
 
 import directory from './enWorkspaceDirectory'
+import recommendationCopy from './enRecommendationCopy'
 
 export const workspace = {
   ...directory,
+  ...recommendationCopy,
+  'recommendations.titleWithResource': '{{title}} · {{resource}}',
+  'recType.savings_plan': 'Savings Plan',
+  'recType.abandoned_image': 'Abandoned Image',
+  'recType.abandoned_kinesis_stream': 'Abandoned Kinesis Stream',
+  'recType.inactive_console_user': 'Inactive Console User',
+  'recType.inactive_user': 'Inactive User',
+  'recType.insecure_security_group': 'Insecure Security Group',
+  'recType.instance_generation_upgrade': 'Instance Generation Upgrade',
+  'recType.instance_in_stopped_state': 'Instance in Stopped State',
+  'recType.instance_subscription': 'Instance Subscription',
+  'recType.obsolete_snapshot_chain': 'Obsolete Snapshot Chain',
+  'recType.short_living_instance': 'Short-Living Instance',
+  'recType.snapshot_with_non_used_image': 'Snapshot with Unused Image',
   ...ownership,
   "relationEvidence.title_one": "1 evidence source",
   "relationEvidence.title_other": "{{count}} evidence sources",
