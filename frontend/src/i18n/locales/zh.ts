@@ -26,6 +26,7 @@ export const workspace = {
   ...showback,
   ...directory,
   ...recommendationCopy,
+  'common.updatingResults': '正在更新结果…',
   'recommendations.titleWithResource': '{{title}} · {{resource}}',
   'recType.savings_plan': '节省计划',
   'recType.abandoned_image': '闲置镜像',

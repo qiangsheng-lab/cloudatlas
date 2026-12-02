@@ -26,6 +26,7 @@ export const workspace = {
   ...showback,
   ...directory,
   ...recommendationCopy,
+  'common.updatingResults': 'Updating results…',
   'recommendations.titleWithResource': '{{title}} · {{resource}}',
   'recType.savings_plan': 'Savings Plan',
   'recType.abandoned_image': 'Abandoned Image',

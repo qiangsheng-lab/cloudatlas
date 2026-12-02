@@ -1,16 +1,19 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import type { Paginated } from '../../types'
+import { useQuery, type QueryKey } from '@tanstack/react-query'
+import { retainQueryData } from '../retainQueryData'
+import type { PageMeta, Paginated } from '../../types'
 
 interface UsePaginationOptions {
   defaultPerPage?: number
+  /** A prefix of queryKey containing the list identity and all permission boundaries. */
+  retainWithin?: QueryKey
   /** Pass the caller's `enabled` (usually `!!orgId`) through to TanStack Query. */
   enabled?: boolean
 }
 
-interface UsePaginationResult<T> {
+interface UsePaginationResult<T, M extends PageMeta> {
   /** The TanStack Query result for the current page. */
-  query: ReturnType<typeof useQuery<Paginated<T>, Error>>
+  query: ReturnType<typeof useQuery<Paginated<T, M>, Error>>
   /** Rows of the current page (empty while loading the first page). */
   rows: T[]
   page: number
@@ -25,18 +28,18 @@ interface UsePaginationResult<T> {
 /**
  * Shared server-pagination state. Owns `page`/`perPage`, resets `page` to 1
  * when the base query key changes (i.e. when filters change), and wires
- * TanStack Query to keep previous rows only while paging the same result set.
+ * TanStack Query to keep previous rows when paging, or filtering within an explicit scope.
  *
  * @param queryKey base key WITHOUT page/perPage — include org id and every
  *   active filter so key changes reset the page (e.g. `['cis', orgId, search]`).
  * @param fetchPage callback that loads one page; receives the 1-based page
  *   and the page size, returns the unified `{data, meta}` envelope.
  */
-export function usePagination<T>(
+export function usePagination<T, M extends PageMeta = PageMeta>(
   queryKey: readonly unknown[],
-  fetchPage: (page: number, perPage: number) => Promise<Paginated<T>>,
+  fetchPage: (page: number, perPage: number, signal: AbortSignal) => Promise<Paginated<T, M>>,
   options: UsePaginationOptions = {},
-): UsePaginationResult<T> {
+): UsePaginationResult<T, M> {
   const [page, setPage] = useState(1)
   const [perPage, setPerPageState] = useState(options.defaultPerPage ?? 50)
 
@@ -50,10 +53,12 @@ export function usePagination<T>(
     setPage(1)
   }
 
-  const query = useQuery<Paginated<T>, Error>({
+  const query = useQuery<Paginated<T, M>, Error>({
     queryKey: [...queryKey, 'page', page, perPage],
-    queryFn: () => fetchPage(page, perPage),
-    placeholderData: (previous, query) => JSON.stringify(query?.queryKey.slice(0, -3)) === keyStr ? previous : undefined,
+    queryFn: ({ signal }) => fetchPage(page, perPage, signal),
+    placeholderData: options.retainWithin
+      ? retainQueryData(options.retainWithin)
+      : (previous, query) => JSON.stringify(query?.queryKey.slice(0, -3)) === keyStr ? previous : undefined,
     enabled: options.enabled ?? true,
   })
 

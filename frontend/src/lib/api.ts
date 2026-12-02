@@ -107,7 +107,7 @@ export default api
 
 // ─── Async jobs (spec 2026-09-09 §5.1) ────────────────────────────────────────
 
-import type { AccountJob, Paginated, PageParams } from '../types'
+import type { AccountJob, Paginated, PageMeta, PageParams } from '../types'
 
 export interface ListJobsParams {
   kind?: string
@@ -144,11 +144,12 @@ export async function cancelJob(orgId: string, jobId: string): Promise<AccountJo
  * The one sanctioned way to call a paginated list endpoint. Sends
  * `?page=&per_page=` plus any filters, returns the `{data, meta}` envelope.
  */
-export async function paginatedGet<T>(
+export async function paginatedGet<T, M extends PageMeta = PageMeta>(
   path: string,
   params: PageParams & Record<string, unknown> = {},
-): Promise<Paginated<T>> {
-  const { data } = await api.get<Paginated<T>>(path, { params })
+  signal?: AbortSignal,
+): Promise<Paginated<T, M>> {
+  const { data } = await api.get<Paginated<T, M>>(path, signal ? { params, signal } : { params })
   return data
 }
 

@@ -123,7 +123,7 @@ describe('usePagination', () => {
     const fetchPage = vi.fn<FetchPage>().mockResolvedValue(page(120, 1))
     const hook = setupHook(fetchPage, ['x'])
     await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true))
-    expect(fetchPage).toHaveBeenCalledWith(1, 50)
+    expect(fetchPage).toHaveBeenCalledWith(1, 50, expect.any(AbortSignal))
     expect(hook.result.current.page).toBe(1)
     expect(hook.result.current.total).toBe(120)
     expect(hook.result.current.totalPages).toBe(3)
@@ -136,12 +136,12 @@ describe('usePagination', () => {
 
     await act(async () => hook.result.current.setPage(3))
     expect(hook.result.current.page).toBe(3)
-    expect(fetchPage).toHaveBeenLastCalledWith(3, 50)
+    expect(fetchPage).toHaveBeenLastCalledWith(3, 50, expect.any(AbortSignal))
 
     await act(async () => hook.result.current.setPerPage(100))
     expect(hook.result.current.page).toBe(1)
     expect(hook.result.current.perPage).toBe(100)
-    expect(fetchPage).toHaveBeenLastCalledWith(1, 100)
+    expect(fetchPage).toHaveBeenLastCalledWith(1, 100, expect.any(AbortSignal))
   })
 
   it('resets to page 1 when the base key (filters) changes', async () => {
@@ -174,6 +174,36 @@ describe('usePagination', () => {
 
     await act(async () => resolveSecond(page(120, 2, 50, ['row-51'])))
     await waitFor(() => expect(hook.result.current.rows).toEqual(['row-51']))
-    expect(fetchPage).toHaveBeenLastCalledWith(2, 50)
+    expect(fetchPage).toHaveBeenLastCalledWith(2, 50, expect.any(AbortSignal))
   })
+  it('retains pending filter results within a scope and aborts obsolete reads without retaining them across accounts', async () => {
+    const client = makeClient()
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const pending = new Map<string, { signal: AbortSignal; finish: () => void }>()
+    const hook = renderHook(({ account, filter }) => {
+      const scope = ['inventory', account]
+      return usePagination([...scope, filter], (_page, _size, signal) => {
+        const label = account + '/' + filter
+        const result = page(1, 1, 50, [label])
+        if (filter === 'all') return Promise.resolve(result)
+        return new Promise<Paginated<string>>(resolve => {
+          pending.set(label, { signal, finish: () => resolve(result) })
+        })
+      }, { retainWithin: scope })
+    }, { wrapper, initialProps: { account: 'pre', filter: 'all' } })
+    await waitFor(() => expect(hook.result.current.rows).toEqual(['pre/all']))
+    hook.rerender({ account: 'pre', filter: 'x' })
+    expect(hook.result.current.query.isPlaceholderData).toBe(true)
+    expect(hook.result.current.rows).toEqual(['pre/all'])
+    hook.rerender({ account: 'prod', filter: 'y' })
+    expect(pending.get('pre/x')?.signal.aborted).toBe(true)
+    expect(hook.result.current.rows).toEqual([])
+    expect(hook.result.current.query.isPlaceholderData).toBe(false)
+    await act(async () => pending.get('prod/y')!.finish())
+    await waitFor(() => expect(hook.result.current.rows).toEqual(['prod/y']))
+    await act(async () => pending.get('pre/x')!.finish())
+    expect(hook.result.current.rows).toEqual(['prod/y'])
+  })
+
 })

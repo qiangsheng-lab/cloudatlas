@@ -13,9 +13,9 @@ export interface PageMeta {
   total_pages: number
 }
 
-export interface Paginated<T> {
+export interface Paginated<T, M extends PageMeta = PageMeta> {
   data: T[]
-  meta: PageMeta
+  meta: M
 }
 
 export interface PageParams {
