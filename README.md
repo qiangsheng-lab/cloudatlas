@@ -22,17 +22,17 @@ Manage cloud costs and infrastructure assets from a single pane of glass.
 
 ## 📖 Overview
 
-CloudAtlas is an open-source platform that unifies **FinOps cost optimization** and **CMDB asset management** into a single, self-hosted application. It gives engineering teams full visibility into cloud spend and infrastructure topology — without the complexity of managing multiple tools.
+CloudAtlas is an open-source platform that unifies **FinOps cost optimization** and **CMDB asset management** into a single, self-hosted application. Engineering and FinOps teams can trace eligible cloud costs to assets and deployed services, inspect attribution evidence, and report within their authorized scope.
 
 Built with a **Rust (Axum) backend** and a **React + TypeScript frontend**, backed exclusively by **PostgreSQL** — no Redis, Kafka, or Elasticsearch required.
 
-The UI is fully bilingual — **English / 中文** — with a slate-and-teal design, responsive navigation, and coordinated light and dark themes. Light mode is the default; saved preferences are preserved. Language and theme controls are available on both workspace and sign-in screens. See the [system keyboard shortcuts](docs/user-guide.md#system-keyboard-shortcuts) for search, Copilot, and keyboard navigation.
+The console offers **English / 中文**, responsive navigation, and coordinated light and dark themes. Light mode is the default; saved preferences are preserved. Language and theme controls are available on both workspace and sign-in screens. See the [system keyboard shortcuts](docs/user-guide.md#system-keyboard-shortcuts) for search, Copilot, and keyboard navigation.
 
 ### Why CloudAtlas?
 
-- **FinOps and CMDB, in one place** — most tools do cost *or* assets. CloudAtlas bridges them: every configuration item carries its live cost, and every cost line maps back to an asset.
-- **One Rust binary, one PostgreSQL** — no Kafka, Redis, or Elasticsearch to operate. `docker compose up` and it runs.
-- **25+ optimization modules out of the box** — idle resources, rightsizing, storage cleanup, RI/savings-plan coverage, security findings, Kubernetes rightsizing — each with estimated savings.
+- **Service costs with supporting evidence.** Follow cloud billing through resource and CI links, review shared-resource allocation, and see which costs still need attribution.
+- **One Rust binary and one PostgreSQL database.** Start the self-hosted stack with Docker Compose.
+- **Cost and resource optimization.** Review idle resources, sizing recommendations, storage cleanup, commitment coverage, security findings, and Kubernetes usage.
 - **Self-hosted, bilingual EN/中文, Apache-2.0** — your billing data stays on your infrastructure.
 
 ---
@@ -56,7 +56,8 @@ The UI is fully bilingual — **English / 中文** — with a slate-and-teal des
 
 | Feature | Description |
 |---------|-------------|
-| 🏦 **Multi-Cloud Billing** | Ingest billing from AWS, Alibaba Cloud, and mock providers |
+| 🏦 **Multi-Cloud Billing** | Import AWS, Alibaba Cloud, and mock billing. Alibaba Cloud service views can use supported subscription amortization alongside billed amounts. |
+| **Service Cost** | Review billed and service-period costs by service, deployment, or catalog hierarchy. Trace direct, shared, and eligible ACK allocations and inspect coverage gaps. |
 | 💰 **Cost Pools & Budgets** | Hierarchical resource pools with budget tracking and alerts |
 | 📊 **Cost Map** | Treemap, world map, unit economics, and budget matrix views |
 | 📈 **Forecasting** | 14-point linear regression 30-day spend projections |
@@ -68,7 +69,7 @@ The UI is fully bilingual — **English / 中文** — with a slate-and-teal des
 | 🪣 **Object Storage** | Bucket inventory, CMDB ownership, cost reconciliation and evidence-based duplicate analysis. [Inventory formats and allocation](docs/object-storage.md) |
 | 📤 **BI Export** | Recurring CSV/JSON exports of expenses, resources, and recommendations for external BI tools |
 | 🧮 **Cost Comparison** | Side-by-side period comparison by service, region, cloud, or pool |
-| ☸️ **Kubernetes** | Cluster cost sync, container rightsizing, and K8s objects (cluster/ns/node/workload/pod) modeled as CIs |
+| ☸️ **Kubernetes** | Collect cluster and workload inventory and usage. Rightsizing estimates use each cluster's owning organization currency, with separate totals when currencies differ. |
 
 ### CMDB — Infrastructure Asset Management
 
@@ -82,7 +83,7 @@ The UI is fully bilingual — **English / 中文** — with a slate-and-teal des
 | 📐 **Dynamic Groups** | Saved filters with on-demand execution |
 | 🛡️ **Compliance** | Baseline drift detection and compliance policy enforcement |
 | 🔄 **Drift Detection** | Capture CI baselines and detect configuration drift with old→new diffs |
-| 🔌 **Service Mapping** | Application/service to CI mapping for business context |
+| 🔌 **Service Mapping** | Link business services and deployments to CIs and inspect dependency, forwarding, and cost evidence. |
 | 🌍 **External CMDB** | Connect external CMDB systems (ServiceNow, REST, Jira) with CI discovery |
 
 ### AI & Intelligence
@@ -99,17 +100,17 @@ The UI is fully bilingual — **English / 中文** — with a slate-and-teal des
 
 | Feature | Description |
 |---------|-------------|
-| 🔐 **RBAC** | Multi-tenant orgs with 5 roles: owner, admin, finops, cmdb_editor, viewer |
+| 🔐 **Workspaces & RBAC** | A workspace groups organizations. Organization roles and explicit cloud-account permissions determine operational access and financial visibility. |
 | 🔑 **JWT Auth** | Access + refresh token pair (HS256) with Argon2id password hashing |
 | 📅 **Scheduler** | Background cloud sync, billing import, alert checks, webhook delivery |
 | 🔔 **Webhooks & Integrations** | Event-driven notifications with configurable retry; Slack etc. integration cards with test delivery |
-| 📚 **In-app Help Center** | Searchable bilingual guides, contextual help, and CMDB / FinOps data-flow explanations |
-| 🔎 **Data Flow** | Per-account CI linkage, billing freshness, unmatched costs and latest task status |
+| 📚 **In-app Help Center** | Searchable bilingual articles on workspace scopes, cloud billing, service cost, and Kubernetes rightsizing with context-sensitive links. |
+| 🔎 **Data Flow** | Check account-specific billing freshness, CI linkage, unmatched costs, and task status. |
 | 📖 **OpenAPI** | Auto-generated Swagger UI at `/swagger-ui/` |
 | 🐳 **Docker-first** | `docker compose up` and you're running |
 | 🌙 **Dark / Light Mode** | Persistent slate-and-teal themes, shared semantic colors, locally bundled styles and fonts |
 | ⌨️ **Keyboard Navigation** | ⌘/Ctrl+K search, ⌘/Ctrl+I Copilot, focus-managed dialogs, and a skip-to-content link |
-| 🌐 **Bilingual UI** | Full English / 中文 interface — every page, both themes, pre-auth screens included |
+| 🌐 **Bilingual UI** | English and Chinese interface and Help Center, with language controls on the console and sign-in screen. |
 
 ---
 
@@ -276,10 +277,7 @@ Full design: `docs/superpowers/specs/2026-09-10-list-pagination-design.md`.
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**Design decisions** are documented in [Architecture Decision Records](docs/adr/):
-- [ADR-001](docs/adr/ADR-001-modular-monolith.md) — Modular monolith over microservices
-- [ADR-002](docs/adr/ADR-002-postgresql-only.md) — PostgreSQL as the only data store
-- [ADR-003](docs/adr/ADR-003-rust-axum.md) — Rust + Axum for the API layer
+The modular monolith, PostgreSQL datastore, and Rust/Axum API are described in the [architecture design](docs/design.md#3-target-architecture).
 
 See [docs/design.md](docs/design.md) for the full architecture document.
 
@@ -365,16 +363,14 @@ See [`.env.example`](.env.example) for the complete reference with defaults.
 
 | Document | What's inside |
 |----------|---------------|
-| [Quickstart](docs/quickstart.md) | From clone to running platform — Docker or dev setup, verification, first tour |
-| [User Guide](docs/user-guide.md) | Page-by-page walkthrough of all 50+ pages — the best place to start |
-| [System Keyboard Shortcuts](docs/user-guide.md#system-keyboard-shortcuts) | Search, Copilot, Escape, focus navigation, and panel resizing on macOS, Windows, and Linux |
-| [Frontend Design System](CONTRIBUTING.md#frontend-design-system) | Theme tokens, shared components, responsive tables, accessibility, and validation |
-| [Architecture Design](docs/design.md) | Full technical design: data model, modules, scheduler |
-| [ADR Index](docs/adr/) | Architecture Decision Records (modular monolith, PostgreSQL-only, Rust/Axum, ...) |
-| [API Examples](docs/api-examples.md) | Copy-paste `curl` recipes for common workflows |
-| [Production Checklist](docs/production-checklist.md) | Hardening steps before going live |
-| [Backup & Restore](docs/backup-restore.md) | Database backup strategy |
-| [CI/CD](docs/ci-cd.md) | Pipeline setup |
+| [Quickstart](docs/quickstart.md) | Start the stack, verify it, and take a first tour |
+| [User Guide](docs/user-guide.md) | Workspaces, cloud accounts, cost and asset workflows, and troubleshooting |
+| [Alibaba Cloud Account Permissions (中文)](docs/aliyun-account-permissions.md) | Set up RAM, billing, and ACK access and verify each collection path |
+| [Product & Architecture Review](docs/product-architecture-review.md) | Current behavior, implementation boundaries, and remaining product gaps |
+| [System Keyboard Shortcuts](docs/user-guide.md#system-keyboard-shortcuts) | Search, Copilot, focus navigation, and panel resizing |
+| [Frontend Design System](CONTRIBUTING.md#frontend-design-system) | Theme tokens, shared components, tables, and accessibility |
+| [Architecture Design](docs/design.md) | Data model, modules, scheduler, and API layout |
+| [Contributing and Testing](CONTRIBUTING.md#testing) | Backend, frontend, API smoke, and browser E2E checks |
 
 Once running, interactive API docs are available at:
 
