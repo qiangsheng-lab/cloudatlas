@@ -103,33 +103,33 @@ function StatusBadge({ status }: { status: BudgetRow['status'] }) {
 function TreemapCell(props: {
   x?: number; y?: number; width?: number; height?: number
   name?: string; value?: number; depth?: number; index?: number
+  children?: unknown[]
   isDark?: boolean
   currency: string
 }) {
-  const { x = 0, y = 0, width = 0, height = 0, name = '', value = 0, depth = 0, index = 0, isDark = true, currency } = props
-  if (width < 30 || height < 20) return null
+  const { x = 0, y = 0, width = 0, height = 0, name = '', value = 0, depth = 0, index = 0, children, isDark = true, currency } = props
+  // Parent nodes share their origin with the first child, so only label leaves.
+  if (depth === 0 || children?.length || width < 30 || height < 20) return null
   const color = TREEMAP_COLORS[index % TREEMAP_COLORS.length]
   const cellStroke = 'rgb(var(--surface))'
-  const labelFill = 'rgb(var(--text-primary))'
-  const subLabelFill = 'rgb(var(--text-secondary))'
+  const amount = fmtMoney(value, currency)
   return (
     <g>
+      <title>{name}: {amount}</title>
       <rect
         x={x + 1} y={y + 1} width={width - 2} height={height - 2}
         rx={4}
         style={{ fill: color, fillOpacity: isDark ? 0.22 : depth === 1 ? 0.16 : 0.1, stroke: cellStroke, strokeWidth: 2 }}
       />
       {width > 60 && height > 30 && (
-        <>
-          <text x={x + 8} y={y + 18} fill={labelFill} fontSize={11} fontWeight={600} textAnchor="start">
-            {name.length > 18 ? name.slice(0, 16) + '…' : name}
-          </text>
-          {height > 44 && (
-            <text x={x + 8} y={y + 32} fill={subLabelFill} fontSize={10} textAnchor="start">
-              {fmtMoney(value, currency)}
-            </text>
-          )}
-        </>
+        <foreignObject x={x + 8} y={y + 6} width={width - 16} height={height - 12} pointerEvents="none">
+          <div className="min-w-0">
+            <p className="truncate text-[11px] font-semibold leading-4 text-primary">{name}</p>
+            {height > 44 && (
+              <p className="truncate text-[10px] leading-[14px] text-secondary">{amount}</p>
+            )}
+          </div>
+        </foreignObject>
       )}
     </g>
   )
