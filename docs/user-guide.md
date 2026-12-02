@@ -196,7 +196,7 @@ Open the invitation link and sign in with the invited email address. CloudAtlas 
 
 Workspace membership opens the directory. Business topology, read-only collection status, and expense reporting each use their applicable grants. For example, you can see a cloud connection and its discovery status on **Data Flow** while its cost fields show **Expense read access required**. Ask a workspace access administrator for the cloud account's expense read access when you need to report on it.
 
-Pages such as **Cost Explorer**, **Object Storage**, **Data Flow**, and **K8s Rightsizing** have workspace views. For organization-level settings and writes, choose the owning organization on pages that show **Resource scope for this operation**. For data with several currencies, first confirm the account, selected currency and date range on the report.
+Pages such as **Cost Explorer**, **Cost Map**, **Object Storage**, **Data Flow**, and **K8s Rightsizing** have workspace views. For organization-level settings and writes, choose the owning organization on pages that show **Resource scope for this operation**. For data with several currencies, first confirm the account, selected currency and date range on the report.
 
 ---
 
@@ -389,7 +389,7 @@ The **Cost Explorer** (sidebar: "Cost Explorer") is the primary tool for analyzi
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | Cost totals and expense rows for the selected period |
+| **Overview** | Cost totals, previous-period comparison, daily trend, expense breakdown and rows for the selected scope |
 | **By Service** | Breakdown of provider bill lines by cloud service, such as EC2, RDS or ECS |
 | **By Region** | Spend grouped by cloud region |
 | **By Cloud** | Spend per cloud provider (AWS, Alibaba, etc.) |
@@ -403,25 +403,25 @@ The **Cost Explorer** (sidebar: "Cost Explorer") is the primary tool for analyzi
 
 **Using filters**
 
-1. Select **7d**, **30d**, **90d**, or **MTD** and check the dates shown above the report.
-2. Set the cloud account, resource type and region filters. In a linked workspace, **All Cloud Accounts** covers the accounts you can read in the selected reporting currency. When several currencies are available, use **Reporting currency** to view each currency separately. Selecting one account uses that account's reporting currency.
-3. Read the totals, period comparison, charts and CSV export in that scope. Click a resource row to see cost history for its source account and resource ID.
+1. Select **7d**, **30d**, **90d**, or **MTD**. To set your own range, open the date control, enter a start and end date, and apply. Press Escape or choose Cancel to leave the current range in place.
+2. Set the cloud account, cloud service, region or resource type and use resource search to narrow the report. Remove a filter with its chip, or reset the filters together. In a linked workspace, **All Cloud Accounts** covers the accounts you can read in the selected reporting currency. When several currencies are available, use **Reporting currency** to view each currency separately. Selecting one account uses that account's reporting currency.
+3. Read the overview, period comparison, charts and CSV export in that scope. Click a resource row to see cost history for its source account and resource ID.
 4. To review recognized costs for an application, open the [service Cost view](#92-services). Cost Explorer **By Service** groups provider bill rows by cloud product. The CMDB service view attributes costs to linked configuration items.
 
 A failed report shows an error. Check [Data Flow](#in-app-help-center-and-data-flow) for the selected account's latest import if the report has no rows.
 
 ### 7.2 Cost Map
 
-The **Cost Map** provides four visual views of your cloud spend:
+The **Cost Map** provides four views of your cloud spend. In a linked workspace, **World Map**, **Treemap** and **Unit Economics** query expenses for cloud accounts you have permission to read. Select a cloud account to view its reporting currency, or choose a reporting currency when several are available across all permitted accounts. Use the date presets to apply the same period across these three views.
 
 | Tab | What it shows |
 |---|---|
 | **World Map** | 2D map, cloud provider and region filters, region details, provider chart, and region breakdown |
 | **Treemap** | Hierarchical spending breakdown by any dimension (cloud, service, region, pool, resource type); drill-down with breadcrumb navigation; clickable top-nodes table |
 | **Unit Economics** | Per-resource-type metrics: count, total cost, daily average, cost per resource, % of total; bar chart and table |
-| **Budget Matrix** | Actual spend against each budget in its calendar period and currency, with utilization and status |
+| **Budget Matrix** | Actual spend against each budget in its calendar period and currency, with utilization and status. When the workspace has several eligible organizations, select the organization on this tab. |
 
-In **World Map**, select a cloud provider and region to narrow the map, provider chart, and region breakdown. Choose a map marker or a table row to open **Region details**. Entries without coordinates remain available in the breakdown.
+In **World Map**, select a cloud provider and region to narrow the map, provider chart and region breakdown. Choose a map marker or a table row to open **Region details**, including the cost and resource count. Use the region filter or the table to distinguish nearby markers. Provider and region code together identify the location. Global charges, billing areas and unrecognized regions remain in the breakdown and total when they have no map point.
 
 **Using the Treemap:**
 
@@ -657,6 +657,8 @@ Open **Resource Management → K8s Rightsizing** for CPU and memory recommendati
 3. Read each estimate in the cluster's owning organization currency. If the selection spans several currencies, the page shows a separate total for each currency.
 4. **Pending assessment** means more CPU and memory samples are needed. **Pending conversion** means a workload has a monetary estimate but needs the owning organization's rate from USD to its configured currency. Partial totals are labeled as converted amounts. A user with permission to edit rates can open **Administration → Settings → Exchange Rates** for that organization, select **Save Rates**, then refresh Rightsizing.
 
+If the cluster shows a Pod metrics status, check it together with the last collection time. A forbidden response indicates missing Kubernetes RBAC for the configured credential. An unauthorized response calls for checking the credential. A missing or unavailable Metrics API calls for checking metrics-server, connectivity and API registration. An empty result calls for checking whether the target Pods have a sample. A recent successful check can coexist with workloads that still have insufficient observations. The [Alibaba Cloud permissions guide](aliyun-account-permissions.md#ack-的授权与指标) includes read-only collection roles and commands for checking them.
+
 Use Rightsizing to assess potential savings. Use the [service Cost view](#92-services) to inspect allocations from imported ACK management and ECS worker charges.
 
 ### 8.6 Archive
@@ -762,7 +764,9 @@ Lifecycle transitions are recorded in the CI audit log with timestamp, actor, an
 
 ### 9.2 Services
 
-In a linked workspace, open **Asset Inventory → Services** to find a business, application, or logical service. Select a service to inspect its deployments and CI dependencies. **Manage catalog** opens the organization-backed catalog and **Manage deployments** opens its topology for users with operation access. Select the owning organization when the console asks for an operation scope.
+In a linked workspace, open **Asset Inventory → Services** to find a business, application, or logical service. Select a service to inspect its deployments and CI dependencies. **Manage catalog** opens the organization-backed catalog. **Browse dependency topology** opens the topology for users with operation access. After selecting a product in the directory, **View product dependencies** opens its configured forwarding view. Select the owning organization when the console asks for an operation scope.
+
+When a service has an **Internal gateway path**, select a segment to check its entry point and evidence. A declared cross-region route can show the source service, source gateway, destination gateway and target service in sequence. The forwarding segment shows both bound entry points and the recorded evidence. The diagram can identify the destination region even when the target deployment or a request trace has yet to be recorded.
 
 Open a service or deployment in the management topology and choose **Cost**. The deployment detail panel also shows its cost summary. For a standalone organization, open **New Service** on the Services list, enter the details, then click **Create Service**. Open the service and use **Add CI** to link an asset. For either operating mode, check the service or deployment's CI list before interpreting its cost.
 
@@ -1494,7 +1498,7 @@ curl "http://localhost:8080/api/v1/organizations/$ORG" \
 | **Organizations** | `GET /api/v1/organizations/:id` · `GET /api/v1/organizations/:id/members` |
 | **Cloud Accounts** | `GET /api/v1/orgs/:id/cloud-accounts` · `POST /api/v1/orgs/:id/cloud-accounts` |
 | **Expenses** | `GET /api/v1/orgs/:id/expenses` · `GET /api/v1/orgs/:id/expenses/summary` |
-| **Cost Map** | `GET /api/v1/orgs/:id/expenses/cost-map` · `GET /api/v1/orgs/:id/expenses/unit-economics` · `GET /api/v1/orgs/:id/expenses/region-expenses` |
+| **Cost Map** | `GET /api/v1/workspaces/:id/expenses/region-expenses`, `/cost-map` and `/unit-economics` for authorized workspace expenses. A standalone organization provides the equivalent routes under `/api/v1/orgs/:id/expenses`. Budget Matrix uses `GET /api/v1/orgs/:id/pools/budget-matrix`. |
 | **Showback** | `GET /api/v1/orgs/:id/showback` |
 | **Pools** | `GET /api/v1/orgs/:id/pools` · `POST /api/v1/orgs/:id/pools` · `PUT /api/v1/orgs/:id/pools/:pid/move` |
 | **Budget Matrix** | `GET /api/v1/orgs/:id/pools/budget-matrix` |
