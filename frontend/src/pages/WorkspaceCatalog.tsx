@@ -55,7 +55,7 @@ export function WorkspaceCatalog({ org, openDeployment }: {
         case 'entry': {
           const bodies = {
             teams: { name: name.trim() },
-            products: { name: name.trim(), code: code.trim(), team_id: team },
+            products: { name: name.trim(), code: code.trim(), team_id: team || null },
             applications: { name: name.trim(), code: code.trim(), product_id: product },
             services: {
               name: name.trim(), code: code.trim() || null, application_id: application || null, service_class: serviceClass,
@@ -118,7 +118,7 @@ export function WorkspaceCatalog({ org, openDeployment }: {
     : editor?.kind === 'map' ? t('catalog.assignDeployment')
     : editor?.kind === 'bind' ? t('catalog.bind')
     : editor?.kind === 'entry' ? t(catalogLabels[editor.level][editor.value ? 'edit' : 'new']) : ''
-  const missingValue = level && (!name.trim() || (level === 'products' && (!code.trim() || !team))
+  const missingValue = level && (!name.trim() || (level === 'products' && !code.trim())
     || (level === 'applications' && (!code.trim() || !product)))
   const disabled = mutation.isPending || Boolean(missingValue) || (editor?.kind === 'bind' && !ci) || (editor?.kind === 'map' && !service)
 
@@ -170,7 +170,7 @@ export function WorkspaceCatalog({ org, openDeployment }: {
           {level === 'services' && !application && <Input label={t('catalog.system')} id="catalog-system" name="system_name" className="w-full" maxLength={160}
             value={system} onChange={e => setSystem(e.target.value)} />}
           {(level === 'products' || (level === 'services' && !application)) && <SelectField
-            label={t('catalog.department')} id="catalog-team" name="team_id" required={level === 'products' ? true : undefined} value={team} onValueChange={setTeam}
+            label={t('catalog.department')} id="catalog-team" name="team_id" value={team} onValueChange={setTeam}
             items={[{ value: '', label: t('catalog.unassignedTeam') }, ...teams.map(item => ({ value: item.id, label: item.name }))]} />}
           {editor.kind === 'bind' && <>
             <SelectField label={t('ws.deployments')} id="catalog-deployment" name="deployment_id"

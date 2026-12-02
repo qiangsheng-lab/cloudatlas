@@ -8,10 +8,11 @@ import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { NativeDialog } from '../../components/shared/NativeDialog'
 import api from '../../lib/api'
-import { fmtMoney } from '../../lib/format'
+import { bucketBillAmount } from '../../lib/objectStorage'
 import type { Organization } from '../../types'
 import { useOrgStore } from '../../store/orgStore'
 import { Bills } from './Billing'
+import { ResourceTeam } from '../resources/attribution'
 import { FindingsPanel } from './Inventory'
 import { bytes, failure, type Detail, type Period } from './types'
 
@@ -226,7 +227,7 @@ function Allocation({
           {bucket.service_costs.map((s) => (
             <div key={s.service_id}>
               <dt>{s.service_name}</dt>
-              <dd>{fmtMoney(s.cost, currency)}</dd>
+              <dd>{bucketBillAmount(s.cost, currency)}</dd>
             </div>
           ))}
         </dl>
@@ -312,7 +313,7 @@ export function BucketDetails({
   })
   const b = query.data
   const localOrg = workspace ? organizations.find(o => o.id === b?.local_org) : org
-  const money = (v: number | null) => (v === null ? t('storage.noBillingShort') : fmtMoney(v, currency))
+  const money = (v: number | null) => (v === null ? t('storage.noBillingShort') : bucketBillAmount(v, currency))
   return (
     <NativeDialog className="justify-end" label={b?.name || t('storage.bucket')} onClose={close}>
       <div className="drawer-panel storage-drawer">
@@ -346,6 +347,10 @@ export function BucketDetails({
               </div>
               {tab === 'asset' && (
                 <div className="storage-detail-stack">
+                  <section>
+                    <h4>{t('storage.team')}</h4>
+                    <ResourceTeam asset={b} detail bucket />
+                  </section>
                   <Ownership org={localOrg} bucket={b} writable={!!localOrg && (b.can_bind ?? canBind)} />
                   <section>
                     <h4>{t('storage.identifiers')}</h4>

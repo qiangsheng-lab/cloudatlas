@@ -80,6 +80,19 @@ it('creates a product under the selected department and allows its application t
   expect(api.put).toHaveBeenCalledWith('/orgs/env/catalog/applications/a1', { product_id: 'p2', name: 'Billing', code: 'FIN' })
 })
 
+it('allows a product to be recorded before a department is assigned', async () => {
+  show()
+  await userEvent.click(await screen.findByText('Products (2)'))
+  await userEvent.click(screen.getByRole('button', { name: 'New product' }))
+  const dialog = within(screen.getByRole('dialog'))
+  await userEvent.type(dialog.getByLabelText('Name'), 'New Ledger')
+  await userEvent.type(dialog.getByRole('textbox', { name: /^Code/ }), 'NEW')
+  await userEvent.click(dialog.getByRole('button', { name: 'Save' }))
+  expect(api.post).toHaveBeenCalledWith('/orgs/env/catalog/products', {
+    name: 'New Ledger', code: 'NEW', team_id: null,
+  })
+})
+
 it('supports legacy catalog responses and keeps the service ID and deployment links when assigning an application', async () => {
   const legacy = { id: 'dns', name: 'ACK CoreDNS', team_id: 't1', system_name: 'ACK' }
   const { unmount } = show({ ...catalog, applications: undefined, products: undefined, services: [legacy] })

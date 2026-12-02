@@ -306,7 +306,8 @@ function ImportPanel({scope:orgId,workspace,initialAccount=''}:{scope?:string;wo
             ) : job.status === 'cancelled' ? (
               t('jobs.cancelled')
             ) : (
-              job.issue ? t('collection.issue.'+job.issue) : job.error_message ?? t(job.status === 'partial' ? 'jobs.status.partial' : 'billingImport.importFailed')
+              job.result?.oss_split_incomplete ? t('storage.partialSplitImport') :
+                job.issue ? t('collection.issue.'+job.issue) : job.error_message ?? t(job.status === 'partial' ? 'jobs.status.partial' : 'billingImport.importFailed')
             )}
           </div>
         )}
