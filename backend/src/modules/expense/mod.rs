@@ -4,5 +4,6 @@ pub mod dto;
 pub mod handlers;
 pub mod models;
 pub mod pool_handlers;
+mod regions;
 pub mod reporting;
 pub mod settlement;

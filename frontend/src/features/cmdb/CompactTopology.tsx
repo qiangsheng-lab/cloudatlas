@@ -2,6 +2,7 @@ import { CornerDownRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { NodeLabel } from './RelationshipIndex'
 import type { Diagram, DiagramEdge } from './topologyTypes'
+import './overview.css'
 
 // On a narrow screen, repeat endpoints by source so the complete map stays readable at normal text size.
 export function CompactTopology({ diagram, selected, onPick, label }: { diagram: Diagram; selected?: string; onPick: (id: string) => void; label?: string }) {

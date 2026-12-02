@@ -14,6 +14,8 @@ mod business_enums;
 mod business_views;
 #[path = "support/catalog_blueprints.rs"]
 mod catalog_blueprints;
+#[path = "support/cost_map_regions.rs"]
+mod cost_map_regions;
 #[path = "support/dependency_perspective.rs"]
 mod dependency_perspective;
 #[path = "support/governance.rs"]

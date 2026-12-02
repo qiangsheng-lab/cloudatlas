@@ -1655,85 +1655,6 @@ pub async fn unit_economics(
 
 // ─── region_expenses ──────────────────────────────────────────────────────────
 
-/// Static geographic coordinates for well-known cloud provider regions.
-/// Keys match the `cloud_region` values stored in the expenses table.
-/// Returns (latitude, longitude, human-readable label).
-fn region_coords(region: &str) -> Option<(f64, f64, &'static str)> {
-    match region {
-        // AWS
-        "us-east-1" => Some((37.9268, -77.0177, "N. Virginia")),
-        "us-east-2" => Some((40.4173, -82.9071, "Ohio")),
-        "us-west-1" => Some((37.3382, -121.8863, "N. California")),
-        "us-west-2" => Some((45.5051, -122.6750, "Oregon")),
-        "ca-central-1" => Some((45.5017, -73.5673, "Canada Central")),
-        "eu-west-1" => Some((53.3498, -6.2603, "Ireland")),
-        "eu-west-2" => Some((51.5074, -0.1278, "London")),
-        "eu-west-3" => Some((48.8566, 2.3522, "Paris")),
-        "eu-central-1" => Some((50.1109, 8.6821, "Frankfurt")),
-        "eu-north-1" => Some((59.3293, 18.0686, "Stockholm")),
-        "eu-south-1" => Some((45.4654, 9.1859, "Milan")),
-        "ap-east-1" => Some((22.3193, 114.1694, "Hong Kong")),
-        "ap-northeast-1" => Some((35.6762, 139.6503, "Tokyo")),
-        "ap-northeast-2" => Some((37.5665, 126.9780, "Seoul")),
-        "ap-northeast-3" => Some((34.6937, 135.5023, "Osaka")),
-        "ap-southeast-1" => Some((1.3521, 103.8198, "Singapore")),
-        "ap-southeast-2" => Some((-33.8688, 151.2093, "Sydney")),
-        "ap-south-1" => Some((19.0760, 72.8777, "Mumbai")),
-        "ap-south-2" => Some((17.3850, 78.4867, "Hyderabad")),
-        "sa-east-1" => Some((-23.5505, -46.6333, "São Paulo")),
-        "me-south-1" => Some((26.0667, 50.5577, "Bahrain")),
-        "me-central-1" => Some((25.2048, 55.2708, "UAE")),
-        "af-south-1" => Some((-33.9249, 18.4241, "Cape Town")),
-        "us-gov-west-1" => Some((47.6062, -122.3321, "GovCloud West")),
-        "us-gov-east-1" => Some((38.9072, -77.0369, "GovCloud East")),
-        // Azure
-        "eastus" => Some((37.3719, -79.8164, "East US")),
-        "eastus2" => Some((36.6681, -78.3889, "East US 2")),
-        "westus" => Some((37.7837, -122.4089, "West US")),
-        "westus2" => Some((47.2330, -119.8520, "West US 2")),
-        "westus3" => Some((33.4484, -112.0740, "West US 3")),
-        "centralus" => Some((41.5908, -93.6208, "Central US")),
-        "northeurope" => Some((53.3478, -6.2597, "North Europe")),
-        "westeurope" => Some((52.3667, 4.9000, "West Europe")),
-        "uksouth" => Some((50.9410, -0.7990, "UK South")),
-        "ukwest" => Some((53.4270, -3.0840, "UK West")),
-        "francecentral" => Some((46.3772, 2.3730, "France Central")),
-        "germanywestcentral" => Some((50.1109, 8.6821, "Germany West Central")),
-        "swedencentral" => Some((60.6749, 17.1422, "Sweden Central")),
-        "eastasia" => Some((22.2670, 114.1880, "East Asia")),
-        "southeastasia" => Some((1.2834, 103.8607, "Southeast Asia")),
-        "japaneast" => Some((35.6762, 139.6503, "Japan East")),
-        "japanwest" => Some((34.6939, 135.5022, "Japan West")),
-        "australiaeast" => Some((-33.8688, 151.2093, "Australia East")),
-        "brazilsouth" => Some((-23.5505, -46.6333, "Brazil South")),
-        // GCP
-        "us-central1" => Some((41.2619, -95.8608, "Iowa")),
-        "us-east4" => Some((38.9072, -77.0369, "N. Virginia")),
-        "us-west1" => Some((45.5946, -121.1787, "Oregon")),
-        "us-west2" => Some((34.0522, -118.2437, "Los Angeles")),
-        "us-west3" => Some((40.7608, -111.8910, "Salt Lake City")),
-        "us-west4" => Some((36.1699, -115.1398, "Las Vegas")),
-        "northamerica-northeast1" => Some((45.5017, -73.5673, "Montréal")),
-        "northamerica-northeast2" => Some((43.6532, -79.3832, "Toronto")),
-        "europe-west1" => Some((50.4501, 3.8181, "Belgium")),
-        "europe-west2" => Some((51.5074, -0.1278, "London")),
-        "europe-west3" => Some((50.1109, 8.6821, "Frankfurt")),
-        "europe-west4" => Some((52.3667, 5.3833, "Netherlands")),
-        "europe-west6" => Some((47.3769, 8.5417, "Zürich")),
-        "europe-north1" => Some((60.5693, 27.1878, "Finland")),
-        "asia-east1" => Some((24.0518, 120.5161, "Taiwan")),
-        "asia-east2" => Some((22.3193, 114.1694, "Hong Kong")),
-        "asia-northeast1" => Some((35.6762, 139.6503, "Tokyo")),
-        "asia-northeast3" => Some((37.5665, 126.9780, "Seoul")),
-        "asia-south1" => Some((19.0760, 72.8777, "Mumbai")),
-        "asia-southeast1" => Some((1.3521, 103.8198, "Singapore")),
-        "asia-southeast2" => Some((-6.2146, 106.8451, "Jakarta")),
-        "australia-southeast1" => Some((-33.8688, 151.2093, "Sydney")),
-        "southamerica-east1" => Some((-23.5505, -46.6333, "São Paulo")),
-        _ => None,
-    }
-}
-
 /// GET /api/v1/orgs/{org_id}/expenses/region-expenses
 ///
 /// Returns cloud spend aggregated by region with geographic coordinates
@@ -1749,51 +1670,58 @@ pub async fn region_expenses(
     let (start_date, end_date) =
         resolve_date_range(q.start_date.as_deref(), q.end_date.as_deref())?;
 
-    let rows = sqlx::query(
-        r#"
-        SELECT
-            COALESCE(e.cloud_region, 'global')   AS region,
-            COALESCE(ca.provider::text, 'unknown') AS cloud_type,
-            COUNT(DISTINCT e.cloud_resource_id)  AS resource_count,
-            SUM(e.cost)::float8                  AS total_cost
-        FROM expenses e
-        LEFT JOIN cloud_accounts ca ON ca.id = e.cloud_account_id
-        WHERE e.organization_id = $1
-          AND e.currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id = $1), 'USD')
-          AND e.date >= $2
-          AND e.date <= $3
-        GROUP BY e.cloud_region, ca.provider
-        ORDER BY total_cost DESC
-        "#,
+    #[derive(sqlx::FromRow)]
+    struct Spend {
+        region: String,
+        cloud_type: String,
+        cdn_area: bool,
+        resource_count: i64,
+        total_cost: f64,
+    }
+    let area_codes: Vec<_> = super::regions::CDN_AREAS
+        .iter()
+        .map(|area| area.0)
+        .collect();
+    let rows = sqlx::query_as::<_, Spend>(
+        r#"WITH charges AS (
+            SELECT COALESCE(btrim(e.cloud_region), '') AS region,
+                   COALESCE(a.provider::text, 'unknown') AS cloud_type,
+                   COALESCE(a.provider::text = 'alibaba' AND upper(btrim(e.cloud_region)) = ANY($4)
+                     AND lower(btrim(e.service_name)) IN ('cdn', 'dcdn'), false) AS cdn_area,
+                   e.cloud_account_id, e.cloud_resource_id, e.cost
+            FROM expenses e
+            LEFT JOIN cloud_accounts a ON (a.organization_id, a.id) = (e.organization_id, e.cloud_account_id)
+            WHERE e.organization_id = $1 AND e.date BETWEEN $2 AND $3
+              AND e.currency = COALESCE((SELECT settings->>'currency' FROM organizations WHERE id=$1), 'USD')
+        )
+        SELECT region, cloud_type, cdn_area, COUNT(DISTINCT (cloud_account_id, cloud_resource_id)) AS resource_count,
+               SUM(cost)::float8 AS total_cost FROM charges
+        GROUP BY region, cloud_type, cdn_area ORDER BY total_cost DESC, cloud_type, region, cdn_area"#,
     )
     .bind(org_id)
     .bind(start_date)
     .bind(end_date)
+    .bind(area_codes)
     .fetch_all(&state.db)
     .await?;
 
-    let grand_total: f64 = rows
-        .iter()
-        .map(|r| r.try_get::<f64, _>("total_cost").unwrap_or(0.0))
-        .sum();
+    let grand_total: f64 = rows.iter().map(|r| r.total_cost).sum();
 
     let expenses: Vec<Value> = rows
         .iter()
         .map(|r| {
-            let region: String = r.try_get("region").unwrap_or_else(|_| "global".into());
-            let cloud_type: String = r.try_get("cloud_type").unwrap_or_else(|_| "unknown".into());
-            let cost: f64 = r.try_get("total_cost").unwrap_or(0.0);
-            let rc: i64 = r.try_get("resource_count").unwrap_or(0);
-            let (lat, lon, label) = region_coords(&region)
-                .unwrap_or((0.0, 0.0, "Unknown"));
+            let cost = r.total_cost;
+            let location = super::regions::locate(&r.cloud_type, &r.region, r.cdn_area);
             json!({
-                "region":         region,
-                "cloud_type":     cloud_type,
+                "region":         r.region,
+                "cloud_type":     r.cloud_type,
                 "total_cost":     (cost * 100.0).round() / 100.0,
-                "resource_count": rc,
+                "resource_count": r.resource_count,
                 "pct":            if grand_total > 0.0 { (cost / grand_total * 1000.0).round() / 10.0 } else { 0.0 },
-                "coordinates":    { "lat": lat, "lon": lon },
-                "label":          label,
+                "coordinates":    location.coordinates,
+                "location_kind":  location.location_kind,
+                "label":          location.label,
+                "label_zh":       location.label_zh,
             })
         })
         .collect();

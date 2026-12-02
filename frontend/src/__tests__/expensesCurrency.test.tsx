@@ -148,4 +148,45 @@ describe('Expenses currency', () => {
     expect(screen.queryByText('Original line')).not.toBeInTheDocument()
   })
 
+  it('restores the previous-period chart and filters the charge list by a ranked account', async () => {
+    const workspace = { id: 'workspace', name: 'Business', visibilityRevision: 'v1' }
+    const base = '/workspaces/workspace/expenses'
+    vi.mocked(api.get).mockImplementation(async url => {
+      if (url.endsWith('/expense-accounts')) {
+        return { data: { data: [{ id: 'prod', name: 'Production', currency: 'CNY' }] } }
+      }
+      if (url.includes('/by-service?')) return { data: { data: [{ service_name: 'oss', cost: 22 }] } }
+      if (url.includes('/by-cloud?')) return { data: { data: [{ cloud_account_id: 'prod', account_name: 'Production', cost: 22 }] } }
+      if (url.includes('/summary?')) return { data: { data: { total_cost: 22 } } }
+      if (url.includes('/trend?')) {
+        return { data: { data: [{ date: url.includes('2026-09-24') ? '2026-09-24' : '2026-10-01', cost: 22 }] } }
+      }
+      return { data: { data: { services: ['oss'], types: [], regions: [] } } }
+    })
+    vi.mocked(paginatedGet).mockResolvedValue({ data: [], meta: { total: 0, page: 1, per_page: 50, total_pages: 0 } })
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <FinancialWorkspaceContext.Provider value={workspace}>
+        <MemoryRouter initialEntries={['/expenses?start_date=2026-10-01&end_date=2026-10-07']}><Expenses /></MemoryRouter>
+      </FinancialWorkspaceContext.Provider>
+    </QueryClientProvider>)
+
+    const comparison = await screen.findByRole('button', { name: 'Previous period' })
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(
+      base + '/trend?start_date=2026-09-24&end_date=2026-09-30',
+      expect.objectContaining({ params: expect.objectContaining({ currency: 'CNY' }) }),
+    ))
+    expect(comparison).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(comparison)
+    expect(comparison).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Week' }))
+    expect(screen.getByRole('button', { name: 'Week' })).toHaveAttribute('aria-pressed', 'true')
+
+    const breakdown = screen.getByRole('region', { name: 'Spend breakdown' })
+    await chooseOption(within(breakdown).getByRole('combobox', { name: 'Breakdown dimension' }), 'Cloud account')
+    fireEvent.click(await within(breakdown).findByRole('button', { name: 'Filter by Production' }))
+    await waitFor(() => expect(paginatedGet).toHaveBeenLastCalledWith(base, expect.objectContaining({
+      cloud_account_id: 'prod', currency: 'CNY', page: 1, start_date: '2026-10-01', end_date: '2026-10-07',
+    }), expect.any(AbortSignal)))
+  })
+
 })

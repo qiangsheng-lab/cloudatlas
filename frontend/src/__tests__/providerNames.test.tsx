@@ -73,6 +73,10 @@ describe('cloud provider names', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><CostMap /></QueryClientProvider>)
     expect(within(await screen.findByRole('list')).getByText('阿里云')).toBeVisible()
+    expect(screen.getByRole('button', { name: '7 天' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '本月至今' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: '云厂商' })).toHaveTextContent(/^全部$/)
+    expect(screen.getByRole('combobox', { name: '区域' })).toHaveTextContent(/^全部$/)
     expect(screen.queryByText('ALIBABA')).toBeNull()
     await userEvent.click(screen.getByRole('tab', { name: '矩形树图' }))
     await chooseOption(screen.getByRole('combobox', { name: '分组依据' }), '云厂商')
@@ -83,4 +87,42 @@ describe('cloud provider names', () => {
     await act(async () => { await i18n.changeLanguage('en') })
     expect(await screen.findByText('Cloud provider: Alibaba Cloud')).toBeVisible()
   })
+})
+
+it('retains the cost map report during a date refresh within the same access scope', async () => {
+  const org = { id: 'map-refresh', name: 'Example', slug: 'example' }
+  useOrgStore.setState({ currentOrg: org, organizations: [org] })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({ type: 'Topology', arcs: [], objects: { countries: { type: 'GeometryCollection', geometries: [] } } }),
+  }))
+  const report = (region: string) => ({ data: {
+    total_cost: 10, start_date: '2026-11-01', end_date: '2026-11-07',
+    expenses: [{ cloud_type: 'AWS', region, label: 'Example region', total_cost: 10, resource_count: 1, pct: 100, coordinates: null }],
+  } })
+  let completeRange: (value: ReturnType<typeof report>) => void = () => {}
+  let completeAccess: (value: ReturnType<typeof report>) => void = () => {}
+  const rangeRequest = new Promise<ReturnType<typeof report>>(resolve => { completeRange = resolve })
+  const accessRequest = new Promise<ReturnType<typeof report>>(resolve => { completeAccess = resolve })
+  vi.mocked(api.get).mockResolvedValueOnce(report('initial-region'))
+    .mockReturnValueOnce(rangeRequest).mockReturnValueOnce(accessRequest)
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const accessKey = ['cmdb-visibility', org.id]
+  client.setQueryData(accessKey, { data: 'initial', meta: { access_revision: 'reader' } })
+  render(<QueryClientProvider client={client}><CostMap /></QueryClientProvider>)
+  await screen.findByRole('cell', { name: 'initial-region' })
+
+  const date = screen.getByRole('button', { name: '7d' })
+  await userEvent.click(date)
+  expect(await screen.findByText('Updating results…')).toBeVisible()
+  expect(screen.getByText('initial-region').closest('[aria-busy="true"]')).toBeInTheDocument()
+  expect(date).toBeEnabled()
+  await act(async () => completeRange(report('new-range')))
+  expect(await screen.findByRole('cell', { name: 'new-range' })).toBeVisible()
+
+  act(() => client.setQueryData(accessKey, { data: 'changed', meta: { access_revision: 'limited' } }))
+  await waitFor(() => expect(screen.queryByText('new-range')).not.toBeInTheDocument())
+  expect(screen.queryByText('Updating results…')).not.toBeInTheDocument()
+  await act(async () => completeAccess(report('limited-region')))
+  expect(await screen.findByRole('cell', { name: 'limited-region' })).toBeVisible()
 })

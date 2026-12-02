@@ -22,18 +22,15 @@ import worldGeographyUrl from 'world-atlas/countries-110m.json?url'
 import api from '../lib/api'
 import { billingDateRange } from '../lib/billingDates'
 import { fmtMoney, useOrgCurrency } from '../lib/format'
+import { retainQueryData } from '../lib/retainQueryData'
 import { ReportQueryState } from '../components/shared/ReportQueryState'
+import { visibilityOptions } from '../features/cmdb/useVisibilityRevision'
 import { RegionMap } from '../features/cost-map/RegionMap'
 import { hasMapLocation, locationLabel, regionKey, type RegionExpense, type WorldGeography } from '../features/cost-map/regions'
 import { useOrgStore } from '../store/orgStore'
 import { useThemeStore } from '../store/themeStore'
 
-const DATE_RANGES = [
-  { label: '7d', days: 7 },
-  { label: '30d', days: 30 },
-  { label: '90d', days: 90 },
-  { label: 'MTD', days: null },
-]
+const DATE_RANGES = [7, 30, 90, null]
 
 const TREEMAP_COLORS = chartPalette
 
@@ -142,6 +139,9 @@ export default function CostMap() {
   const { currentOrg } = useOrgStore()
   const orgId = currentOrg?.id
   const currency = useOrgCurrency()
+  // Layout requests the visibility revision for the active organization.
+  const visibility = useQuery({ ...visibilityOptions(orgId), enabled: false })
+  const reportScope = [orgId, visibility.data?.meta?.access_revision, currency]
   const formatCost = (amount: number) => fmtMoney(amount, currency)
   const { theme } = useThemeStore()
   const isDark = theme === 'dark'
@@ -178,12 +178,14 @@ export default function CostMap() {
   const [secondaryDim, setSecondaryDim] = useState('')
   const [drillFilter, setDrillFilter] = useState<{ dim: string; val: string } | null>(null)
 
-  const { startDate, endDate } = billingDateRange(DATE_RANGES[activeRange].days)
+  const { startDate, endDate } = billingDateRange(DATE_RANGES[activeRange])
 
   // ── Region Expenses (world map tab) ─────────────────────────────────────────
 
+  const regionScope = ['region-expenses', ...reportScope]
   const regionQuery = useQuery({
-    queryKey: ['region-expenses', orgId, startDate, endDate],
+    queryKey: [...regionScope, startDate, endDate],
+    placeholderData: retainQueryData(regionScope),
     enabled: !!orgId && activeTab === 'World Map',
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<RegionExpensesResponse>(`/orgs/${orgId}/expenses/region-expenses`, {
@@ -212,8 +214,10 @@ export default function CostMap() {
 
   // ── Cost Map (treemap tab) ───────────────────────────────────────────────────
 
+  const treemapScope = ['cost-map', ...reportScope]
   const costMapQuery = useQuery({
-    queryKey: ['cost-map', orgId, startDate, endDate, primaryDim, secondaryDim, drillFilter],
+    queryKey: [...treemapScope, startDate, endDate, primaryDim, secondaryDim, drillFilter],
+    placeholderData: retainQueryData(treemapScope),
     enabled: !!orgId && activeTab === 'Treemap',
     queryFn: async ({ signal }) => {
       const params: Record<string, string> = {
@@ -234,8 +238,10 @@ export default function CostMap() {
 
   // ── Unit Economics ───────────────────────────────────────────────────────────
 
+  const unitEconomicsScope = ['unit-economics', ...reportScope]
   const unitEconQuery = useQuery({
-    queryKey: ['unit-economics', orgId, startDate, endDate],
+    queryKey: [...unitEconomicsScope, startDate, endDate],
+    placeholderData: retainQueryData(unitEconomicsScope),
     enabled: !!orgId && activeTab === 'Unit Economics',
     queryFn: async ({ signal }) => {
       const { data: res } = await api.get<{ data: UnitEcon[]; total_cost: number }>(`/orgs/${orgId}/expenses/unit-economics`, {
@@ -300,13 +306,16 @@ export default function CostMap() {
   function dimensionLabel(dim: string, value: string) {
     if (dim === 'cloud') return providerLabel(value, t)
     if (dim === 'service') return cloudServiceLabel(value)
+    if (dim === 'resource_type') return t(`resType.${value}`, { defaultValue: value })
     return value
   }
 
+  const displayedPrimaryDim = costMapData?.dims.primary ?? primaryDim
+  const displayedSecondaryDim = costMapData?.dims.secondary ?? ''
   const treemapNodes = (costMapData?.nodes ?? []).map((n, i) => ({
-    name: dimensionLabel(primaryDim, n.label),
+    name: dimensionLabel(displayedPrimaryDim, n.label),
     value: n.cost,
-    children: n.children?.map((c, j) => ({ name: dimensionLabel(secondaryDim, c.label), value: c.cost, index: j })),
+    children: n.children?.map((c, j) => ({ name: dimensionLabel(displayedSecondaryDim, c.label), value: c.cost, index: j })),
     index: i,
   }))
 
@@ -323,13 +332,13 @@ export default function CostMap() {
 
         {/* Date range */}
         <div className="segmented-control ml-auto" role="group" aria-label={t('expenses.dateRange')}>
-          {DATE_RANGES.map((r, i) => (
-            <button aria-pressed={activeRange === i}
-              key={r.label}
+          {DATE_RANGES.map((days, i) => (
+            <button type="button" aria-pressed={activeRange === i}
+              key={days ?? 'mtd'}
               onClick={() => setActiveRange(i)}
               className="segment"
             >
-              {r.label}
+              {days === null ? t('common.monthToDateShort') : t('common.daysShort', { count: days })}
             </button>
           ))}
         </div>
@@ -370,7 +379,7 @@ export default function CostMap() {
         {/* ── World Map ───────────────────────────────────────────────────── */}
         {activeTab === 'World Map' && (
           <div className="space-y-6">
-            <ReportQueryState query={regionQuery}>
+            <ReportQueryState query={regionQuery} showUpdates>
               <>
                 <section className="panel space-y-4 p-4" aria-labelledby="cost-region-map-title">
                   <h2 className="panel-title" id="cost-region-map-title">{t('costMap.cloudRegionSpend')}</h2>
@@ -606,7 +615,7 @@ export default function CostMap() {
               )}
             </div>
 
-            <ReportQueryState query={costMapQuery}>{!costMapData || costMapData.nodes.length === 0 ? (
+            <ReportQueryState query={costMapQuery} showUpdates>{!costMapData || costMapData.nodes.length === 0 ? (
               <div className="flex items-center justify-center h-64 text-muted text-sm">{t('costMap.noData')}</div>
             ) : (
               <>
@@ -648,9 +657,9 @@ export default function CostMap() {
                         <Table.Row
                           key={n.key}
                           className="border-b border-edge/50 hover:bg-subtle/40 cursor-pointer transition-colors"
-                          onClick={() => setDrillFilter({ dim: primaryDim, val: n.key })}
+                          onClick={() => setDrillFilter({ dim: displayedPrimaryDim, val: n.key })}
                         >
-                          <Table.Cell className="px-5 py-3 text-primary">{dimensionLabel(primaryDim, n.label)}</Table.Cell>
+                          <Table.Cell className="px-5 py-3 text-primary">{dimensionLabel(displayedPrimaryDim, n.label)}</Table.Cell>
                           <Table.Cell className="px-5 py-3 text-right text-secondary">{n.resource_count}</Table.Cell>
                           <Table.Cell className="px-5 py-3 text-right font-semibold text-primary">
                             {formatCost(n.cost)}
@@ -679,7 +688,7 @@ export default function CostMap() {
         {/* ── Unit Economics ───────────────────────────────────────────────── */}
         {activeTab === 'Unit Economics' && (
           <div className="space-y-4">
-            <ReportQueryState query={unitEconQuery}>{!unitEcon || unitEcon.data.length === 0 ? (
+            <ReportQueryState query={unitEconQuery} showUpdates>{!unitEcon || unitEcon.data.length === 0 ? (
               <div className="flex items-center justify-center h-64 text-muted text-sm">{t('costMap.noData')}</div>
             ) : (
               <>
@@ -688,11 +697,13 @@ export default function CostMap() {
                   <p className="text-sm font-semibold text-secondary mb-4">{t('costMap.totalCostByType')}</p>
                   <ResponsiveContainer width="100%" height={220}>
                     <BarChart data={unitEcon.data} margin={{ left: 8, right: 16 }}>
-                      <XAxis {...chartAxis} dataKey="resource_type" tick={chartAxis.tick} />
+                      <XAxis {...chartAxis} dataKey="resource_type" tick={chartAxis.tick}
+                        tickFormatter={(value: string) => dimensionLabel('resource_type', value)} />
                       <YAxis {...chartAxis} width={92} tick={chartAxis.tick} tickFormatter={formatCost} />
                       <Tooltip
                         contentStyle={chartTooltipStyle}
                         formatter={(v: number) => [formatCost(v), t('resources.colTotalCost')]}
+                        labelFormatter={(value) => dimensionLabel('resource_type', String(value))}
                       />
                       <Bar isAnimationActive={false} maxBarSize={32} dataKey="total_cost" radius={[4, 4, 0, 0]}>
                         {unitEcon.data.map((_, i) => (
@@ -728,7 +739,7 @@ export default function CostMap() {
                                 className="inline-block w-2.5 h-2.5 rounded-sm flex-shrink-0"
                                 style={{ background: TREEMAP_COLORS[i % TREEMAP_COLORS.length] }}
                               />
-                              <span className="text-primary">{row.resource_type}</span>
+                              <span className="text-primary">{dimensionLabel('resource_type', row.resource_type)}</span>
                             </Table.Cell>
                             <Table.Cell className="px-5 py-3 text-right text-secondary">{row.resource_count}</Table.Cell>
                             <Table.Cell className="px-5 py-3 text-right font-semibold text-primary">
